@@ -883,6 +883,7 @@ class WOMBot(
             "vouches",
             "trialpathway",
             "exportchat",
+            "serverexport",
             "rsn",
             "approve",
         }
