@@ -99,15 +99,20 @@ def save_feed_spelling(cursor, guild_id, player, spelling, seen_at):
         (guild_id,pid,name_key,spelling,seen_at))
     return cursor.rowcount == 1
 
-def recover_sirgrotesque(cursor, guild_id, discord_id, player):
-    """One-time Council-confirmed correction, bound to the existing verified ID."""
+def recover_staff_confirmed(cursor, guild_id, discord_id, player):
+    """Apply explicit Council casing corrections once to the verified WOM ID."""
     initialize(cursor)
-    if key(player.get("username")) != "sirgrotesque" or player.get("id") is None:
+    name_key = key(player.get("username"))
+    confirmed = {"sirgrotesque": "SirGrotesque", "xaffluence": "xAffluence"}
+    spelling = confirmed.get(name_key)
+    if spelling is None or player.get("id") is None:
         return False
-    marker = "rsn_case_correction_sirgrotesque_v1"
+    marker = f"rsn_case_correction_{name_key}_v1"
     if cursor.execute("SELECT 1 FROM bot_stats WHERE key=?", (marker,)).fetchone():
         return False
-    cursor.execute("INSERT OR IGNORE INTO rsn_spelling VALUES (?,?,?,?,?)",
-                   (guild_id,discord_id,"sirgrotesque","SirGrotesque",player["id"]))
+    cursor.execute("""INSERT INTO rsn_spelling VALUES (?,?,?,?,?)
+        ON CONFLICT(guild_id,discord_id,name_key) DO UPDATE SET
+        spelling=excluded.spelling,player_id=excluded.player_id""",
+        (guild_id,discord_id,name_key,spelling,player["id"]))
     cursor.execute("INSERT OR IGNORE INTO bot_stats(key,value) VALUES (?,?)",(marker,str(player["id"])))
     return True

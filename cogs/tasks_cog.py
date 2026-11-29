@@ -20,7 +20,7 @@ from common import (
     find_primary_wom_membership, wom_display_rsn,
 )
 from rsn_spelling import (resolve as resolve_rsn_spelling, recover_cached_primary,
-                          save_feed_spelling, recover_sirgrotesque)
+                          save_feed_spelling, recover_staff_confirmed)
 from tenure_history import (
     cumulative_effective_join, record_roster, refresh_activity_history,
     set_manual_previous_tenure, prior_tenure, get_tenure_diagnostics,
@@ -6529,7 +6529,7 @@ class TasksCog(commands.Cog):
                     if entry is not None:
                         player = entry["player"]
                         if player_id == pid and name == rsn:
-                            recovered += recover_sirgrotesque(conn.cursor(), guild.id, did, player)
+                            recovered += recover_staff_confirmed(conn.cursor(), guild.id, did, player)
                             recovered += recover_cached_primary(conn.cursor(), guild.id, did, player)
                         spellings[player.get("id")] = resolve_rsn_spelling(
                             conn.cursor(), guild.id, did, player, name)

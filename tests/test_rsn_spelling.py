@@ -39,3 +39,15 @@ class RSNSpellingTests(unittest.TestCase):
         self.assertEqual(resolve(self.c,1,2,player),"XAffluence")
         self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"newname"}),"newname")
         self.assertEqual(resolve(self.c,1,2,{"id":4,"username":"xaffluence"}),"xaffluence")
+
+    def test_staff_correction_is_id_bound_and_one_time(self):
+        from rsn_spelling import recover_staff_confirmed
+        self.c.execute("CREATE TABLE bot_stats(key TEXT PRIMARY KEY,value TEXT)")
+        player={"id":3,"username":"xaffluence","displayName":"xaffluence"}
+        remember(self.c,1,2,["Xaffluence"])
+        self.assertTrue(recover_staff_confirmed(self.c,1,2,player))
+        self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
+        remember(self.c,1,2,["XAffluence"])
+        self.assertFalse(recover_staff_confirmed(self.c,1,2,player))
+        self.assertEqual(resolve(self.c,1,2,player),"XAffluence")
+        self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"newname"}),"newname")
