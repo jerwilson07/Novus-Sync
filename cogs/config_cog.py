@@ -18,6 +18,7 @@ from common import (
     find_primary_wom_membership, wom_display_rsn,
 )
 from tenure_history import cumulative_effective_join
+from rsn_spelling import resolve as resolve_rsn_spelling
 from cogs.tasks_cog import (
     TENURE_RANK_ORDER, tenure_eligible_at, get_membership_joined_at,
     NOVUS_TRIAL_WOM_RANKS, nickname_change_confirmed,
@@ -1727,7 +1728,7 @@ class ConfigCog(commands.Cog):
                 player = primary_membership[
                     "player"
                 ]
-                actual_primary_rsn = wom_display_rsn(player)
+                actual_primary_rsn = resolve_rsn_spelling(c, guild.id, member.id, player)
                 primary_wom_id = player[
                     "id"
                 ]
@@ -1887,7 +1888,7 @@ class ConfigCog(commands.Cog):
                     alt_wom_id = alt_player[
                         "id"
                     ]
-                    actual_alt_rsn = wom_display_rsn(alt_player)
+                    actual_alt_rsn = resolve_rsn_spelling(c, guild.id, member.id, alt_player)
 
                     if alt_wom_id == primary_wom_id:
                         continue

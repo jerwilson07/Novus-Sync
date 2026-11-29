@@ -29,3 +29,13 @@ class RSNSpellingTests(unittest.TestCase):
         self.assertEqual(resolve(self.c,1,9,{"id":5,"username":"myalt"}),"myalt")
     def test_unconfirmed_saved_case_is_not_preferred_to_wom_username(self):
         self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"xaffluence"},"XAffluence"),"xaffluence")
+
+    def test_feed_spelling_wins_and_older_feed_cannot_overwrite(self):
+        from rsn_spelling import save_feed_spelling
+        player={"id":3,"username":"xaffluence","displayName":"xaffluence"}
+        remember(self.c,1,2,["xAffluence"])
+        self.assertTrue(save_feed_spelling(self.c,1,player,"XAffluence","2026-11-29T05:00:00+00:00"))
+        self.assertFalse(save_feed_spelling(self.c,1,player,"xaffluence","2026-11-28T05:00:00+00:00"))
+        self.assertEqual(resolve(self.c,1,2,player),"XAffluence")
+        self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"newname"}),"newname")
+        self.assertEqual(resolve(self.c,1,2,{"id":4,"username":"xaffluence"}),"xaffluence")
