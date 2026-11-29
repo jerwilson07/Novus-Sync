@@ -31,8 +31,7 @@ def init():
 
 def due(now):
     local=now.astimezone(ET)
-    # First report requested immediately on Nov 26, replacing today's 5 PM post.
-    return local.date()==dt.date(2026,11,26) or (local.weekday() in (0,3) and local.hour>=17)
+    return local.weekday() in (3,6) and local.hour>=14
 
 def bar(n,d,slots=10):
     filled=max(0,min(slots,n*slots//d))
@@ -272,7 +271,7 @@ class TrialProgressCog(commands.Cog):
             for key,entries in sections.items():
                 if entries:
                     content+="\n**"+headings[key]+"**\n"+"\n\n".join(entries)+"\n"
-            content+=f"\n[**Apply for Membership**]({LINK})\n-# {marker} • Mondays & Thursdays, 5 PM ET"
+            content+=f"\n[**Apply for Membership**]({LINK})\n-# {marker} • Sundays & Thursdays, 2 PM ET"
             # Don't truncate member mentions or progress. Rare larger reports
             # use a single message with text attachment rather than losing rows.
             if len(content)>2000:
