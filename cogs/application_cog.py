@@ -292,22 +292,24 @@ def applicant_ca_context(values, evidence):
     known=sum(stage["status"]!="unverified" for stage in progress["kc"])
     if status=="verified":
         tier=evidence.get("tier") or "Below Easy"
-        count=evidence["completed_tasks"]
-        ca=f"**{tier} CA** • {evidence['points']:,} points • {count} tasks"
+        ca=f"**{tier} CA** • {evidence['points']:,} points • {evidence['completed_tasks']} tasks"
         ca+=f"\n**RPP CAs:** {progress['ca_completed']}/{progress['ca_total']} complete"
         unknown=sum(t["status"] not in ("complete","incomplete") for t in progress["ca"])
         if unknown:
             ca+=f" • {unknown} unverified"
         if evidence.get("updated"):
-            ca+=f"\n-# RuneProfile last update: {evidence['updated']}"
+            ca+=f"\n-# RuneProfile: {evidence['updated']}"
     else:
-        ca="▫️ RuneProfile profile not found" if status=="not_found" else "▫️ RuneProfile CA data unverified"
-        ca+="\n**RPP CAs:** Not verified"
-    ca+=f"\n**RPP KC:** {met}/{len(progress['kc'])} baselines met"
-    if ranges:
-        ca+=f" • {ranges} range review"
-    if known<len(progress["kc"]):
-        ca+=f" • {len(progress['kc'])-known} unverified"
+        ca="**CA Tier:** Profile not found" if status=="not_found" else "**CA Tier:** Unverified"
+        ca+="\n**RPP CAs:** Unverified"
+    if not known:
+        ca+=f"\n**RPP KC:** Unverified ({len(progress['kc'])} baselines)"
+    else:
+        ca+=f"\n**RPP KC:** {met}/{len(progress['kc'])} baselines met"
+        if ranges:
+            ca+=f" • {ranges} range review"
+        if known<len(progress["kc"]):
+            ca+=f" • {len(progress['kc'])-known} unverified"
     raid_known=all(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
     cape=any(type(values.get(k)) is int and values[k]>0 for _,k in EXTRAS)
     cape_known=cape or all(type(values.get(k)) is int and values[k]>=0 for _,k in EXTRAS)
@@ -316,30 +318,25 @@ def applicant_ca_context(values, evidence):
     remaining=max(0,target-raid_total)
     kc_remaining=sum(max(0,s["minimum"]-s["kc"]) for s in progress["kc"] if s["kc"] is not None)
     ca_remaining=progress["ca_total"]-progress["ca_completed"]
-    if raid_known and cape_known:
-        comparison=f"**KC:** {remaining} raid KC remaining ({target} target)."
-    else:
-        comparison="**KC:** WOM data incomplete; refresh before comparing remaining KC."
-    comparison+=f"\n**RPP:** {kc_remaining}{'+' if known<len(progress['kc']) else ''} additional baseline KC"
-    if status=="verified":
-        comparison+=f"; {ca_remaining} CAs not yet confirmed complete."
-    else:
-        comparison+="; CA progress unverified."
-    if ranges:
-        comparison+=" CG range needs staff review."
-    # Advisory heuristics, not new admission requirements or automated assignments.
+    comparison=f"**KC:** {remaining} raid KC remaining ({target} target)" if raid_known and cape_known else "**KC:** Unverified"
+    rpp_kc=(f"{kc_remaining}{'+' if known<len(progress['kc']) else ''} baseline KC remaining" if known else "KC unverified")
+    rpp_ca=f"{ca_remaining} CAs not confirmed" if status=="verified" else "CAs unverified"
+    comparison+=f"\n**RPP:** {rpp_kc} • {rpp_ca}"
+    # Advisory heuristics only; never grant membership or waive requirements.
     if raid_known and cape_known and remaining<=20:
-        guide="**Suggested: KC pathway** • close to the existing requirement."
+        guide="**Suggested:** KC pathway"
     elif status=="verified" and progress["ca_completed"]==progress["ca_total"] and met+ranges==len(progress["kc"]):
-        guide="**Suggested: RPP** • review remaining mechanical proof and staff approval."
+        guide="**Suggested:** RPP (staff approval required)"
+    elif not (raid_known and cape_known):
+        guide="**Recommendation:** Insufficient data"
     elif status=="verified" and evidence.get("tier") in ("Elite","Master","Grandmaster"):
-        guide="**Consider Raid Trial** • strong overall CA evidence; staff must assess raid readiness and require three vouches."
+        guide="**Consider:** Raid Trial"
         if progress["ca_completed"]>=6 and met+ranges>=6:
-            guide="**Consider RPP or Raid Trial** • substantial RPP progress and strong CA evidence."
-    elif status=="verified" and known==len(progress["kc"]) and (progress["ca_completed"]>=4 or met+ranges>=5) and raid_known and cape_known and kc_remaining<remaining:
-        guide="**Consider RPP** • existing progress may make this more practical than the remaining raid KC."
+            guide="**Consider:** RPP or Raid Trial"
+    elif status=="verified" and known==len(progress["kc"]) and (progress["ca_completed"]>=4 or met+ranges>=5) and kc_remaining<remaining:
+        guide="**Consider:** RPP"
     else:
-        guide="**Staff discussion:** compare KC and RPP workload, skills and preferred pathway."
+        guide="**Recommendation:** Staff review"
     guide=comparison+"\n"+guide
     return ca,guide
 
@@ -379,7 +376,8 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         return f"{value:,}" if value is not None else "N/A"
 
     name = discord.utils.escape_markdown(payload.get("name") or rsn)
-    total_label = f"{'≥ ' if incomplete else ''}{total:,} / {target:,} KC"
+    raid_observed = any(values.get(key) is not None for _, key in RAIDS)
+    total_label = f"{'≥ ' if incomplete else ''}{total:,} / {target:,} KC" if raid_observed else f"N/A / {target:,} KC"
     embed = discord.Embed(
         title=REPORT_TITLE,
         description=(f"**Applicant:** <@{applicant_id}>\n**RSN:** {name}" if applicant_id else f"**Applicant:** {name}") + ("\n**Current role:** Trial Member • Full membership application" if trial is not None else "") + f"\n\n**Total Raid KC:** {total_indicator}**{total_label}**",
@@ -394,10 +392,10 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         f"**{label}:** {fmt(key)}" + (" KC" if values.get(key) is not None else "")
         for label, key in EXTRAS
     )
-    embed.add_field(name="\u200b", value=solo_rows + "\n\u200b", inline=False)
+    embed.add_field(name="\u200b", value=solo_rows, inline=False)
     embed.add_field(
         name="Application Status",
-        value=f"{result}\n{gear_status(reviewer_id)}\n▫️ Staff approval pending\n\u200b",
+        value=f"{result}\n{gear_status(reviewer_id)}\n▫️ Staff approval pending",
         inline=False,
     )
     if trial is not None:
@@ -417,9 +415,12 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     if not qualified:
         ca_text,guide=applicant_ca_context(values,payload.get("runeprofile"))
         embed.add_field(name="Combat Achievements & RPP",value=ca_text,inline=False)
-        embed.add_field(name="Pathway Guidance",value=guide+"\n-# CA data is supporting evidence only; no automatic approval or CA-based exemption.",inline=False)
+        direct = "Unverified" if uncertain else "Not met"
+        assessment = f"**Direct Entry:** {direct}\n{guide}"
+        if trial is None:
+            assessment += "\n**KC / RPP Trial:** 1 month\n**Raid Trial:** 3 vouches / 2 weeks"
+        embed.add_field(name="Pathway Assessment",value=assessment,inline=False)
     if not qualified and trial is None:
-        embed.add_field(name="Alternative Pathways", value="Raids Prep Program or Raid Trial (staff discretion).\nKC / Raids Prep Program trials: 1 month.\nRaid Trial: 3 member vouches within 2 weeks.\nBoth start when the Trial Member role is assigned.\n\u200b", inline=False)
         trial_rows = "\n".join(
             f"**{label}:** {fmt(key)}" + (" KC" if values.get(key) is not None else "")
             for label, key in TRIAL_REFERENCE
@@ -437,12 +438,27 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     footer = f"Novus Membership • WOM: {timestamp}"
     if test:
         footer += " • Staff test"
-    if incomplete or special_unknown:
-        embed.add_field(name="Data Note", value="N/A = unranked or unavailable; totals may be incomplete.", inline=False)
+    data_status = []
     if note:
-        embed.add_field(name="Snapshot Status", value=note, inline=False)
+        data_status.append(note)
+    if incomplete or special_unknown:
+        data_status.append("N/A = unranked or unavailable.")
+    if data_status:
+        embed.add_field(name="Data Status", value="\n".join(data_status), inline=False)
     embed.set_footer(text=footer)
     return embed
+
+def report_has_no_raid_data(message):
+    """Allow restyling unavailable reports without overwriting observed KC."""
+    for embed in message.embeds:
+        if embed.title not in REPORT_TITLES:
+            continue
+        for field in embed.fields:
+            if field.name == "Raid KC":
+                rows = [line for line in field.value.splitlines() if line.strip() and not line.startswith("```")]
+                return len(rows) == len(RAIDS) and all(line.rstrip().endswith("N/A") for line in rows)
+    return False
+
 
 APPLICATION_OPTIONS = {
     "standard": "200+ total raid KC",
@@ -608,8 +624,12 @@ class ApplicationCog(commands.Cog):
         if not data and status == 404 and not update:
             data, status = await request("POST")
         if not data or not data.get("latestSnapshot"):
-            return None, f"WOM snapshot unavailable (HTTP {status}); request a refresh or review manually."
-        return extract(data), ("Showing latest saved WOM snapshot; fresh update was not confirmed." if update else None)
+            if status == 404:
+                return None, "WOM profile not found."
+            if status in (200, 201):
+                return None, "WOM snapshot unavailable."
+            return None, f"WOM lookup failed (HTTP {status})."
+        return extract(data), ("Saved WOM snapshot • update unconfirmed." if update else None)
 
     async def cache_verified(self, guild_id, discord_id, nickname):
         rsn = primary_name(nickname)
@@ -746,7 +766,7 @@ class ApplicationCog(commands.Cog):
             payload, note = await self.fetch_stats(rsn, update=update)
         except Exception:
             logger.exception("Application WOM lookup failed")
-            payload, note = None, "WOM could not be reached. Staff review needed."
+            payload, note = None, "WOM lookup unavailable."
         if payload:
             if applicant_id:
                 with closing(db()) as conn, conn:
@@ -757,7 +777,7 @@ class ApplicationCog(commands.Cog):
                 cached = conn.execute("SELECT rsn, payload FROM application_kc_cache WHERE guild_id=? AND discord_id=?", (GUILD, applicant_id)).fetchone()
             if cached and cached[1] and sanitize_rsn(cached[0]).casefold() == sanitize_rsn(rsn).casefold():
                 payload=json.loads(cached[1])
-                return (await self.application_ca_evidence(rsn,payload,include_qualified=research_baseline) if include_ca else payload), "WOM lookup failed; showing previously saved snapshot. Staff should refresh before approval."
+                return (await self.application_ca_evidence(rsn,payload,include_qualified=research_baseline) if include_ca else payload), "WOM lookup failed • cached snapshot; refresh before approval."
         return None, note
 
     async def ensure_form_prompt(self, channel, submitted=False):
@@ -899,7 +919,7 @@ class ApplicationCog(commands.Cog):
                     message = await channel.fetch_message(message_id)
                     if message.author.id == self.bot.user.id and any(e.title in REPORT_TITLES for e in message.embeds) and not final_approval(channel.id, message.id):
                         payload, note = await self.get_payload(rsn, applicant_id, update=False)
-                        if payload:
+                        if payload or report_has_no_raid_data(message):
                             reviewer = gear_reviewer(channel.id, message.id)
                             await message.edit(content=form_content(channel.id, message.id), embed=report_embed(rsn, payload, True, note, reviewer, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, message.id)), separate_prompt=bool(get_form_prompt(channel.id))), allowed_mentions=discord.AllowedMentions.none())
                             logger.info("Restyled existing application test report channel=%s message=%s", channel.id, message.id)
@@ -1460,7 +1480,7 @@ class ApplicationCog(commands.Cog):
                 return
             self.cooldowns[channel.id] = time.monotonic()
             payload, note = await self.get_payload(rsn, applicant_id, update=True)
-            if not payload:
+            if not payload and not report_has_no_raid_data(interaction.message):
                 await notice(interaction, True, note or "WOM unavailable. Existing report retained.", ephemeral=True)
                 return
             reviewer = gear_reviewer(channel.id, interaction.message.id)
