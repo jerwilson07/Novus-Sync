@@ -22,8 +22,7 @@ from common import (
 from tenure_history import (
     cumulative_effective_join, record_roster, refresh_activity_history,
     set_manual_previous_tenure, prior_tenure, get_tenure_diagnostics,
-    apply_tenure_resets, get_tenure_reset, write_tenure_reset,
-    RESET_POLICY_START, apply_staff_tenure_exceptions,
+    apply_tenure_resets, get_tenure_reset,
 )
 
 
@@ -1296,14 +1295,11 @@ class TasksCog(commands.Cog):
             logger.exception("Could not deliver Novus weekly schedule note")
 
     async def _run_requested_reset_sync(self):
-        """Retain the verified November 19 correction; retire legacy forced resets."""
+        """Keep the scheduled extra-sync guard; no named tenure exceptions."""
         await self.bot.wait_until_ready()
         guild = self.bot.get_guild(NOVUS_GUILD_ID)
-        if guild is None or datetime.datetime.now(datetime.timezone.utc) < RESET_POLICY_START:
-            return
-        await self._run_staff_tenure_exceptions(guild)
-        await self._run_nov19_rejoin_correction(guild)
-        await self._run_nov26_staff_sync(guild)
+        if guild is not None:
+            await self._run_nov26_staff_sync(guild)
 
     async def _run_nov26_staff_sync(self, guild):
         """One requested extra Auto-Link + SyncAll, without changing noon scheduling."""
@@ -1345,119 +1341,6 @@ class TasksCog(commands.Cog):
         except Exception:
             logger.exception("Novus requested extra staff sync failed")
 
-
-    async def _run_staff_tenure_exceptions(self, guild):
-        """Persist explicitly approved exceptions and synchronize only affected members."""
-        group_id = 25802
-        conn = sqlite3.connect("wom_multi.db")
-        try:
-            cursor = conn.cursor()
-            config = cursor.execute("SELECT group_id FROM guild_configs WHERE guild_id=?", (guild.id,)).fetchone()
-            if config != (group_id,):
-                return
-            data, status = await self.get_wom_group(group_id)
-            if not has_verifiable_wom_roster(data) or data.get("id") != group_id:
-                logger.warning("Staff tenure exceptions: verified WOM roster unavailable (%s)", status)
-                return
-            applied, pending = apply_staff_tenure_exceptions(cursor, guild.id, group_id, data["memberships"])
-            conn.commit()
-            if pending:
-                logger.warning("Staff tenure exceptions unresolved: %s", pending)
-            for name, player_id, joined in applied:
-                logger.info("Staff tenure exception saved: %s player=%s reset_at=%s", name, player_id, joined.isoformat())
-            rows = cursor.execute("""
-                SELECT player_id, reset_at FROM tenure_staff_exceptions
-                WHERE guild_id=? AND group_id=? AND request_key LIKE '20261126:%'
-            """, (guild.id, group_id)).fetchall()
-            for player_id, reset_at in rows:
-                key = f"novus_staff_tenure_exception_20261126:{guild.id}:{player_id}"
-                if self._one_time_delivery_sent(cursor, key):
-                    continue
-                links = cursor.execute("""
-                    SELECT discord_id FROM links WHERE guild_id=? AND wom_id=?
-                    UNION SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?
-                """, (guild.id, player_id, guild.id, player_id)).fetchall()
-                if len(links) != 1:
-                    logger.warning("Staff tenure exception: Discord link not unique player=%s", player_id)
-                    continue
-                try:
-                    member = await guild.fetch_member(links[0][0])
-                    result = await self.sync_one_member(guild, member, data, cursor, tenure_only=True)
-                    conn.commit()
-                    role = result.get("expected_tenure_role")
-                    if result["status"] == "success" and role is not None:
-                        verified = await guild.fetch_member(member.id)
-                        if role in verified.roles and not any(r in verified.roles for r in result["tenure_roles_removed"]):
-                            self._mark_one_time_delivery(key, role.id)
-                            logger.info("Staff tenure exception role verified: player=%s date=%s role=%s", player_id, reset_at, role.name)
-                except (sqlite3.Error, discord.HTTPException):
-                    logger.exception("Staff tenure exception sync failed for player=%s", player_id)
-        except (sqlite3.Error, discord.HTTPException):
-            logger.exception("Staff tenure exceptions could not be applied")
-        finally:
-            conn.close()
-
-
-    async def _run_nov19_rejoin_correction(self, guild):
-        """Apply the staff-confirmed rejoin to one WOM account and sync its tenure only."""
-        group_id, player_id = 25802, 2549259
-        rejoined = datetime.datetime(2026, 11, 20, tzinfo=datetime.timezone.utc)
-        key = f"novus_rejoin_correction_20261119:{guild.id}:{player_id}"
-        for attempt in range(3):
-            conn = sqlite3.connect("wom_multi.db")
-            try:
-                cursor = conn.cursor()
-                if self._one_time_delivery_sent(cursor, key):
-                    return
-                config = conn.execute(
-                    "SELECT group_id FROM guild_configs WHERE guild_id = ?", (guild.id,),
-                ).fetchone()
-                if config != (group_id,):
-                    return
-                group_data, status = await self.get_wom_group(group_id)
-                if not has_verifiable_wom_roster(group_data) or group_data.get("id") != group_id:
-                    logger.warning("Novus Nov 19 rejoin correction: WOM roster unavailable (%s)", status)
-                else:
-                    matches = [m for m in group_data["memberships"]
-                               if (m.get("player") or {}).get("id") == player_id]
-                    if len(matches) != 1 or get_membership_joined_at(matches[0]) != rejoined:
-                        logger.warning("Novus Nov 19 rejoin correction: expected in-game join not verified")
-                        return
-                    write_tenure_reset(cursor, guild.id, group_id, player_id, rejoined)
-                    conn.commit()
-                    reset = get_tenure_reset(cursor, guild.id, group_id, player_id)
-                    logger.info("Novus Nov 19 rejoin correction persisted: player=%s reset_at=%s", player_id, reset)
-
-                    links = conn.execute(
-                        """SELECT discord_id FROM links WHERE guild_id = ? AND wom_id = ?
-                           UNION SELECT discord_id FROM alt_links WHERE guild_id = ? AND wom_id = ?""",
-                        (guild.id, player_id, guild.id, player_id),
-                    ).fetchall()
-                    if len(links) != 1:
-                        logger.warning("Novus Nov 19 rejoin correction: Discord link not unique")
-                        return
-                    member = await guild.fetch_member(links[0][0])
-                    result = await self.sync_one_member(guild, member, group_data, cursor, tenure_only=True)
-                    conn.commit()
-                    role = result.get("expected_tenure_role")
-                    if result["status"] == "success" and role is not None:
-                        verified = await guild.fetch_member(member.id)
-                        removed = result["tenure_roles_removed"]
-                        if role in verified.roles and not any(r in verified.roles for r in removed):
-                            self._mark_one_time_delivery(key, role.id)
-                            logger.info(
-                                "Novus Nov 19 rejoin correction verified: player=%s Discord tenure=%s basis=%s status=%s",
-                                player_id, role.name, result.get("tenure_basis_rsn"), result.get("tenure_status"),
-                            )
-                            return
-                    logger.warning("Novus Nov 19 rejoin correction: Discord sync not verified (%s, %s)",
-                                   result["status"], result.get("tenure_status"))
-            except (sqlite3.Error, discord.HTTPException):
-                logger.exception("Novus Nov 19 rejoin correction failed")
-            finally:
-                conn.close()
-            if attempt < 2:
-                await asyncio.sleep(15)
 
     async def _run_one_time_case_sync(self):
         """Run the requested nickname-only pass once, independently of noon sync."""
@@ -1806,7 +1689,6 @@ class TasksCog(commands.Cog):
             cursor, guild.id, group_id
         )
         apply_tenure_resets(cursor, guild.id, group_id, memberships)
-        apply_staff_tenure_exceptions(cursor, guild.id, group_id, memberships)
         record_roster(cursor, guild.id, group_id, memberships)
 
     # ========================================================
@@ -2035,8 +1917,8 @@ class TasksCog(commands.Cog):
             effective_joined_at, prior_service = cumulative_effective_join(
                 cursor, guild_id, group_id, player_id, joined_at,
             )
-            if reset_at:
-                joined_at = effective_joined_at
+            if reset_at and (joined_at is None or joined_at < reset_at):
+                joined_at = reset_at
 
             expected_rank = None
             eligible_at = None
@@ -3464,7 +3346,7 @@ class TasksCog(commands.Cog):
         if diagnostic["reset_at"]:
             response += (
                 f"\n\n**Tenure reset:** `{diagnostic['reset_at'].astimezone(ZoneInfo('America/New_York')).date()}`. "
-                "Earlier service remains visible here for audit only."
+                "Service before the reset is excluded; later qualifying service is retained."
             )
         elif joined_at and documented == 0 and manual == 0:
             response += (
@@ -6300,7 +6182,7 @@ class TasksCog(commands.Cog):
                 embed.add_field(
                     name="Tenure Reset to 0 Days",
                     value=", ".join(f"`{name}`" for name in reset_names)
-                    + "\nTenure reset policy effective November 16, 2026.",
+                    + "\nTenure resets only after a verified absence longer than 10 days.",
                     inline=False,
                 )
 

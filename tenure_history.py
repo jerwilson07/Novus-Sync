@@ -1,4 +1,4 @@
-"""Track Novus clan tenure without carrying it across confirmed new departures.
+"""Track Novus clan tenure with a uniform ten-day rejoin grace period.
 
 Uses the current in-game clan join timestamp for the active stint, WOM group
 join/leave activity for available historic stints, and local observations for
@@ -11,14 +11,11 @@ import logging
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from common import sanitize_rsn
-
 log = logging.getLogger("WOMBot")
 UTC = datetime.timezone.utc
 NOVUS_GUILD_ID = 1532817291048124466
 EASTERN = ZoneInfo("America/New_York")
-RESET_POLICY_START = datetime.datetime(2026, 11, 16, tzinfo=EASTERN)
-REQUESTED_REJOIN_RESETS = ("Loves Rain", "LietGhost", "Wise Old Nut", "Coxy Snurmus")
+TENURE_GRACE_PERIOD = datetime.timedelta(days=10)
 
 
 def parse_timestamp(value):
@@ -36,6 +33,17 @@ def iso(dt):
 
 
 def initialize_tenure_tables(cursor):
+    # New policy has its own evidence-backed records. Keep legacy tables for audit only.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS tenure_gap_resets (
+            guild_id INTEGER NOT NULL,
+            group_id INTEGER NOT NULL,
+            player_id INTEGER NOT NULL,
+            reset_at TEXT NOT NULL,
+            departure_at TEXT NOT NULL,
+            PRIMARY KEY (guild_id, group_id, player_id)
+        )
+    """)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS tenure_resets (
             guild_id INTEGER NOT NULL,
@@ -204,7 +212,7 @@ def store_group_activity(cursor, guild_id, group_id, events):
     return added
 
 
-def prior_tenure(cursor, guild_id, group_id, player_id, current_joined_at):
+def prior_tenure(cursor, guild_id, group_id, player_id, current_joined_at, not_before=None):
     """Union confirmed older service intervals, avoiding double counting.
 
     Only closed WOM activity intervals and closed locally observed stints
@@ -247,6 +255,8 @@ def prior_tenure(cursor, guild_id, group_id, player_id, current_joined_at):
         if start_dt and end_dt and start_dt < end_dt <= current_joined_at:
             intervals.append((start_dt, end_dt))
 
+    if not_before is not None:
+        intervals = [(max(start, not_before), end) for start, end in intervals if end > not_before]
     # Historical event windows and locally observed periods can overlap.
     # Merge their union before computing the duration.
     intervals.sort()
@@ -274,145 +284,88 @@ def get_manual_previous_tenure(cursor, guild_id, group_id, player_id):
 
 
 def get_tenure_reset(cursor, guild_id, group_id, player_id):
+    """Latest evidence-backed reset; legacy manual/automatic rows are audit-only."""
     if guild_id != NOVUS_GUILD_ID or group_id is None or player_id is None:
         return None
-    cursor.execute("""
-        SELECT reset_at FROM tenure_resets
-        WHERE guild_id = ? AND group_id = ? AND player_id = ?
-    """, (guild_id, group_id, player_id))
-    row = cursor.fetchone()
-    reset = parse_timestamp(row[0]) if row else None
-    automatic = reset if reset and reset >= RESET_POLICY_START else None
-    cursor.execute("""
-        SELECT reset_at FROM tenure_staff_exceptions
+    row = cursor.execute("""
+        SELECT reset_at FROM tenure_gap_resets
         WHERE guild_id=? AND group_id=? AND player_id=?
-    """, (guild_id, group_id, player_id))
-    exceptions = [parse_timestamp(row[0]) for row in cursor.fetchall()]
-    candidates = [value for value in [automatic, *exceptions] if value is not None]
-    return max(candidates) if candidates else None
-
-
-def write_tenure_reset(cursor, guild_id, group_id, player_id, joined_at):
-    """Keep reset boundaries even if a stale roster later reports an old join."""
-    if joined_at is None or joined_at < RESET_POLICY_START:
-        return
-    cursor.execute("""
-        INSERT INTO tenure_resets (guild_id, group_id, player_id, reset_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(guild_id, group_id, player_id) DO UPDATE
-        SET reset_at = excluded.reset_at
-        WHERE excluded.reset_at > tenure_resets.reset_at
-    """, (guild_id, group_id, player_id, iso(joined_at)))
-
-
-# Individually approved legacy exceptions; never reset based on name alone
-# after the request has been bound to a verified WOM player ID.
-STAFF_EXCEPTION_NAMES = ("One Wise Nut", "NoRain", "LtxGhost")
-
-
-def apply_staff_tenure_exceptions(cursor, guild_id, group_id, memberships, now=None):
-    """Bind each staff-approved exception once to its current verified clan join."""
-    if guild_id != NOVUS_GUILD_ID or group_id != 25802:
-        return [], []
-    now = now or datetime.datetime.now(UTC)
-    if not isinstance(memberships, list):
-        return [], list(STAFF_EXCEPTION_NAMES)
-    applied, pending = [], []
-    for name in STAFF_EXCEPTION_NAMES:
-        key = "20261126:" + name.casefold()
-        existing = cursor.execute("""
-            SELECT player_id, reset_at FROM tenure_staff_exceptions
-            WHERE guild_id=? AND group_id=? AND request_key=?
-        """, (guild_id, group_id, key)).fetchone()
-        if existing:
-            continue
-        wanted = sanitize_rsn(name).casefold()
-        matches = []
-        for membership in memberships:
-            player = membership.get("player") or {}
-            names = {sanitize_rsn(n).casefold() for n in (player.get("username"), player.get("displayName")) if isinstance(n, str) and n}
-            if wanted in names and isinstance(player.get("id"), int):
-                matches.append(membership)
-        if len(matches) != 1:
-            pending.append(name)
-            continue
-        membership = matches[0]
-        player = membership["player"]
-        joined = parse_timestamp(membership.get("clientSyncJoinedAt") or player.get("clientSyncJoinedAt"))
-        if not joined or joined > now:
-            pending.append(name)
-            continue
-        cursor.execute("""
-            INSERT INTO tenure_staff_exceptions VALUES (?, ?, ?, ?, ?)
-        """, (guild_id, group_id, key, player["id"], iso(joined)))
-        applied.append((name, player["id"], joined))
-    return applied, pending
+    """, (guild_id, group_id, player_id)).fetchone()
+    return parse_timestamp(row[0]) if row else None
 
 
 def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
-    """Reset verified returning members whose current join is on or after the policy start."""
+    """Apply one rule to all accounts and all verified dates: absence > 10 days.
+
+    A WOM departure and a fresh in-game join (current or previously observed)
+    are required. A roster omission, manual credit, or WOM-only re-add is not
+    proof of a long in-game absence. Historical observations are keyed by ID.
+    """
     if guild_id != NOVUS_GUILD_ID or not isinstance(group_id, int):
         return [], []
     now = now or datetime.datetime.now(UTC)
-    if now < RESET_POLICY_START:
-        return [], []
     if not isinstance(memberships, list) or not memberships or not all(
-        isinstance(m, dict)
-        and isinstance(m.get("player"), dict)
-        and isinstance(m["player"].get("id"), int)
-        for m in memberships
+        isinstance(m, dict) and isinstance(m.get("player"), dict)
+        and isinstance(m["player"].get("id"), int) for m in memberships
     ):
         return [], []
-
-    current_joins = {}
+    applied, unresolved = [], []
     for membership in memberships:
         player = membership["player"]
-        joined = parse_timestamp(
-            membership.get("clientSyncJoinedAt") or player.get("clientSyncJoinedAt")
-        )
-        if joined and RESET_POLICY_START <= joined <= now:
-            current_joins[player["id"]] = joined
-
-    applied, unresolved = [], []
-    # A roster omission or a WOM-only add/remove does not count. Require a
-    # same-clan departure event plus a fresh in-game join for that player ID.
-    cursor.execute("""
-        SELECT player_id, MAX(event_at) FROM tenure_activity
-        WHERE guild_id = ? AND group_id = ? AND event_type = 'left'
-          AND event_at <= ?
-        GROUP BY player_id
-    """, (guild_id, group_id, iso(now)))
-    for player_id, left_raw in cursor.fetchall():
-        joined = current_joins.get(player_id)
-        left = parse_timestamp(left_raw)
-        if joined is None or left is None:
+        player_id = player["id"]
+        current = parse_timestamp(membership.get("clientSyncJoinedAt") or player.get("clientSyncJoinedAt"))
+        if current is None or current > now:
             continue
-        if left <= joined:
-            write_tenure_reset(cursor, guild_id, group_id, player_id, joined)
-        elif left.astimezone(EASTERN).date() == joined.astimezone(EASTERN).date():
-            # The tracker may log the departure after the in-game timestamp
-            # when someone leaves and rejoins on the same day. In that case,
-            # corroborate it with a WOM re-add and a previously observed join.
+        starts = {current}
+        for (stamp,) in cursor.execute("""
+            SELECT joined_at FROM tenure_observed
+            WHERE guild_id=? AND group_id=? AND player_id=?
+        """, (guild_id, group_id, player_id)).fetchall():
+            observed = parse_timestamp(stamp)
+            if observed and observed <= current:
+                starts.add(observed)
+        events = []
+        for kind, stamp in cursor.execute("""
+            SELECT event_type, event_at FROM tenure_activity
+            WHERE guild_id=? AND group_id=? AND player_id=?
+              AND event_type IN ('left', 'joined', 'changed_role')
+            ORDER BY event_at
+        """, (guild_id, group_id, player_id)).fetchall():
+            moment = parse_timestamp(stamp)
+            if moment and moment <= now:
+                events.append((kind, moment))
+
+        latest = None
+        for joined in sorted(starts):
+            preceding = [(kind, at) for kind, at in events if at < joined]
+            departures = [at for kind, at in preceding if kind == "left"]
+            if not departures:
+                continue
+            left = max(departures)
+            # Evidence of intervening membership means the departure is not
+            # a verified uninterrupted absence leading to this in-game join.
+            # Same-day WOM join/rank updates may precede the actual timestamp.
+            if any(kind in ("joined", "changed_role") and left < at
+                   and at.astimezone(EASTERN).date() != joined.astimezone(EASTERN).date()
+                   for kind, at in preceding):
+                continue
+            if joined - left > TENURE_GRACE_PERIOD:
+                latest = (joined, left)
+        if latest:
+            joined, left = latest
+            previous = get_tenure_reset(cursor, guild_id, group_id, player_id)
             cursor.execute("""
-                SELECT 1 FROM tenure_activity
-                WHERE guild_id = ? AND group_id = ? AND player_id = ?
-                  AND event_type = 'joined' AND event_at > ? AND event_at <= ?
-            """, (guild_id, group_id, player_id, left_raw, iso(now)))
-            recorded_readd = cursor.fetchone() is not None
-            cursor.execute("""
-                SELECT 1 FROM tenure_observed
-                WHERE guild_id = ? AND group_id = ? AND player_id = ?
-                  AND joined_at < ? AND last_seen_at < ?
-            """, (guild_id, group_id, player_id, iso(joined), left_raw))
-            if recorded_readd and cursor.fetchone():
-                write_tenure_reset(cursor, guild_id, group_id, player_id, joined)
-    # A known earlier completed stint or staff-verified prior service also
-    # establishes a returning member when the departure event is missing.
-    # A fresh in-game join on/after the cutoff is still required.
-    for player_id, joined in current_joins.items():
-        if (prior_tenure(cursor, guild_id, group_id, player_id, joined)
-                or get_manual_previous_tenure(cursor, guild_id, group_id, player_id)):
-            write_tenure_reset(cursor, guild_id, group_id, player_id, joined)
+                INSERT INTO tenure_gap_resets VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(guild_id, group_id, player_id) DO UPDATE
+                SET reset_at=excluded.reset_at, departure_at=excluded.departure_at
+                WHERE excluded.reset_at > tenure_gap_resets.reset_at
+            """, (guild_id, group_id, player_id, iso(joined), iso(left)))
+            if previous is None or joined > previous:
+                applied.append((player_id, joined))
+                log.info("Tenure gap reset player=%s departure=%s rejoin=%s gap_days=%.2f",
+                         player_id, iso(left), iso(joined), (joined-left).total_seconds()/86400)
+        elif len(starts) > 1 and not any(kind == "left" for kind, _ in events):
+            unresolved.append(player_id)
     return applied, unresolved
 
 
@@ -445,18 +398,19 @@ def set_manual_previous_tenure(cursor, guild_id, group_id, player_id, days):
 
 
 def cumulative_effective_join(cursor, guild_id, group_id, player_id, joined_at):
-    """Use the new stint after a reset, or the grandfathered legacy credit.
+    """Count only earned service since the last verified long-gap reset.
 
     A manually verified total is a floor, not extra service to double count
     on top of recorded WOM join/leave events.
     """
     reset_at = get_tenure_reset(cursor, guild_id, group_id, player_id)
-    if reset_at is not None:
+    if reset_at is not None and (joined_at is None or joined_at <= reset_at):
         return reset_at.astimezone(EASTERN), datetime.timedelta(0)
     if joined_at is None:
         return None, datetime.timedelta(0)
-    recorded = prior_tenure(cursor, guild_id, group_id, player_id, joined_at)
-    manual = get_manual_previous_tenure(cursor, guild_id, group_id, player_id)
+    recorded = prior_tenure(cursor, guild_id, group_id, player_id, joined_at, not_before=reset_at)
+    # Manual historical credit predates the reset and must not resurrect it.
+    manual = get_manual_previous_tenure(cursor, guild_id, group_id, player_id) if reset_at is None else datetime.timedelta(0)
     past = max(recorded, manual)
     # Subtract elapsed service in UTC, not local wall-clock time across DST.
     effective = (joined_at.astimezone(UTC) - past).astimezone(joined_at.tzinfo)

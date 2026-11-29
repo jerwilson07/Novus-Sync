@@ -71,7 +71,7 @@ The bot intentionally exposes just four commands for Novus staff:
 * `/autolink`: Match eligible Discord Member-role accounts to the Novus WOM group.
 * `/trials`: Review current in-game Trial Members and trial deadlines.
 
-Historical tenure runs automatically, without a staff command. The bot
+Historical tenure runs automatically, without a staff command. Across all dates, a verified clan departure followed by an in-game rejoin more than 10 days later resets tenure; shorter absences preserve earned service (not days outside the clan). Legacy named reset exceptions are audit-only. The bot
 periodically imports WOM group join and leave activity in small, API-friendly
 batches and accumulates separate periods of confirmed Novus membership. Time
 spent outside Novus is not credited. The daily rank sync uses the recovered
