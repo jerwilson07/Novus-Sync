@@ -1304,9 +1304,9 @@ class TasksCog(commands.Cog):
 
     async def _run_nov26_staff_sync(self, guild):
         """One requested extra Auto-Link + SyncAll, without changing noon scheduling."""
-        if datetime.datetime.now(ZoneInfo("America/New_York")).date() != datetime.date(2026, 11, 26):
+        if datetime.datetime.now(ZoneInfo("America/New_York")).date() != datetime.date(2026, 11, 29):
             return
-        key = f"novus_extra_staff_sync_20261126:{guild.id}"
+        key = f"novus_extra_staff_sync_20261129_rsn_chat:{guild.id}"
         with sqlite3.connect("wom_multi.db") as conn:
             cursor = conn.cursor()
             if self._one_time_delivery_sent(cursor, key):
