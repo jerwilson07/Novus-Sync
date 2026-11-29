@@ -12,7 +12,7 @@ from contextlib import closing
 from urllib.parse import quote, unquote, urlsplit
 
 import discord
-from novus_logging import check, notice, bind_novus_ui
+from novus_logging import check, notice
 from discord.ext import commands, tasks
 
 from common import WOM_API_KEY, sanitize_rsn

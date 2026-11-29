@@ -11,7 +11,7 @@ import discord
 from discord.ext import commands, tasks
 
 from common import WOM_API_KEY, sanitize_rsn
-from cogs.application_cog import GUILD, primary_name, is_staff
+from cogs.application_cog import GUILD, primary_name
 
 logger = logging.getLogger("WOMBot")
 DB = "wom_multi.db"

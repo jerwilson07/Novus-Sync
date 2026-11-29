@@ -1,6 +1,6 @@
 import aiohttp
 import discord
-from novus_logging import check, notice, bind_novus_ui, start_check_migration
+from novus_logging import check, bind_novus_ui, start_check_migration
 from discord.ext import commands
 import sqlite3
 import datetime

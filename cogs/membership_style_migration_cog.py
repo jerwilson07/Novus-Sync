@@ -6,10 +6,10 @@ import re
 from contextlib import closing
 
 import discord
-from novus_logging import check, notice, bind_novus_ui, replace_status_marks
+from novus_logging import check, replace_status_marks
 from discord.ext import commands
 
-from cogs.application_cog import GUILD, CATEGORY, REPORT_TITLE, REPORT_TITLES, DETAILS_TITLE, DETAILS_TITLES, db, get_report
+from cogs.application_cog import GUILD, REPORT_TITLE, REPORT_TITLES, DETAILS_TITLE, DETAILS_TITLES, db, get_report
 from cogs.vouches_cog import VouchesCog, NOVUS_MOD_CHAT_CHANNEL_ID
 
 logger = logging.getLogger("WOMBot")

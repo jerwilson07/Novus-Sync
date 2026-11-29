@@ -6,7 +6,7 @@ import re
 import sqlite3
 
 import discord
-from novus_logging import check, notice, bind_novus_ui, _dismiss_private, start_logged_task
+from novus_logging import check, notice, _dismiss_private, start_logged_task
 from discord import app_commands
 from discord.ext import commands
 

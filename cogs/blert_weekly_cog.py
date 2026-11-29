@@ -6,7 +6,7 @@ import logging
 import sqlite3
 import statistics
 import uuid
-from collections import Counter, defaultdict
+from collections import defaultdict
 from contextlib import closing
 from zoneinfo import ZoneInfo
 
