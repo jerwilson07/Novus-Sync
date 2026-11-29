@@ -33,7 +33,7 @@ def resolve(cursor, guild_id, discord_id, player, fallback=None, *, verified_ing
     must come from an independently trusted roster, not a Discord nickname.
     """
     initialize(cursor)
-    display = wom_display_rsn(player, fallback)
+    display = wom_display_rsn(player) or fallback or ""
     pid = player.get("id")
     name_key = key(player.get("username") or display)
     if pid is not None and name_key:

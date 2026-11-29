@@ -27,3 +27,5 @@ class RSNSpellingTests(unittest.TestCase):
         remember(self.c,1,9,["MyAlt"])
         self.assertEqual(resolve(self.c,1,9,{"id":4,"username":"myalt"}),"MyAlt")
         self.assertEqual(resolve(self.c,1,9,{"id":5,"username":"myalt"}),"myalt")
+    def test_unconfirmed_saved_case_is_not_preferred_to_wom_username(self):
+        self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"xaffluence"},"XAffluence"),"xaffluence")
