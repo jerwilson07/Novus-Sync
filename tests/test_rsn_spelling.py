@@ -1,0 +1,29 @@
+import sqlite3
+import unittest
+from rsn_spelling import remember, resolve
+
+class RSNSpellingTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.c = self.db.cursor()
+        self.c.executescript("""
+        CREATE TABLE links(guild_id,discord_id,rsn,wom_id);
+        CREATE TABLE alt_links(guild_id,discord_id,rsn,wom_id);
+        INSERT INTO links VALUES(1,2,'xaffluence',3);
+        """)
+    def test_member_confirmation_and_verified_roster_priority(self):
+        player = {"id":3,"username":"xaffluence","displayName":"xaffluence"}
+        remember(self.c,1,2,["xAffluence"])
+        self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
+        self.assertEqual(resolve(self.c,1,2,player,verified_ingame_name="XAffluence"),"XAffluence")
+        self.assertEqual(resolve(self.c,1,2,player,verified_ingame_name="Unrelated"),"xAffluence")
+        self.assertEqual(resolve(self.c,1,9,player),"xaffluence")
+    def test_rename_invalidates_previous_confirmation(self):
+        remember(self.c,1,2,["xAffluence"])
+        self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"newname","displayName":"NewName"}),"NewName")
+        self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"xaffluence"}),"xaffluence")
+    def test_unlinked_confirmation_binds_when_account_verified(self):
+        remember(self.c,1,9,["MyAlt"])
+        self.assertEqual(resolve(self.c,1,9,{"id":4,"username":"myalt"}),"MyAlt")
+        self.assertEqual(resolve(self.c,1,9,{"id":5,"username":"myalt"}),"myalt")

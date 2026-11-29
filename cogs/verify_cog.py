@@ -12,6 +12,7 @@ from discord.ext import commands
 
 from common import CLAN_FRIEND_ROLE_ID, sanitize_rsn
 from novus_roles import ROLE_IDS, TENURE_IDS, canonical_role_names
+from rsn_spelling import remember as remember_rsn_spelling
 from cogs.tasks_cog import (
     NOVUS_GUILD_ID, NOVUS_COMMAND_ROLE_IDS,
     NOVUS_MOD_CHAT_CHANNEL_ID,
@@ -166,7 +167,10 @@ class VerifyCog(commands.Cog):
                     await member.edit(nick=nickname, reason="Novus /rsn")
                 if verified not in member.roles:
                     await member.add_roles(verified, reason="Novus /rsn")
-        except discord.HTTPException:
+                with sqlite3.connect("wom_multi.db") as conn:
+                    remember_rsn_spelling(conn.cursor(), guild.id, member.id,
+                                          re.split(r"[|/]", nickname))
+        except (discord.HTTPException, sqlite3.Error):
             logger.exception("RSN verification failed for %s", interaction.user.id)
             await notice(interaction, True, "Could not complete verification. Please contact staff or retry; some changes may already have applied.", ephemeral=True)
             return

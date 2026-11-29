@@ -51,7 +51,7 @@ class SilentNicknamePassTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(outcome, "updated")
                 self.assertEqual(target.edit.await_args.kwargs, {
                     "nick": "Xaffluence / AltName",
-                    "reason": "One-time Novus WOM display-name sync",
+                    "reason": "Novus WOM nickname-only sync",
                 })
                 target.add_roles.assert_not_called()
                 target.remove_roles.assert_not_called()

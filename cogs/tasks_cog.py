@@ -19,6 +19,7 @@ from common import (
     has_novus_member_role, is_active_novus_member_link,
     find_primary_wom_membership, wom_display_rsn,
 )
+from rsn_spelling import resolve as resolve_rsn_spelling
 from tenure_history import (
     cumulative_effective_join, record_roster, refresh_activity_history,
     set_manual_previous_tenure, prior_tenure, get_tenure_diagnostics,
@@ -825,6 +826,7 @@ class TasksCog(commands.Cog):
 
         self.sync_roles_loop.start()
         self.history_backfill_loop.start()
+        self.nickname_only_loop.start()
         self.cleanup_inactive_guilds.start()
         self.backup_database.start()
         self.update_stats.start()
@@ -833,6 +835,7 @@ class TasksCog(commands.Cog):
     def cog_unload(self):
         self.sync_roles_loop.cancel()
         self.history_backfill_loop.cancel()
+        self.nickname_only_loop.cancel()
         if self._requested_reset_sync_task:
             self._requested_reset_sync_task.cancel()
         if self._requested_staff_update_task:
@@ -1246,11 +1249,7 @@ class TasksCog(commands.Cog):
                 self._post_requested_staff_update(), name="sync-staff-update"
             )
 
-        # Staff-requested immediate run: once per guild, persisted across restarts.
-        if self._one_time_case_sync_task is None or self._one_time_case_sync_task.done():
-            self._one_time_case_sync_task = start_logged_task(
-                self._run_one_time_case_sync(), name="sync-one-time-case-pass"
-            )
+        # Hourly nickname reconciliation now replaces the old startup-only pass.
 
     async def _post_requested_staff_update(self):
         """Deliver the November 17 weekly schedule note to #mod-chat once."""
@@ -1446,7 +1445,7 @@ class TasksCog(commands.Cog):
             await asyncio.sleep(1)
 
     @staticmethod
-    async def _sync_nickname_only(member, council_role, rsn, wom_id, memberships, alts):
+    async def _sync_nickname_only(member, council_role, rsn, wom_id, memberships, alts, *, spellings=None):
         """Apply verified WOM spellings without roles, link edits, reports or DMs."""
         if member.bot or has_non_clan_role(member):
             return "excluded"
@@ -1456,7 +1455,8 @@ class TasksCog(commands.Cog):
         primary = find_primary_wom_membership(rsn, wom_id, memberships)
         if primary is None:
             return "unverified_primary"
-        primary_name = wom_display_rsn(primary["player"], rsn)
+        spellings = spellings or {}
+        primary_name = spellings.get(primary["player"].get("id")) or wom_display_rsn(primary["player"], rsn)
         if not primary_name:
             return "unverified_primary"
 
@@ -1466,7 +1466,7 @@ class TasksCog(commands.Cog):
             if entry is None:
                 missing_alts.append(alt_rsn)
             else:
-                verified_alts.append(wom_display_rsn(entry["player"], alt_rsn))
+                verified_alts.append(spellings.get(entry["player"].get("id")) or wom_display_rsn(entry["player"], alt_rsn))
 
         desired = build_wom_server_nickname(primary_name, verified_alts, member.nick)
         if member.nick == desired:
@@ -1475,7 +1475,7 @@ class TasksCog(commands.Cog):
         if nickname_removal_needs_confirmation(member.nick, desired, missing_alts):
             return "missing_alt_deferred"
         try:
-            await member.edit(nick=desired, reason="One-time Novus WOM display-name sync")
+            await member.edit(nick=desired, reason="Novus WOM nickname-only sync")
         except discord.Forbidden:
             logger.warning(
                 "Novus nickname-only edit denied for %s (%s): %r -> %r",
@@ -1751,7 +1751,7 @@ class TasksCog(commands.Cog):
                 "player",
                 {}
             )
-            wom_reported_alt_rsn = wom_display_rsn(player, alt_rsn)
+            wom_reported_alt_rsn = resolve_rsn_spelling(cursor, guild_id, discord_id, player, alt_rsn)
 
             # WOM is authoritative for display casing, even when the RSN
             # only differs from the stored link by capitalization.
@@ -1903,7 +1903,7 @@ class TasksCog(commands.Cog):
                     player_id
                 )
 
-            wom_reported_rsn = wom_display_rsn(player, stored_rsn)
+            wom_reported_rsn = resolve_rsn_spelling(cursor, guild_id, discord_id, player, stored_rsn)
 
             current_rsn = wom_reported_rsn or stored_rsn
 
@@ -2599,7 +2599,7 @@ class TasksCog(commands.Cog):
                 {}
             )
 
-            wom_reported_rsn = wom_display_rsn(player, rsn)
+            wom_reported_rsn = resolve_rsn_spelling(cursor, guild.id, member.id, player, rsn)
 
             # Display the exact current WOM capitalization while keeping
             # player-ID matching independent of letter case.
@@ -6479,6 +6479,60 @@ class TasksCog(commands.Cog):
     # ========================================================
     # AUTOMATIC HISTORICAL TENURE BACKFILL
     # ========================================================
+
+    @tasks.loop(hours=1)
+    async def nickname_only_loop(self):
+        """One WOM roster request per hour; no role edits, DMs or staff posts."""
+        await self.bot.wait_until_ready()
+        try:
+            await self.run_hourly_nickname_pass()
+        except Exception:
+            logger.exception("Hourly Novus nickname-only pass failed")
+
+    async def run_hourly_nickname_pass(self):
+        guild = self.bot.get_guild(NOVUS_GUILD_ID)
+        if guild is None:
+            return
+        with sqlite3.connect("wom_multi.db") as conn:
+            config = conn.execute("SELECT group_id FROM guild_configs WHERE guild_id=?", (guild.id,)).fetchone()
+            links = conn.execute("SELECT discord_id,rsn,wom_id FROM links WHERE guild_id=?", (guild.id,)).fetchall()
+            alts = {}
+            for did, rsn, pid in conn.execute(
+                "SELECT discord_id,rsn,wom_id FROM alt_links WHERE guild_id=? ORDER BY rowid", (guild.id,)):
+                alts.setdefault(did, []).append((rsn, pid))
+        if not config or not config[0] or not links:
+            return
+        group, status = await self.get_wom_group(config[0])
+        if not has_verifiable_wom_roster(group) or group.get("id") != config[0]:
+            logger.warning("Hourly nickname pass skipped: WOM roster unavailable (%s)", status)
+            return
+        memberships = group["memberships"]
+        council_role = guild.get_role(COUNCIL_ROLE_ID)
+        if council_role is None:
+            return
+        if not guild.chunked:
+            await guild.chunk()
+        counts = {}
+        for did, rsn, pid in links:
+            member = guild.get_member(did)
+            if member is None:
+                continue
+            # Resolve all spelling preferences before Discord I/O; no DB write
+            # transaction is held across member.edit().
+            spellings = {}
+            with sqlite3.connect("wom_multi.db") as conn:
+                for name, player_id in [(rsn, pid), *alts.get(did, ())]:
+                    entry = find_primary_wom_membership(name, player_id, memberships)
+                    if entry is not None:
+                        player = entry["player"]
+                        spellings[player.get("id")] = resolve_rsn_spelling(
+                            conn.cursor(), guild.id, did, player, name)
+            outcome = await self._sync_nickname_only(
+                member, council_role, rsn, pid, memberships, alts.get(did, ()),
+                spellings=spellings)
+            counts[outcome] = counts.get(outcome, 0) + 1
+        logger.info("Hourly Novus nickname-only pass guild=%s links=%s outcomes=%s",
+                    guild.id, len(links), counts)
 
     @tasks.loop(hours=2)
     async def history_backfill_loop(self):
