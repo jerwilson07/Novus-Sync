@@ -17,6 +17,7 @@ class ApplicantCAContextTests(unittest.TestCase):
         self.assertIn("**Suggested:** KC pathway",guide)
     def test_high_ca_is_advisory(self):
         values={k:0 for _,k in RAIDS+EXTRAS}
+        values["theatre_of_blood"]=30
         evidence={"status":"verified","tier":"Master","points":1200,"completed_tasks":300,"tasks":{"data":[]}}
         ca,guide=applicant_ca_context(values,evidence)
         self.assertIn("Master CA",ca)
@@ -26,6 +27,24 @@ class ApplicantCAContextTests(unittest.TestCase):
         self.assertIn("KC thresholds not met",fields["Application Status"])
         self.assertIn("**Consider:** Raid Trial",fields["Pathway Assessment"])
         self.assertIn("Direct Entry:** Not met",fields["Pathway Assessment"])
+    def test_verified_zero_raid_kc_suggests_rpp(self):
+        values={k:0 for _,k in RAIDS+EXTRAS}
+        _,guide=applicant_ca_context(values,{})
+        self.assertIn("**Suggested:** RPP (no raid KC)",guide)
+    def test_partial_raid_stats_still_support_near_kc_path(self):
+        _,guide=applicant_ca_context({"theatre_of_blood":185},{})
+        self.assertIn("≤ 15 raid KC",guide)
+        self.assertIn("KC pathway (verify missing KC)",guide)
+    def test_partial_stats_with_raid_and_boss_experience(self):
+        values={"theatre_of_blood":40,"doom_of_mokhaiotl":100}
+        _,guide=applicant_ca_context(values,{})
+        self.assertIn("**Consider:** Raid Trial",guide)
+        self.assertIn("Doom of Mokhaiotl",guide)
+    def test_ca_alone_does_not_recommend_raid_trial(self):
+        evidence={"status":"verified","tier":"Master","points":1200,"completed_tasks":300,"tasks":{"data":[]}}
+        _,guide=applicant_ca_context({},evidence)
+        self.assertNotIn("Raid Trial",guide)
+        self.assertIn("Staff review",guide)
     def test_rpp_complete_requires_staff(self):
         values={k:0 for _,k in RAIDS+EXTRAS}
         values.update({k:hi for _,k,lo,hi in RPP_KC})

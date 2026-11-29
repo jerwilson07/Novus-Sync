@@ -347,23 +347,45 @@ def applicant_ca_context(values, evidence):
     remaining=max(0,target-raid_total)
     kc_remaining=sum(max(0,s["minimum"]-s["kc"]) for s in progress["kc"] if s["kc"] is not None)
     ca_remaining=progress["ca_total"]-progress["ca_completed"]
-    comparison=f"**KC:** {remaining} raid KC remaining ({target} target)" if raid_known and cape_known else "**KC:** Unverified"
+    observed_raid=any(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
+    if raid_known and cape_known:
+        comparison=f"**KC:** {remaining} raid KC remaining ({target} target)"
+    elif observed_raid:
+        comparison=f"**KC:** ≤ {remaining} raid KC to {target} (partial data)"
+    else:
+        comparison="**KC:** Unverified"
     rpp_kc=(f"{kc_remaining}{'+' if known<len(progress['kc']) else ''} baseline KC remaining" if known else "KC unverified")
     rpp_ca=f"{ca_remaining} CAs not confirmed" if status=="verified" else "CAs unverified"
     comparison+=f"\n**RPP:** {rpp_kc} • {rpp_ca}"
     # Advisory heuristics only; never grant membership or waive requirements.
-    if raid_known and cape_known and remaining<=20:
-        guide="**Suggested:** KC pathway"
-    elif status=="verified" and progress["ca_completed"]==progress["ca_total"] and met+ranges==len(progress["kc"]):
+    # Unranked metrics may be missing even on experienced accounts.
+    trial_bosses=[label for label,key in TRIAL_REFERENCE
+                 if type(values.get(key)) is int and values[key]>0]
+    advanced_ca=status=="verified" and evidence.get("tier") in ("Elite","Master","Grandmaster")
+    rpp_complete=status=="verified" and progress["ca_completed"]==progress["ca_total"] and met+ranges==len(progress["kc"])
+    rpp_progressed=progress["ca_completed"]>=4 or met+ranges>=5
+    if observed_raid and remaining<=20:
+        guide="**Suggested:** KC pathway" if raid_known and cape_known else "**Consider:** KC pathway (verify missing KC)"
+    elif rpp_complete:
         guide="**Suggested:** RPP (staff approval required)"
-    elif not (raid_known and cape_known):
-        guide="**Recommendation:** Insufficient data"
-    elif status=="verified" and evidence.get("tier") in ("Elite","Master","Grandmaster"):
+    elif rpp_progressed and known==len(progress["kc"]) and observed_raid and kc_remaining<remaining and (not advanced_ca or not (raid_total or trial_bosses or cape)):
+        guide="**Consider:** RPP (existing progress)"
+    elif (advanced_ca and (raid_total>0 or trial_bosses or cape)) or (raid_total>0 and trial_bosses):
         guide="**Consider:** Raid Trial"
         if progress["ca_completed"]>=6 and met+ranges>=6:
             guide="**Consider:** RPP or Raid Trial"
-    elif status=="verified" and known==len(progress["kc"]) and (progress["ca_completed"]>=4 or met+ranges>=5) and kc_remaining<remaining:
+        if trial_bosses:
+            guide+=" • "+", ".join(trial_bosses)
+        elif advanced_ca:
+            guide+=" • "+evidence["tier"]+" CA"
+    elif rpp_progressed:
+        guide="**Consider:** RPP (existing progress)"
+    elif raid_known and raid_total==0:
+        guide="**Suggested:** RPP (no raid KC)"
+    elif observed_raid and raid_total>0 and known==len(progress["kc"]) and kc_remaining<remaining:
         guide="**Consider:** RPP"
+    elif not (observed_raid or known or trial_bosses or cape or status=="verified"):
+        guide="**Recommendation:** Insufficient data"
     else:
         guide="**Recommendation:** Staff review"
     guide=comparison+"\n"+guide
