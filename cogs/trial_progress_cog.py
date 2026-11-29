@@ -64,8 +64,8 @@ def kc_eligibility_text(pathway,payload,now):
     if not qualification:
         return None
     if pathway=="rpp":
-        return f"Standard KC requirements met ({qualification}); RPP is not automatically complete. {REVIEW_LINK} for alternate pathway consideration."
-    return f"**KC requirements met** ({qualification}) • {REVIEW_LINK}"
+        return f"**Standard KC requirements met** ({qualification})\n-# RPP is not automatically complete.\n{REVIEW_LINK} for alternate pathway consideration."
+    return f"**KC requirements met** ({qualification})\n{REVIEW_LINK}"
 
 def rpp_review_text(progress,payload,now):
     """Automated benchmarks only; mentor evidence must still be reviewed."""
@@ -77,11 +77,11 @@ def rpp_review_text(progress,payload,now):
         return None
     if not all(t["status"]=="baseline_met" for t in kc):
         return None
-    return f"**Automated RPP benchmarks met** • {REVIEW_LINK} with mentor/recorded proof."
+    return f"**Automated RPP benchmarks met**\n{REVIEW_LINK} with mentor/recorded proof."
 
 def raidtrial_review_text(vouch_count):
     if vouch_count>=3:
-        return f"**Vouch requirement met** • {REVIEW_LINK}"
+        return f"**Vouch requirement met**\n{REVIEW_LINK}"
     return None
 
 class TrialProgressCog(commands.Cog):
@@ -112,7 +112,9 @@ class TrialProgressCog(commands.Cog):
                     except (TypeError,ValueError):
                         continue
                 n=len(vouchers)
-                detail=f"{bar(n,3,3)} **{n}/3 vouches** • {max(0,3-n)} remaining"
+                detail=f"{bar(n,3,3)} **{n}/3 vouches**"
+                if n<3:
+                    detail+=f" • {3-n} remaining"
                 review=raidtrial_review_text(n)
                 if review:
                     detail+=f"\n{check()} {review}"
@@ -126,7 +128,9 @@ class TrialProgressCog(commands.Cog):
                 cape=any(type(vals.get(key)) is int and vals[key]>0 for _,key in EXTRAS)
                 target=100 if cape else 200
                 known=any(type(vals.get(key)) is int for _,key in RAIDS)
-                detail=f"{bar(total,target)} **{total}/{target} raid KC** • {max(0,target-total)} remaining" if known else "▫️ Raid KC unverified"
+                detail=f"{bar(total,target)} **{total:,}/{target} raid KC**" if known else "▫️ Raid KC unverified"
+                if known and total<target:
+                    detail+=f" • {target-total} remaining"
                 if cape:
                     detail+=f"\n{check()} Inferno / Colosseum requirement met"
             if pathway=="rpp":
@@ -157,7 +161,7 @@ class TrialProgressCog(commands.Cog):
                 detail+=f"\n{check()} {eligibility}"
         else:
             detail="⚠️ Pathway pending staff confirmation"
-        return pathway or "unknown",f"**{member.mention}**\n{detail}\n{end}",eid,current_ca
+        return pathway or "unknown",f"**{member.mention}**\n{detail}\n-# {end}",eid,current_ca
 
     async def revise_sirgrotesque(self,guild,tc,hub,now):
         """One-time requested edit of the existing Nov 26 trial report."""
@@ -302,17 +306,19 @@ class TrialProgressCog(commands.Cog):
             if not verified_members:
                 return
             headings={"kc":"KC Requirements","rpp":"Raids Prep Program","raidtrial":"Raid Trial","unknown":"Pending Classification"}
-            content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active Trial Members\n"
+            content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"
             for key,entries in sections.items():
                 if entries:
-                    content+="\n**"+headings[key]+"**\n"+"\n\n".join(entries)+"\n"
-            content+=f"\n[**Apply for Membership**]({LINK})\n-# {marker} • Sundays & Thursdays, 2 PM ET"
+                    content+=f"\n### {headings[key]} · {len(entries)}\n"+"\n\n".join(entries)+"\n"
+            if not review_members:
+                content+=f"\n[**Apply for Membership**]({LINK})\n"
+            content+=f"\n-# {marker} • Sundays & Thursdays, 2 PM ET"
             # Don't truncate member mentions or progress. Rare larger reports
             # use a single message with text attachment rather than losing rows.
             if len(content)>2000:
                 import io
                 mentions=" ".join(m.mention for m in verified_members)
-                header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+"\n"+mentions+f"\n-# {marker} • Full progress attached"
+                header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"+mentions+f"\n-# {marker} • Sundays & Thursdays, 2 PM ET • Full progress attached"
                 if review_members:
                     ready_mentions=" ".join(m.mention for m in review_members)
                     review_header=f"\n**Ready for staff review:** {ready_mentions}\n{REVIEW_LINK}"
