@@ -1,0 +1,243 @@
+"""15-minute WOM roster guard with delayed, evidence-backed role removal."""
+import asyncio
+import datetime as dt
+import logging
+import sqlite3
+from contextlib import closing
+from urllib.parse import quote
+
+import discord
+from discord.ext import commands,tasks
+from common import WOM_API_KEY, has_non_clan_role
+from novus_roles import GUILD_ID, MOD_CHAT_ID
+from tenure_history import store_group_activity
+from departure_guard import (
+    CLAN_ROLE_IDS, PROTECTED_STAFF_IDS, initialize, clear, roster_index,
+    missing_accounts, departure_events, signature_for, observe, possible_rename, key,
+)
+
+logger = logging.getLogger("WOMBot")
+GROUP_ID = 25802
+BASE = "https://api.wiseoldman.net/v2"
+
+class ClanDepartureCog(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.last_roster_ids = None
+        self.reconcile.start()
+
+    def cog_unload(self):
+        self.reconcile.cancel()
+
+    async def get(self, path, params=None):
+        # Bound request rate, including when the WOM API key is unavailable.
+        await asyncio.sleep(0.65 if WOM_API_KEY else 3.1)
+        headers = {"User-Agent":"NovusRoleSync/1.0"}
+        if WOM_API_KEY:
+            headers["x-api-key"] = WOM_API_KEY
+        try:
+            async with self.bot.http_session.get(BASE+path, headers=headers,
+                                                 params=params, timeout=20) as response:
+                if response.status == 200:
+                    return await response.json()
+        except Exception:
+            logger.warning("Novus departure verification WOM request unavailable")
+        return None
+
+    @staticmethod
+    def accounts(cursor, guild_id, discord_id):
+        return cursor.execute("""SELECT rsn,wom_id FROM links WHERE guild_id=? AND discord_id=?
+            UNION ALL SELECT rsn,wom_id FROM alt_links WHERE guild_id=? AND discord_id=?""",
+            (guild_id,discord_id,guild_id,discord_id)).fetchall()
+
+    async def confirm_account(self, pid, names, roster, *, final=False):
+        # Query the durable ID instead of assuming a missing old RSN is a departure.
+        player = await self.get(f"/players/id/{pid}")
+        if not isinstance(player,dict) or player.get("id") != pid or not key(player.get("username")):
+            return False
+        current = player["username"]
+        names = set(names) | {key(current)}
+        if any(key(row["player"].get("username")) in names for row in roster.values()):
+            return False
+        # Search both saved and current names; pending name changes can be
+        # attached to a provisional player ID before WOM merges the profiles.
+        for name in sorted(names):
+            changes = await self.get("/names", {"username":name,"limit":50})
+            if possible_rename(changes,pid,names,roster):
+                return False
+        if final:
+            groups = await self.get(f"/players/{quote(current,safe='')}/groups", {"limit":50})
+            if not isinstance(groups,list) or len(groups) >= 50:
+                return False
+            for row in groups:
+                if not isinstance(row,dict) or row.get("playerId") != pid or type(row.get("groupId")) is not int:
+                    return False
+                if row["groupId"] == GROUP_ID:
+                    return False
+        return True
+
+    async def note(self, guild, message):
+        channel = guild.get_channel(MOD_CHAT_ID)
+        if channel is None:
+            return
+        try:
+            await channel.send(message, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            logger.warning("Novus departure staff notice could not be delivered")
+
+    @tasks.loop(minutes=15)
+    async def reconcile(self):
+        await self.bot.wait_until_ready()
+        try:
+            await self.run_pass()
+        except Exception:
+            logger.exception("Novus clan departure guard pass failed")
+            # Any interrupted observation breaks the grace period.
+            with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                clear(conn.cursor(),GUILD_ID)
+
+    async def run_pass(self):
+        guild = self.bot.get_guild(GUILD_ID)
+        if guild is None:
+            return
+        sync = self.bot.get_cog("TasksCog")
+        if sync is None:
+            return
+        with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+            c = conn.cursor()
+            initialize(c)
+            config = c.execute("SELECT group_id FROM guild_configs WHERE guild_id=?", (guild.id,)).fetchone()
+            if config != (GROUP_ID,):
+                clear(c,guild.id)
+                return
+        group,status = await sync.get_wom_group(GROUP_ID)
+        roster = roster_index(group,GROUP_ID)
+        if roster is None:
+            with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                clear(conn.cursor(),guild.id)
+            logger.warning("Novus departure guard skipped: incomplete WOM roster (%s)",status)
+            return
+        if not guild.chunked:
+            await guild.chunk()
+        ids = set(roster)
+        if self.last_roster_ids is not None:
+            added = ids-self.last_roster_ids
+            if added:
+                logger.info("Novus WOM roster detected %s newly present account IDs; staff approval unchanged",len(added))
+        self.last_roster_ids = ids
+        # No player-specific requests for present members. Staff approval is
+        # still required for new/rejoining members who have no Member role.
+        candidates = []
+        with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+            c = conn.cursor()
+            for member in guild.members:
+                roles = {role.id for role in member.roles}
+                if member.bot or has_non_clan_role(member) or not roles.intersection(CLAN_ROLE_IDS):
+                    clear(c,guild.id,member.id)
+                    continue
+                accounts = self.accounts(c,guild.id,member.id)
+                absent = missing_accounts(accounts,roster)
+                if absent is None:
+                    clear(c,guild.id,member.id)
+                    continue
+                candidates.append((member.id,accounts,absent))
+        if not candidates:
+            return
+        # New left/join events are fetched separately from the slower historic
+        # backfill. A missing roster row is never itself a departure event.
+        events = await self.get(f"/groups/{GROUP_ID}/activity", {"limit":50,"offset":0})
+        if not isinstance(events,list) or not all(isinstance(e,dict) for e in events):
+            with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                clear(conn.cursor(),guild.id)
+            return
+        with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+            store_group_activity(conn.cursor(),guild.id,GROUP_ID,events)
+        now = dt.datetime.now(dt.timezone.utc)
+        removed = deferred = 0
+        for did,accounts,absent in candidates:
+            with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                c = conn.cursor()
+                evidence = departure_events(c,guild.id,GROUP_ID,absent,now)
+                if not evidence:
+                    clear(c,guild.id,did)
+                    deferred += 1
+                    continue
+            # Recheck possible renames every pass, including pending requests.
+            verified = True
+            for pid in sorted(absent):
+                names = {key(name) for name,ident in accounts if ident == pid}
+                if not await self.confirm_account(pid,names,roster):
+                    verified = False
+                    break
+            if not verified:
+                with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                    clear(conn.cursor(),guild.id,did)
+                deferred += 1
+                continue
+            sig = signature_for(evidence)
+            with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                ready = observe(conn.cursor(),guild.id,did,sig,now)
+            if not ready:
+                continue
+            # Refresh all evidence immediately before a destructive Discord edit.
+            fresh,_ = await sync.get_wom_group(GROUP_ID)
+            latest = roster_index(fresh,GROUP_ID)
+            if latest is None or missing_accounts(accounts,latest) != absent:
+                with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                    clear(conn.cursor(),guild.id,did)
+                continue
+            for pid in sorted(absent):
+                names = {key(name) for name,ident in accounts if ident == pid}
+                if not await self.confirm_account(pid,names,latest,final=True):
+                    verified = False
+                    break
+            if not verified:
+                with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                    clear(conn.cursor(),guild.id,did)
+                continue
+            try:
+                member = await guild.fetch_member(did)
+            except discord.HTTPException:
+                continue
+            with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                c = conn.cursor()
+                if set(self.accounts(c,guild.id,did)) != set(accounts):
+                    clear(c,guild.id,did)
+                    continue
+            role_ids = {role.id for role in member.roles}
+            if member.bot or has_non_clan_role(member):
+                continue
+            if member.id == guild.owner_id or member.guild_permissions.administrator or role_ids.intersection(PROTECTED_STAFF_IDS):
+                # Elevated roles need human review; alert once per departure.
+                with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                    c = conn.cursor()
+                    row = c.execute("SELECT signature FROM clan_departure_review WHERE guild_id=? AND discord_id=?",
+                                    (guild.id,did)).fetchone()
+                    if row and row[0] == sig:
+                        continue
+                    c.execute("INSERT OR REPLACE INTO clan_departure_review VALUES(?,?,?)",(guild.id,did,sig))
+                await self.note(guild,f"⚠️ Confirmed WOM absence: {member.mention} has elevated roles. Staff review required; no roles removed.")
+                continue
+            roles = [role for role in member.roles if role.id in CLAN_ROLE_IDS]
+            if not roles:
+                continue
+            if guild.me is None or any(role.managed or role >= guild.me.top_role for role in roles):
+                logger.warning("Novus confirmed departure blocked by role hierarchy discord=%s",did)
+                continue
+            try:
+                await member.remove_roles(*roles,reason="Novus verified clan departure after 5.5h repeated WOM and name-change checks")
+                updated = await guild.fetch_member(did)
+            except discord.HTTPException:
+                logger.exception("Novus departure role removal failed discord=%s",did)
+                continue
+            if any(role.id in CLAN_ROLE_IDS for role in updated.roles):
+                logger.warning("Novus departure role removal incomplete discord=%s",did)
+                continue
+            with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                clear(conn.cursor(),guild.id,did)
+            removed += 1
+            await self.note(guild,f"✦ **Confirmed clan departure** • {member.mention}\nClan roles removed after repeated WOM and name-change checks. Verified and personal ping roles retained.")
+        logger.info("Novus departure guard candidates=%s deferred=%s removed=%s",len(candidates),deferred,removed)
+
+async def setup(bot):
+    await bot.add_cog(ClanDepartureCog(bot))

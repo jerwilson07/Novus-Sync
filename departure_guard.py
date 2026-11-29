@@ -1,0 +1,133 @@
+"""Conservative, ID-based clan departure verification; no name-only role changes."""
+import datetime as dt
+import json
+from common import sanitize_rsn
+from novus_roles import ROLE_IDS, TENURE_IDS, STAFF_IDS
+from tenure_history import parse_timestamp
+
+UTC = dt.timezone.utc
+GRACE = dt.timedelta(hours=5, minutes=30)
+MAX_CHECK_GAP = dt.timedelta(minutes=45)
+MIN_CHECKS = 20
+CLAN_ROLE_IDS = TENURE_IDS | frozenset(ROLE_IDS[name] for name in (
+    "member", "trial member", "challenger", "vanguard", "paragon",
+    "master", "grandmaster", "raid elder", "infernal",
+))
+PROTECTED_STAFF_IDS = STAFF_IDS | {ROLE_IDS["event coordinator"]}
+
+def key(name):
+    return sanitize_rsn(name).casefold() if isinstance(name, str) else ""
+
+def initialize(cursor):
+    cursor.execute("""CREATE TABLE IF NOT EXISTS clan_departure_candidates (
+        guild_id INTEGER NOT NULL, discord_id INTEGER NOT NULL,
+        signature TEXT NOT NULL, first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL, checks INTEGER NOT NULL,
+        PRIMARY KEY(guild_id,discord_id))""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS clan_departure_review (
+        guild_id INTEGER NOT NULL, discord_id INTEGER NOT NULL,
+        signature TEXT NOT NULL, PRIMARY KEY(guild_id,discord_id))""")
+
+def clear(cursor, guild_id, discord_id=None):
+    initialize(cursor)
+    for table in ("clan_departure_candidates", "clan_departure_review"):
+        if discord_id is None:
+            cursor.execute(f"DELETE FROM {table} WHERE guild_id=?", (guild_id,))
+        else:
+            cursor.execute(f"DELETE FROM {table} WHERE guild_id=? AND discord_id=?", (guild_id, discord_id))
+
+def roster_index(group, group_id):
+    """Fail closed on malformed, partial, empty or inconsistent responses."""
+    if not isinstance(group, dict) or group.get("id") != group_id:
+        return None
+    members = group.get("memberships")
+    if not isinstance(members, list) or not members:
+        return None
+    if isinstance(group.get("memberCount"), int) and group["memberCount"] != len(members):
+        return None
+    index = {}
+    for row in members:
+        if not isinstance(row, dict):
+            return None
+        player = row.get("player")
+        if not isinstance(player, dict) or type(player.get("id")) is not int or not key(player.get("username")):
+            return None
+        if player["id"] in index:
+            return None
+        index[player["id"]] = row
+    return index
+
+def missing_accounts(accounts, roster):
+    """Return all verified linked IDs only if none is currently active.
+
+    A missing saved ID or a matching name on another ID is ambiguous.
+    """
+    if not accounts or any(type(pid) is not int or not key(name) for name,pid in accounts):
+        return None
+    ids = {pid for _,pid in accounts}
+    if ids.intersection(roster):
+        return None
+    names = {key(name) for name,_ in accounts}
+    if any(key(row["player"].get("username")) in names for row in roster.values()):
+        return None
+    return ids
+
+def departure_events(cursor, guild_id, group_id, ids, now):
+    """Require the latest documented membership event for each ID to be left."""
+    result = {}
+    for pid in ids:
+        rows = cursor.execute("""SELECT event_type,event_at FROM tenure_activity
+            WHERE guild_id=? AND group_id=? AND player_id=?
+            AND event_type IN ('left','joined','changed_role')
+            ORDER BY event_at DESC""", (guild_id,group_id,pid)).fetchall()
+        events = [(kind, parse_timestamp(stamp)) for kind,stamp in rows]
+        events = [(kind,stamp) for kind,stamp in events if stamp and stamp <= now]
+        if not events:
+            return None
+        latest = max(stamp for _,stamp in events)
+        if {kind for kind,stamp in events if stamp == latest} != {"left"}:
+            return None
+        result[pid] = latest
+    return result
+
+def signature_for(events):
+    return json.dumps([(pid, stamp.isoformat()) for pid,stamp in sorted(events.items())])
+
+def observe(cursor, guild_id, discord_id, signature, now):
+    """Require sustained, regularly repeated absence, not a timer alone."""
+    initialize(cursor)
+    row = cursor.execute("""SELECT signature,first_seen,last_seen,checks
+        FROM clan_departure_candidates WHERE guild_id=? AND discord_id=?""",
+        (guild_id,discord_id)).fetchone()
+    first = last = None
+    checks = 0
+    if row and row[0] == signature:
+        first,last,checks = parse_timestamp(row[1]),parse_timestamp(row[2]),row[3]
+    if not first or not last or now < last or now-last > MAX_CHECK_GAP:
+        first, checks = now, 1
+    elif now-last >= dt.timedelta(minutes=10):
+        checks += 1
+    else:
+        return False
+    cursor.execute("""INSERT INTO clan_departure_candidates VALUES(?,?,?,?,?,?)
+        ON CONFLICT(guild_id,discord_id) DO UPDATE SET
+        signature=excluded.signature,first_seen=excluded.first_seen,
+        last_seen=excluded.last_seen,checks=excluded.checks""",
+        (guild_id,discord_id,signature,first.isoformat(),now.isoformat(),checks))
+    return now-first >= GRACE and checks >= MIN_CHECKS
+
+def possible_rename(changes, pid, names, roster):
+    """Pending exact names or an approved mapping to a present account block removal."""
+    if not isinstance(changes, list) or len(changes) >= 50:
+        return True
+    current_names = {key(row["player"].get("username")) for row in roster.values()}
+    for change in changes:
+        if not isinstance(change,dict):
+            return True
+        old,new = key(change.get("oldName")),key(change.get("newName"))
+        if change.get("playerId") != pid and old not in names and new not in names:
+            continue
+        status = change.get("status")
+        if status == "pending" or (status == "approved" and new in current_names):
+            return True
+    return False
