@@ -1,5 +1,5 @@
 import unittest,datetime as dt,uuid
-from cogs.blert_weekly_cog import summarize,weekly_boundary,ET,report_embed
+from cogs.blert_weekly_cog import summarize,weekly_boundary,ET,report_embed,BlertWeeklyCog
 class BlertWeeklyTests(unittest.TestCase):
     def test_unique_runs_only_linked_members(self):
         start=dt.datetime(2026,11,22,17,tzinfo=dt.timezone.utc)
@@ -74,6 +74,14 @@ class BlertWeeklyTests(unittest.TestCase):
         self.assertIn("19.0%",coverage)
         self.assertIn("Unique members with recorded encounters this week.",coverage)
         self.assertNotIn("plugin installs",coverage)
+    def test_both_discord_deliveries_are_paused(self):
+        import asyncio
+        from types import SimpleNamespace
+        # If either delivery proceeds, invalid arguments will fail immediately.
+        async def check():
+            for preview in (True,False):
+                await BlertWeeklyCog.deliver(SimpleNamespace(),None,None,None,None,"paused",preview)
+        asyncio.run(check())
     def test_sunday_noon_boundary(self):
         t=dt.datetime(2026,11,29,11,tzinfo=ET)
         self.assertEqual(weekly_boundary(t).day,22)

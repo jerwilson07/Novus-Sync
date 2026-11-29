@@ -1,4 +1,4 @@
-"""Council-only preview of weekly Blert raid analytics."""
+"""Private weekly Blert analytics; Discord report delivery is paused."""
 import asyncio
 import datetime as dt
 import json
@@ -25,8 +25,10 @@ SOLO_MODES={(4,0):"Colosseum",(5,0):"Inferno",(6,0):"Doom of Mokhaiotl"}
 ALL_MODES={**MODES,**SOLO_MODES}
 PREVIEW_REVISION="blert-coverage-v7"
 PREVIEW_KEY="blert-council-preview-2026-11-29-v1"
-# General-chat scheduling remains disabled until Council approves the preview.
+# Discord report delivery is paused in both channels. Collection remains active.
 LIVE_ENABLED=False
+PREVIEW_ENABLED=False
+FIRST_PRIVATE_WEEK=dt.date(2026,11,29)
 
 def db():
     return sqlite3.connect("wom_multi.db",timeout=15)
@@ -34,6 +36,7 @@ def init():
     with closing(db()) as conn,conn:
         conn.execute("CREATE TABLE IF NOT EXISTS blert_reports (report_key TEXT PRIMARY KEY,message_id INTEGER NOT NULL, metrics_json TEXT NOT NULL,created_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS blert_report_revisions (report_key TEXT NOT NULL,revision TEXT NOT NULL,PRIMARY KEY(report_key,revision))")
+        conn.execute("CREATE TABLE IF NOT EXISTS blert_weekly_metrics (week_key TEXT PRIMARY KEY,metrics_json TEXT NOT NULL,collected_at TEXT NOT NULL)")
 def normalized(value):
     return sanitize_rsn(value).casefold() if isinstance(value,str) else ""
 def parse_time(value):
@@ -187,7 +190,46 @@ class BlertWeeklyCog(commands.Cog):
         if depth>=12 or (end-start).total_seconds()<2:raise RuntimeError("Blert query saturated")
         mid=dt.datetime.fromtimestamp((int(start.timestamp()*1000)+int(end.timestamp()*1000))//2/1000,UTC)
         return await self.account_runs(name,start,mid,depth+1)+await self.account_runs(name,mid,end,depth+1)
+    async def collect_metrics(self,guild,start,end):
+        eligible=full_member_ids(guild)
+        names=roster_names(guild,eligible)
+        if not names:raise RuntimeError("No verified Novus account links")
+        rows=[];scanned=0;failed=0
+        for name in sorted(names):
+            try:
+                rows.extend(await self.account_runs(name,start,end))
+                scanned+=1
+            except Exception as exc:
+                failed+=1
+                logger.warning("Blert query failed: %s",str(exc))
+                if failed>=3 and not scanned:raise RuntimeError("Blert API unavailable")
+                if "rate limit" in str(exc) or "HTTP 403" in str(exc) or "HTTP 401" in str(exc):break
+            if scanned and scanned%30==0:logger.info("Blert scan progress %s/%s",scanned,len(names))
+        if not scanned or len(names)-scanned>max(3,len(names)//10):
+            raise RuntimeError("Insufficient Blert query coverage")
+        metrics=summarize(rows,names,start,end)
+        metrics.update({"scanned":scanned,"accounts":len(names),"failed":len(names)-scanned,"full_members":len(eligible),"linked_members":len(set(names.values())),
+                        "recording_coverage_pct":100*metrics["recorded_members"]/len(eligible) if eligible else None,
+                        "period_start":start.isoformat(),"period_end":end.isoformat()})
+        return metrics
+
+    async def collect_private_week(self,guild,boundary):
+        key=boundary.date().isoformat()
+        with closing(db()) as conn:
+            if conn.execute("SELECT 1 FROM blert_weekly_metrics WHERE week_key=?",(key,)).fetchone():
+                return
+        metrics=await self.collect_metrics(guild,boundary-dt.timedelta(days=7),boundary)
+        # Preserve a complete weekly result when possible; failed scans can retry.
+        if metrics["failed"]:
+            logger.warning("Blert private week incomplete key=%s scanned=%s/%s",key,metrics["scanned"],metrics["accounts"])
+            return
+        with closing(db()) as conn,conn:
+            conn.execute("INSERT OR IGNORE INTO blert_weekly_metrics VALUES (?,?,?)",(key,json.dumps(metrics),dt.datetime.now(UTC).isoformat()))
+        logger.info("Blert private weekly metrics saved key=%s recorded_members=%s/%s raid_attempts=%s",key,metrics["recorded_members"],metrics["full_members"],metrics["totals"]["attempts"])
+
     async def deliver(self,guild,channel,start,end,key,preview):
+        if (preview and not PREVIEW_ENABLED) or (not preview and not LIVE_ENABLED):
+            return
         existing=None
         with closing(db()) as conn:
             saved=conn.execute("SELECT message_id,created_at,metrics_json FROM blert_reports WHERE report_key=?",(key,)).fetchone()
@@ -218,26 +260,9 @@ class BlertWeeklyCog(commands.Cog):
                     conn.execute("INSERT OR IGNORE INTO blert_report_revisions VALUES (?,?)",(key,PREVIEW_REVISION))
                 logger.info("Blert coverage preview revised in place message=%s",existing.id)
                 return
-        eligible=full_member_ids(guild)
-        names=roster_names(guild,eligible)
-        if not names:raise RuntimeError("No verified Novus account links")
-        rows=[];scanned=0;failed=0
-        for name in sorted(names):
-            try:
-                rows.extend(await self.account_runs(name,start,end))
-                scanned+=1
-            except Exception as exc:
-                failed+=1
-                logger.warning("Blert query failed: %s",str(exc))
-                if failed>=3 and not scanned:raise RuntimeError("Blert API unavailable")
-                if "rate limit" in str(exc) or "HTTP 403" in str(exc) or "HTTP 401" in str(exc):break
-            if scanned and scanned%30==0:logger.info("Blert scan progress %s/%s",scanned,len(names))
-        if not scanned or failed>max(3,len(names)//10):
-            raise RuntimeError("Insufficient Blert query coverage")
-        metrics=summarize(rows,names,start,end)
-        metrics.update({"scanned":scanned,"accounts":len(names),"failed":len(names)-scanned,"full_members":len(eligible),"linked_members":len(set(names.values())),
-                        "recording_coverage_pct":100*metrics["recorded_members"]/len(eligible) if eligible else None,
-                        "period_start":start.isoformat(),"period_end":end.isoformat()})
+        metrics=await self.collect_metrics(guild,start,end)
+        scanned=metrics["scanned"]
+        accounts=metrics["accounts"]
         council=self.bot.get_cog("CouncilAnalyticsCog")
         if preview:
             if not council or council.council_channel(guild)!=channel:raise RuntimeError("Council privacy changed")
@@ -252,7 +277,7 @@ class BlertWeeklyCog(commands.Cog):
             conn.execute("INSERT OR IGNORE INTO blert_reports VALUES (?,?,?,?)",(key,message.id,json.dumps(metrics),dt.datetime.now(UTC).isoformat()))
             if existing:conn.execute("UPDATE blert_reports SET metrics_json=? WHERE report_key=?",(json.dumps(metrics),key))
             if preview:conn.execute("INSERT OR IGNORE INTO blert_report_revisions VALUES (?,?)",(key,PREVIEW_REVISION))
-        logger.info("Blert weekly report %s channel=%s message=%s key=%s raid_totals=%s solo=%s participants=%s recorded_members=%s/%s scanned=%s/%s","revised" if existing else "posted",channel.id,message.id,key,metrics["totals"],{m:{k:g[k] for k in ("completed","attempts")} for m,g in metrics["groups"].items() if m in SOLO_MODES.values()},metrics["participants"],metrics["recorded_members"],metrics["full_members"],scanned,len(names))
+        logger.info("Blert weekly report %s channel=%s message=%s key=%s raid_totals=%s solo=%s participants=%s recorded_members=%s/%s scanned=%s/%s","revised" if existing else "posted",channel.id,message.id,key,metrics["totals"],{m:{k:g[k] for k in ("completed","attempts")} for m,g in metrics["groups"].items() if m in SOLO_MODES.values()},metrics["participants"],metrics["recorded_members"],metrics["full_members"],scanned,accounts)
     @tasks.loop(minutes=15)
     async def loop(self):
         try:
@@ -262,7 +287,10 @@ class BlertWeeklyCog(commands.Cog):
             if not guild.chunked:return
             now=dt.datetime.now(UTC);local=now.astimezone(ET)
             council=self.bot.get_cog("CouncilAnalyticsCog")
-            if council and local.date() in (dt.date(2026,11,28),dt.date(2026,11,29)):
+            boundary=weekly_boundary(now)
+            if boundary.date()>=FIRST_PRIVATE_WEEK:
+                await self.collect_private_week(guild,boundary)
+            if PREVIEW_ENABLED and council and local.date() in (dt.date(2026,11,28),dt.date(2026,11,29)):
                 channel=council.council_channel(guild)
                 if channel:
                     start=weekly_boundary(now)
