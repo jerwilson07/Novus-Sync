@@ -328,7 +328,7 @@ class CouncilAnalyticsCog(commands.Cog):
                 departed+=1
         vouches=sum(1 for (v,) in query("SELECT created_at FROM trial_vouches WHERE guild_id=?",(GUILD,)) if parse(v) and start<=parse(v)<end)
         return active,new,late,passed,other,unknown,departed,vouches,durations
-    async def build(self,guild,start,end,key,lifetime=False):
+    async def build(self,guild,start,end,key,lifetime=False,preview=False):
         members=self.roster(guild)
         trial_now=sum(1 for m in guild.members if not m.bot and not has_non_clan_role(m) and "trial member" in roles(m))
         configs=query("SELECT group_id FROM guild_configs WHERE guild_id=?",(GUILD,))
@@ -377,7 +377,7 @@ class CouncilAnalyticsCog(commands.Cog):
         promo=Counter(e[3] for e in ev if e[2]=="promotion")
         diary=Counter(e[3] for e in ev if e[2]=="diary")
         start_set=snapshot_near(start)
-        end_set=set(members) if lifetime else snapshot_near(end)
+        end_set=set(members) if lifetime or preview else snapshot_near(end)
         complete=coverage_ok(start,end) and start_set is not None and end_set is not None
         opened,approved,converted,paths,unknown_apps=self.recruitment(start,end)
         active,new,late,passed,other,unknown,departed,vouches,durations=self.trial_stats(start,end)
@@ -420,6 +420,8 @@ class CouncilAnalyticsCog(commands.Cog):
         # End is exclusive for the calendar report.
         period=f"{label(start)} to {label(end if lifetime else end-dt.timedelta(seconds=1))}"
         embed=discord.Embed(title="✦ Monthly Novus Report | Lifetime Edition" if lifetime else f"✦ Monthly Novus Report | {start.astimezone(ET):%B %Y}",description=f"**{period}**\n{'Earliest verified WOM/clan records to date.' if lifetime else 'Previous calendar month.'}\nCouncil only • Aggregate metrics",color=discord.Color.blurple(),timestamp=now())
+        if preview:
+            embed.title += " | Preview"
         embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
         def field(name,value):
             embed.add_field(name=name,value=value[:1024],inline=False)
@@ -477,8 +479,8 @@ class CouncilAnalyticsCog(commands.Cog):
         for horizon,outcome in detail.get("cohort_retention",{}).items():
             metrics["new_retention_"+horizon]=outcome["rate"]
         # Only comparable calendar months, never the lifetime aggregate.
-        trend=monthly_series(query("SELECT report_key,metrics_json FROM council_monthly_reports WHERE report_key LIKE '____-__' AND report_key<? ORDER BY report_key",(key,)),key,metrics) if not lifetime else []
-        previous_key=previous_month(start).strftime("%Y-%m") if not lifetime else None
+        trend=monthly_series(query("SELECT report_key,metrics_json FROM council_monthly_reports WHERE report_key LIKE '____-__' AND report_key<? ORDER BY report_key",(key,)),key,metrics) if not lifetime and not preview else []
+        previous_key=previous_month(start).strftime("%Y-%m") if not lifetime and not preview else None
         prior=query("SELECT metrics_json FROM council_monthly_reports WHERE report_key=?",(previous_key,)) if previous_key else []
         if prior:
             old=json.loads(prior[0][0])
@@ -495,7 +497,7 @@ class CouncilAnalyticsCog(commands.Cog):
         if len(embed)>5900:
             raise RuntimeError("Council report exceeds embed budget")
         chart_data={
-            "period":period,"lifetime":lifetime,"full":len(members),"trial":trial_now,
+            "period":period,"lifetime":lifetime,"preview":preview,"full":len(members),"trial":trial_now,
             "wom":len(roster),"linked":len(linked),"tenures":tenures,
             "joins":kinds["joined"],"departures":kinds["departed"],"complete":complete,
             "wom_joins":account_activity["joined"],"wom_leaves":account_activity["left"],"wom_complete":activity_complete,
@@ -513,7 +515,7 @@ class CouncilAnalyticsCog(commands.Cog):
         }
         return embed,metrics,chart_data
 
-    async def deliver(self,guild,channel,start,end,key,lifetime=False):
+    async def deliver(self,guild,channel,start,end,key,lifetime=False,preview=False):
         saved=query("SELECT message_id,sent_at FROM council_monthly_reports WHERE report_key=?",(key,))
         if saved:
             # Persisted reports are fixed historical baselines; do not rewrite every cycle.
@@ -527,7 +529,7 @@ class CouncilAnalyticsCog(commands.Cog):
                     conn.execute("INSERT OR IGNORE INTO council_monthly_reports VALUES (?,?,?,?)",(key,message.id,"{}",stamp(message.created_at)))
                 logger.info("Council report recovered key=%s message=%s",key,message.id)
                 return
-        embed,metrics,chart_data=await self.build(guild,start,end,key,lifetime)
+        embed,metrics,chart_data=await self.build(guild,start,end,key,lifetime,preview=preview)
         images=await asyncio.to_thread(render_dashboards,chart_data)
         embed,chart_embeds,files=dashboard_message(embed,images,chart_data)
         if self.council_channel(guild)!=channel:
@@ -552,6 +554,12 @@ class CouncilAnalyticsCog(commands.Cog):
                 logger.warning("Council analytics skipped: council-only channel not verified")
                 return
             t=now()
+            # One-time Council-requested example; excluded from official calendar history.
+            if t.astimezone(ET).date()==dt.date(2026,11,28):
+                try:
+                    await self.deliver(guild,channel,month_start(t),t,"preview-2026-11-28-council",preview=True)
+                except Exception:
+                    logger.exception("Council requested preview failed")
             await self.deliver(guild,channel,None,t,"lifetime-baseline-2026",lifetime=True)
             local=t.astimezone(ET)
             boundary=month_start(local)
@@ -737,10 +745,11 @@ def dashboard_message(embed,images,d):
     if d["prior"] and comparison:
         notes.add_field(name="Monthly comparison",value=comparison[:1024],inline=False)
     embed.clear_fields()
-    embed.description=f'**{d["period"]}**\nCurrent snapshot: **{d["full"]}** full members • **{d["trial"]}** trial members • **{d["wom"]}** WOM accounts\n'+("Lifetime baseline" if d["lifetime"] else "Previous calendar month")+" • Council only"
+    embed.description=f'**{d["period"]}**\nCurrent snapshot: **{d["full"]}** full members • **{d["trial"]}** trial members • **{d["wom"]}** WOM accounts\n'+("Month-to-date preview (not the final monthly report)" if d.get("preview") else "Lifetime baseline" if d["lifetime"] else "Previous calendar month")+" • Council only"
     if not d["lifetime"]:
         period_end=d["metrics"].get("full")
-        embed.description+=f'\nPeriod-end full members: **{period_end}**' if period_end is not None else "\nPeriod-end full members: unavailable"
+        if not d.get("preview"):
+            embed.description+=f'\nPeriod-end full members: **{period_end}**' if period_end is not None else "\nPeriod-end full members: unavailable"
     names=["novus-roster-v2.png","novus-recruitment-v2.png","novus-pvm-v2.png","novus-progression-v2.png","novus-recruitment-trends-v1.png","novus-engagement-trends-v1.png"]
     charts=[]
     files=[]
