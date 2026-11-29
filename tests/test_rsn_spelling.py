@@ -48,3 +48,20 @@ class RSNSpellingTests(unittest.TestCase):
         self.c.execute("CREATE TABLE rsn_feed_spelling(guild_id,player_id,name_key,spelling,seen_at)")
         self.c.execute("INSERT INTO rsn_feed_spelling VALUES(1,3,'xaffluence','XAFFLUENCE','2026-11-29')")
         self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"xaffluence","displayName":"xAffluence"}),"xAffluence")
+
+    def test_chat_is_secondary_to_confirmed_and_beats_wom(self):
+        from rsn_spelling import save_chat_spelling
+        player={"id":3,"username":"xaffluence","displayName":"xaffluence"}
+        self.assertTrue(save_chat_spelling(self.c,1,player,"xAffluence","2026-11-29T06:00:00+00:00"))
+        self.assertFalse(save_chat_spelling(self.c,1,player,"Xaffluence","2026-11-29T05:00:00+00:00"))
+        self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
+        remember(self.c,1,2,["XAffluence"])
+        self.assertEqual(resolve(self.c,1,2,player),"XAffluence")
+        renamed={"id":3,"username":"newname","displayName":"newname"}
+        self.assertTrue(save_chat_spelling(self.c,1,renamed,"NewName","2026-11-29T07:00:00+00:00"))
+        self.assertEqual(resolve(self.c,1,2,renamed),"NewName")
+        self.assertEqual(resolve(self.c,1,2,{"id":4,"username":"xaffluence"}),"xaffluence")
+        self.assertEqual(resolve(self.c,1,2,player),"xaffluence")
+    def test_chat_cannot_attach_unrelated_spelling(self):
+        from rsn_spelling import save_chat_spelling
+        self.assertFalse(save_chat_spelling(self.c,1,{"id":3,"username":"xaffluence"},"SirGrotesque","2026-11-29"))

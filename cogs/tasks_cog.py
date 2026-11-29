@@ -19,7 +19,9 @@ from common import (
     has_novus_member_role, is_active_novus_member_link,
     find_primary_wom_membership, wom_display_rsn,
 )
-from rsn_spelling import resolve as resolve_rsn_spelling
+from rsn_spelling import resolve as resolve_rsn_spelling, save_chat_spelling
+from clan_chat_spelling import (CHANNEL_ID as CLAN_CHAT_CHANNEL_ID, WEBHOOK_NAME,
+                                extract_senders, linked_roster_names, trusted_message)
 from tenure_history import (
     cumulative_effective_join, record_roster, refresh_activity_history,
     set_manual_previous_tenure, prior_tenure, get_tenure_diagnostics,
@@ -6512,6 +6514,9 @@ class TasksCog(commands.Cog):
             return
         if not guild.chunked:
             await guild.chunk()
+        linked_ids = {pid for _,_,pid in links if type(pid) is int}
+        linked_ids.update(pid for rows in alts.values() for _,pid in rows if type(pid) is int)
+        await self.refresh_clan_chat_spelling(guild, memberships, linked_ids)
         counts = {}
         for did, rsn, pid in links:
             member = guild.get_member(did)
@@ -6533,6 +6538,43 @@ class TasksCog(commands.Cog):
             counts[outcome] = counts.get(outcome, 0) + 1
         logger.info("Hourly Novus nickname-only pass guild=%s links=%s outcomes=%s",
                     guild.id, len(links), counts)
+
+    async def refresh_clan_chat_spelling(self, guild, memberships, linked_ids):
+        """Read bounded webhook history; persist names only, never chat content."""
+        channel = guild.get_channel(CLAN_CHAT_CHANNEL_ID)
+        if channel is None:
+            logger.warning("Novus clan-chat spelling channel unavailable")
+            return
+        by_name = linked_roster_names(memberships, linked_ids)
+        if not by_name:
+            return
+        # Trust only the channel's actual registered incoming webhook.
+        # A display-name match alone is not enough for ordinary Discord users.
+        try:
+            webhooks = await channel.webhooks()
+            matches = [hook.id for hook in webhooks if hook.name == WEBHOOK_NAME]
+            if len(matches) != 1:
+                logger.warning("Novus clan-chat webhook not uniquely identified: matches=%s",len(matches))
+                return
+            webhook_id = matches[0]
+            cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=48)
+            observations = {}
+            async for message in channel.history(limit=500, after=cutoff, oldest_first=False):
+                if not trusted_message(message, webhook_id):
+                    continue
+                for spelling in extract_senders(message.content):
+                    name = sanitize_rsn(spelling).casefold()
+                    if name in by_name:
+                        observations.setdefault(name,(spelling,message.created_at.isoformat()))
+        except discord.HTTPException:
+            logger.warning("Novus clan-chat spelling skipped: webhook/history permissions unavailable")
+            return
+        changed = 0
+        with sqlite3.connect("wom_multi.db") as conn:
+            for name,(spelling,stamp) in observations.items():
+                changed += save_chat_spelling(conn.cursor(),guild.id,by_name[name],spelling,stamp)
+        logger.info("Novus clan-chat spelling webhook=%s matched=%s saved=%s",
+                    webhook_id,len(observations),changed)
 
     @tasks.loop(hours=2)
     async def history_backfill_loop(self):

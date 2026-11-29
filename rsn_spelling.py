@@ -11,6 +11,12 @@ def initialize(cursor):
         PRIMARY KEY (guild_id, discord_id, name_key)
     )""")
 
+    cursor.execute("""CREATE TABLE IF NOT EXISTS rsn_chat_spelling_v2 (
+        guild_id INTEGER NOT NULL, player_id INTEGER NOT NULL,
+        name_key TEXT NOT NULL, spelling TEXT NOT NULL, seen_at TEXT NOT NULL,
+        PRIMARY KEY(guild_id,player_id)
+    )""")
+
 def remember(cursor, guild_id, discord_id, names):
     """Save only the member's own submitted spellings; bind verified links if present."""
     initialize(cursor)
@@ -27,11 +33,11 @@ def remember(cursor, guild_id, discord_id, names):
                        (guild_id, discord_id, key(name), name, by_name.get(key(name))))
 
 def resolve(cursor, guild_id, discord_id, player, fallback=None):
-    """Use matching confirmed spelling, then WOM displayName, then username.
+    """Use confirmed spelling, verified clan-chat sender, WOM displayName, username.
 
     Identity is verified by the caller independently of capitalization.
-    Retire old preferences on genuine renames. Do not use clan-chat messages
-    or historic application-cache data as new spelling evidence.
+    Retire old preferences on genuine renames. Clan-chat observations must
+    be collected from the configured webhook and match a linked WOM identity.
     """
     initialize(cursor)
     display = player.get("displayName")
@@ -39,7 +45,15 @@ def resolve(cursor, guild_id, discord_id, player, fallback=None):
     pid = player.get("id")
     name_key = key(username or display)
     confirmed = None
+    chat_spelling = None
     if pid is not None and name_key:
+        cursor.execute("""DELETE FROM rsn_chat_spelling_v2 WHERE guild_id=?
+                          AND player_id=? AND name_key!=?""",(guild_id,pid,name_key))
+        chat = cursor.execute("""SELECT spelling FROM rsn_chat_spelling_v2
+            WHERE guild_id=? AND player_id=? AND name_key=?""",
+            (guild_id,pid,name_key)).fetchone()
+        if chat and key(chat[0]) == name_key:
+            chat_spelling = chat[0]
         cursor.execute("""DELETE FROM rsn_spelling WHERE guild_id=? AND discord_id=?
                           AND player_id=? AND name_key!=?""",
                        (guild_id, discord_id, pid, name_key))
@@ -54,6 +68,21 @@ def resolve(cursor, guild_id, discord_id, player, fallback=None):
             confirmed = row[0]
     if confirmed:
         return confirmed
+    if chat_spelling:
+        return chat_spelling
     if isinstance(display, str) and display.strip() and key(display) == name_key:
         return display.strip()
     return wom_display_rsn({"username": username}) or fallback or ""
+
+def save_chat_spelling(cursor, guild_id, player, spelling, seen_at):
+    initialize(cursor)
+    pid = player.get("id")
+    name_key = key(player.get("username"))
+    if type(pid) is not int or not name_key or key(spelling) != name_key:
+        return False
+    cursor.execute("""INSERT INTO rsn_chat_spelling_v2 VALUES (?,?,?,?,?)
+        ON CONFLICT(guild_id,player_id) DO UPDATE SET
+        name_key=excluded.name_key,spelling=excluded.spelling,seen_at=excluded.seen_at
+        WHERE excluded.seen_at > rsn_chat_spelling_v2.seen_at""",
+        (guild_id,pid,name_key,spelling,seen_at))
+    return cursor.rowcount == 1
