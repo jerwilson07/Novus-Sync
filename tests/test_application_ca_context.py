@@ -1,5 +1,5 @@
 import unittest
-from cogs.application_cog import applicant_ca_context, application_research_baseline, report_embed, report_has_no_raid_data, details_status, restore_gear_image_references, RAIDS, EXTRAS
+from cogs.application_cog import applicant_ca_context, application_research_baseline, report_embed, report_has_no_raid_data, details_status, restore_gear_image_references, combined_application_embeds, RAIDS, EXTRAS
 from rpp_progress import RPP_CA, RPP_KC
 
 class ApplicantCAContextTests(unittest.TestCase):
@@ -54,6 +54,26 @@ class ApplicantCAContextTests(unittest.TestCase):
         self.assertIn("8/8 complete",ca)
         self.assertIn("**Suggested:** RPP",guide)
         self.assertIn("staff approval",guide)
+    def test_combined_card_has_one_checklist_and_retains_images(self):
+        import discord
+        from novus_logging import check
+        eligibility=report_embed("test",None,reviewer_id=123)
+        details=discord.Embed(title="✦ Novus Application Details")
+        details.add_field(name="Account Type",value="Main")
+        details.add_field(name="Application Status",value=f"{check()} **Application resubmitted**")
+        details.set_image(url="attachment://gear-1.png")
+        extra=discord.Embed(title="Gear Screenshot 2 of 2").set_image(url="attachment://gear-2.png")
+        cards=combined_application_embeds(eligibility,[details,extra])
+        self.assertEqual(len(cards),3)
+        fields={f.name:f.value for f in cards[0].fields}
+        self.assertIn("Application resubmitted",fields["Application Status"])
+        self.assertIn("Gear requirement met",fields["Application Status"])
+        self.assertNotIn("Application Status",[f.name for f in cards[1].fields])
+        self.assertEqual(cards[1].image.url,"attachment://gear-1.png")
+        self.assertEqual(cards[2].image.url,"attachment://gear-2.png")
+        again=combined_application_embeds(cards[0],cards[1:])
+        self.assertEqual(next(f.value for f in again[0].fields if f.name=="Application Status").count("Application resubmitted"),1)
+
     def test_gear_images_use_attachment_references_after_status_edit(self):
         import discord
         from types import SimpleNamespace

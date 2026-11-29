@@ -77,6 +77,13 @@ def save_form_submission(channel_id, report_id, applicant_id, response_id):
     with closing(db()) as conn, conn:
         conn.execute("INSERT INTO application_form_submissions VALUES (?, ?, ?, ?, ?)", (channel_id, report_id, applicant_id, response_id, datetime.datetime.now(datetime.timezone.utc).isoformat()))
 
+def move_form_submission(channel_id, report_id, old_response_id):
+    with closing(db()) as conn, conn:
+        cursor = conn.execute("UPDATE application_form_submissions SET response_id=? WHERE channel_id=? AND report_id=? AND response_id=?", (report_id, channel_id, report_id, old_response_id))
+        if cursor.rowcount != 1:
+            raise RuntimeError("Application submission changed during migration")
+
+
 def get_form_prompt(channel_id):
     with closing(db()) as conn:
         row = conn.execute("SELECT message_id FROM application_form_prompts WHERE channel_id=?", (channel_id,)).fetchone()
@@ -132,6 +139,39 @@ def restore_gear_image_references(embeds, attachments):
             embed.set_image(url=f"attachment://{filename}")
             restored += 1
     return restored
+
+
+def application_submission_line(*embeds):
+    for embed in embeds:
+        for field in embed.fields:
+            if field.name == "Application Status":
+                for line in field.value.splitlines():
+                    if "**Application resubmitted**" in line or "**Application submitted**" in line:
+                        return line
+    return f"{check()} **Application submitted**"
+
+
+def combined_application_embeds(eligibility, details, submission_line=None):
+    eligibility = eligibility.copy()
+    details = [e.copy() for e in details]
+    if not details:
+        return [eligibility]
+    if details[0].title not in DETAILS_TITLES:
+        raise RuntimeError("Application details embed missing")
+    line = submission_line or application_submission_line(eligibility, details[0])
+    for i, field in enumerate(eligibility.fields):
+        if field.name == "Application Status":
+            lines = [x for x in field.value.splitlines() if "**Application submitted**" not in x and "**Application resubmitted**" not in x]
+            lines.insert(1, line)
+            eligibility.set_field_at(i, name=field.name, value="\n".join(lines), inline=False)
+            break
+    else:
+        raise RuntimeError("Application status missing")
+    for i in reversed(range(len(details[0].fields))):
+        if details[0].fields[i].name == "Application Status":
+            details[0].remove_field(i)
+    details[0].remove_footer()
+    return [eligibility, *details]
 
 
 def details_status(submission_line, reviewer_id, approval=None, test=False):
@@ -868,6 +908,31 @@ class ApplicationCog(commands.Cog):
             if prompt.author.id == self.bot.user.id:
                 await prompt.edit(content=content, view=None, allowed_mentions=discord.AllowedMentions.none())
 
+    async def edit_application_report(self, message, eligibility, details=None, attachments=None, submission_line=None, **kwargs):
+        if details is None:
+            details = [e.copy() for e in message.embeds[1:]]
+            if details:
+                restored = restore_gear_image_references(details, message.attachments)
+                if restored != sum(bool(e.image.url) for e in details):
+                    raise RuntimeError("Cannot safely retain all application gear images")
+                attachments = list(message.attachments)
+        if details:
+            submission_line = submission_line or application_submission_line(*message.embeds, *details)
+        embeds = combined_application_embeds(eligibility, details, submission_line)
+        if attachments is not None:
+            kwargs["attachments"] = attachments
+        return await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
+
+    async def confirm_combined_application(self, channel, report_id, expected_filenames):
+        confirmed = await channel.fetch_message(report_id)
+        if confirmed.author.id != self.bot.user.id or len(confirmed.embeds)<2 or confirmed.embeds[0].title not in REPORT_TITLES or confirmed.embeds[1].title not in DETAILS_TITLES:
+            raise RuntimeError("Combined application readback mismatch")
+        actual = sorted(a.filename for a in confirmed.attachments)
+        details = [e.copy() for e in confirmed.embeds[1:]]
+        if actual != sorted(expected_filenames) or restore_gear_image_references(details, confirmed.attachments) != len(expected_filenames):
+            raise RuntimeError("Combined gear evidence readback mismatch")
+        return confirmed
+
     async def separate_test_report(self, channel, row):
         # Only migrate the explicitly designated test ticket; preserve its saved reviews.
         if channel.id != TEST_CHANNEL or final_approval(channel.id, row[2]):
@@ -880,6 +945,8 @@ class ApplicationCog(commands.Cog):
         if prompt_id and prompt_id < old_id and not old.content:
             return
         submitted = bool(form_submission(channel.id, old_id))
+        if submitted or len(old.embeds)>1:
+            return
         reviewer = gear_reviewer(channel.id, old_id)
         prompt = await self.ensure_form_prompt(channel, submitted)
         # The old report stays intact until the replacement and database migration succeed.
@@ -973,7 +1040,7 @@ class ApplicationCog(commands.Cog):
                         payload, note = await self.get_payload(rsn, applicant_id, update=False)
                         if payload or report_has_no_raid_data(message):
                             reviewer = gear_reviewer(channel.id, message.id)
-                            await message.edit(content=form_content(channel.id, message.id), embed=report_embed(rsn, payload, True, note, reviewer, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, message.id)), separate_prompt=bool(get_form_prompt(channel.id))), allowed_mentions=discord.AllowedMentions.none())
+                            await self.edit_application_report(message, report_embed(rsn, payload, True, note, reviewer, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), content=form_content(channel.id, message.id), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, message.id)), separate_prompt=bool(get_form_prompt(channel.id))))
                             logger.info("Restyled existing application test report channel=%s message=%s", channel.id, message.id)
                 else:
                     await self.publish(channel)
@@ -1117,11 +1184,12 @@ class ApplicationCog(commands.Cog):
                 return await notice(interaction, True, "This application is no longer editable.", ephemeral=True)
             files = []
             try:
-                original = await channel.fetch_message(submission[1])
+                await self.sync_details_status(channel, report_id)
                 report = await channel.fetch_message(report_id)
-                if original.author.id != self.bot.user.id or not original.embeds or original.embeds[0].title not in DETAILS_TITLES or report.author.id != self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:
+                if report.author.id != self.bot.user.id or len(report.embeds)<2 or report.embeds[0].title not in REPORT_TITLES or report.embeds[1].title not in DETAILS_TITLES:
                     return await notice(interaction, True, "Original application unavailable. Contact staff.", ephemeral=True)
-                embed = original.embeds[0].copy()
+                original = report
+                embed = report.embeds[1].copy()
                 embed.title = DETAILS_TITLE
                 values = {f.name: f.value for f in embed.fields}
                 updates = {}
@@ -1145,7 +1213,7 @@ class ApplicationCog(commands.Cog):
                 count = len(images)
                 # Any actual revision requires fresh staff review; preserve unchanged answers.
                 updates["Gear Screenshots"] = f"{count} screenshot{'s' if count != 1 else ''} attached"
-                updates["Application Status"] = f"{check()} **Application resubmitted**\n▫️ Gear verification pending\n▫️ Staff approval pending"
+                submission_line = f"{check()} **Application resubmitted**"
                 for name, value in updates.items():
                     index = next((i for i,f in enumerate(embed.fields) if f.name == name), None)
                     if index is None: embed.add_field(name=name, value=value, inline=False)
@@ -1166,14 +1234,8 @@ class ApplicationCog(commands.Cog):
                         kc = field.value.replace("\\n", "\n").partition("\n")[0]
                         report_card.set_field_at(i, name=field.name, value=f"{kc}\n▫️ Gear verification pending\n▫️ Staff approval pending", inline=False)
                 row = get_report(channel.id)
-                await report.edit(embed=report_card, view=ApplicationView(self, row[1], submitted=True, separate_prompt=bool(get_form_prompt(channel.id)), trial=any(f.name == "Trial Member Graduation" for f in report_card.fields)), allowed_mentions=discord.AllowedMentions.none())
-                saved = await original.edit(embeds=embeds, attachments=images, allowed_mentions=discord.AllowedMentions.none())
-                confirmed = await channel.fetch_message(saved.id)
-                if len(confirmed.attachments) != count:
-                    visible = sum(bool(e.image.url) for e in confirmed.embeds)
-                    if visible != count:
-                        raise RuntimeError("Gear attachment and embedded image readback mismatch")
-                    logger.warning("Gear images rendered but attachment metadata missing: channel=%s report=%s expected=%s attachments=%s", channel.id, report_id, count, len(confirmed.attachments))
+                await self.edit_application_report(report, report_card, details=embeds, attachments=images, submission_line=submission_line, view=ApplicationView(self, row[1], submitted=True, separate_prompt=bool(get_form_prompt(channel.id)), trial=any(f.name == "Trial Member Graduation" for f in report_card.fields)))
+                await self.confirm_combined_application(channel, report_id, [a.filename for a in images])
                 logger.info("Application resubmitted channel=%s report=%s attachments=%s", channel.id, report_id, count)
                 await notice(interaction, True, "Application updated. Staff will review your revised application.", ephemeral=True)
             except Exception:
@@ -1211,7 +1273,13 @@ class ApplicationCog(commands.Cog):
                 if report.author.id != self.bot.user.id or not any(e.title in REPORT_TITLES for e in report.embeds):
                     await notice(interaction, True, "The application report is no longer available.", ephemeral=True)
                     return
-                # Recover a submission whose Discord send succeeded before the database commit.
+                if len(report.embeds)>1 and report.embeds[1].title in DETAILS_TITLES and report.attachments:
+                    await self.confirm_combined_application(channel, report_id, [a.filename for a in report.attachments])
+                    save_form_submission(channel.id, report_id, interaction.user.id, report_id)
+                    await self.update_form_prompt(channel, APPLICATION_SUBMITTED)
+                    await notice(interaction, True, "Your existing application was recovered. Staff can review it now.", ephemeral=True)
+                    return
+                # Recover a legacy submission whose Discord send succeeded before the database commit.
                 # The new attachment filenames carry the report ID, replacing
                 # the visible reply reference while retaining restart recovery.
                 marker = f"gear-{report_id}-"
@@ -1225,7 +1293,7 @@ class ApplicationCog(commands.Cog):
                         try:
                             await self.update_form_prompt(channel, APPLICATION_SUBMITTED)
                             prompt_id = get_form_prompt(channel.id)
-                            await report.edit(content=None if prompt_id else APPLICATION_SUBMITTED, view=ApplicationView(self, get_report(channel.id)[1], submitted=True, separate_prompt=bool(prompt_id), trial=any(f.name == "Trial Member Graduation" for f in report.embeds[0].fields)), allowed_mentions=discord.AllowedMentions.none())
+                            await self.sync_details_status(channel, report_id)
                         except discord.HTTPException:
                             logger.exception("Recovered submission saved but application UI update failed")
                         await notice(interaction, True, "Your existing application was recovered. Staff can review it now.", ephemeral=True)
@@ -1244,8 +1312,6 @@ class ApplicationCog(commands.Cog):
                     response.add_field(name="Additional Information", value=escape(details), inline=False)
                 count = len(attachments)
                 response.add_field(name="Gear Screenshots", value=f"{count} screenshot{'s' if count != 1 else ''} attached", inline=False)
-                response.add_field(name="Application Status", value=f"{check()} **Application submitted**\n▫️ Gear verification pending\n▫️ Staff approval pending", inline=False)
-                response.set_footer(text="Novus Membership • Staff review pending")
                 for i, attachment in enumerate(attachments, 1):
                     suffix = attachment.filename.rsplit(".", 1)[-1].lower()
                     if not re.fullmatch(r"[a-z0-9]{1,5}", suffix):
@@ -1259,16 +1325,16 @@ class ApplicationCog(commands.Cog):
                     extra = discord.Embed(title=f"Gear Screenshot {i} of {count}", color=discord.Color.blurple())
                     extra.set_image(url=f"attachment://{file.filename}")
                     embeds.append(extra)
-                submitted = await channel.send(embeds=embeds, files=files, allowed_mentions=discord.AllowedMentions.none())
-                save_form_submission(channel.id, report_id, interaction.user.id, submitted.id)
-                try:
-                    prompt_id = get_form_prompt(channel.id)
-                    if prompt_id:
+                prompt_id = get_form_prompt(channel.id)
+                await self.edit_application_report(report, report.embeds[0], details=embeds, attachments=files, submission_line=f"{check()} **Application submitted**", content=None if prompt_id else APPLICATION_SUBMITTED, view=ApplicationView(self, rsn, submitted=True, separate_prompt=bool(prompt_id), trial=any(f.name == "Trial Member Graduation" for f in report.embeds[0].fields)))
+                await self.confirm_combined_application(channel, report_id, [a.filename for a in files])
+                save_form_submission(channel.id, report_id, interaction.user.id, report_id)
+                if prompt_id:
+                    try:
                         await self.update_form_prompt(channel, APPLICATION_SUBMITTED)
-                    await report.edit(content=None if prompt_id else APPLICATION_SUBMITTED, view=ApplicationView(self, rsn, submitted=True, separate_prompt=bool(prompt_id), trial=any(f.name == "Trial Member Graduation" for f in report.embeds[0].fields)), allowed_mentions=discord.AllowedMentions.none())
-                except discord.HTTPException:
-                    logger.exception("Form saved but report button update failed")
-                logger.info("Application form submitted channel=%s report=%s response=%s attachments=%s", channel.id, report_id, submitted.id, len(attachments))
+                    except discord.HTTPException:
+                        logger.exception("Form saved but application prompt update failed")
+                logger.info("Application form submitted channel=%s report=%s response=%s attachments=%s", channel.id, report_id, report_id, len(attachments))
                 await notice(interaction, True, "Application submitted. Staff will review your details and gear.", ephemeral=True)
             except Exception:
                 logger.exception("Application form submission failed channel=%s", channel.id)
@@ -1380,35 +1446,57 @@ class ApplicationCog(commands.Cog):
                 await notice(interaction, True, "Approval could not finish. Check the applicant's roles and report before retrying.", ephemeral=True)
 
     async def sync_details_status(self, channel, report_id):
-        """Edit the saved details message in place; retain all gear images and other embeds."""
+        """Migrate legacy details only after the evidence is safely copied."""
         submission = form_submission(channel.id, report_id)
         if not submission:
             return
-        message = await channel.fetch_message(submission[1])
-        if message.author.id != self.bot.user.id or not message.embeds or message.embeds[0].title not in DETAILS_TITLES:
-            raise RuntimeError("Application details ownership or title mismatch")
-        embeds = [e.copy() for e in message.embeds]
-        card = embeds[0]
-        index = next((i for i, f in enumerate(card.fields) if f.name == "Application Status"), None)
-        if index is None:
-            raise RuntimeError("Application details status missing")
-        current = card.fields[index].value
-        first = current.partition("\n")[0]
-        approval = final_approval(channel.id, report_id)
-        updated = details_status(first, gear_reviewer(channel.id, report_id), approval, channel.id == TEST_CHANNEL)
-        # A first reconciliation after startup also repairs previously edited cards
-        # whose resolved CDN URLs caused Discord to show attachments twice.
-        restored = restore_gear_image_references(embeds, message.attachments)
-        repair_images = restored and (channel.id, report_id) not in self.details_reconciled
-        if current == updated and not repair_images:
+        report = await channel.fetch_message(report_id)
+        if report.author.id != self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:
+            raise RuntimeError("Application report ownership mismatch")
+        if submission[1] == report_id:
+            if len(report.embeds)<2 or report.embeds[1].title not in DETAILS_TITLES:
+                raise RuntimeError("Combined application details missing")
             return
-        card.set_field_at(index, name="Application Status", value=updated, inline=False)
+        original = await channel.fetch_message(submission[1])
+        if original.author.id != self.bot.user.id or not original.embeds or original.embeds[0].title not in DETAILS_TITLES:
+            raise RuntimeError("Legacy application details ownership mismatch")
+        details = [e.copy() for e in original.embeds]
+        images = list(original.attachments)
+        if not images or restore_gear_image_references(details, images) != len(images):
+            raise RuntimeError("Legacy gear evidence cannot be safely copied")
+        if report.attachments and not (len(report.embeds)>1 and report.embeds[1].title in DETAILS_TITLES):
+            raise RuntimeError("Report contains unrelated attachments")
+        row = get_report(channel.id)
+        if not row or row[2] != report_id:
+            raise RuntimeError("Application report changed during migration")
+        approval = final_approval(channel.id, report_id)
+        reviewer = gear_reviewer(channel.id, report_id)
+        card = report.embeds[0].copy()
+        index = next((i for i,f in enumerate(card.fields) if f.name=="Application Status"),None)
+        if index is None:
+            raise RuntimeError("Application status missing")
+        kc = card.fields[index].value.partition("\n")[0]
+        line = application_submission_line(card, details[0])
+        value = kc+"\n"+details_status(line, reviewer, approval, channel.id==TEST_CHANNEL)
         if approval:
-            card.set_footer(text="Novus Membership • Staff review complete")
-            if channel.id != TEST_CHANNEL:
-                card.color = discord.Color.green()
-        await message.edit(embeds=embeds, attachments=list(message.attachments), allowed_mentions=discord.AllowedMentions.none())
-        logger.info("Application details status synchronized channel=%s report=%s details=%s gear_images=%s", channel.id, report_id, message.id, restored)
+            value += "\n**Pathway:** "+PATHWAYS[approval[1]]
+        card.set_field_at(index,name="Application Status",value=value,inline=False)
+        files=[]
+        try:
+            for image in images:
+                files.append(await asyncio.wait_for(image.to_file(filename=image.filename),timeout=30))
+            await self.edit_application_report(report, card, details=details, attachments=files, submission_line=line,
+                view=ApplicationView(self,row[1],verified=bool(reviewer),approved=bool(approval),submitted=True,separate_prompt=bool(get_form_prompt(channel.id)),trial=any(f.name=="Trial Member Graduation" for f in card.fields)))
+            await self.confirm_combined_application(channel, report_id, [a.filename for a in images])
+            move_form_submission(channel.id, report_id, original.id)
+            try:
+                await original.delete()
+            except discord.HTTPException:
+                logger.warning("Combined application saved; legacy details removal failed channel=%s details=%s",channel.id,original.id)
+            logger.info("Application combined in place channel=%s report=%s old_details=%s gear_images=%s",channel.id,report_id,original.id,len(images))
+        finally:
+            for file in files:
+                file.close()
 
     async def reconcile_details_status(self, channel, report_id):
         try:
@@ -1446,7 +1534,7 @@ class ApplicationCog(commands.Cog):
         if not test:
             embed.color = discord.Color.green()
         embed.set_thumbnail(url=(channel.guild.icon or self.bot.user.display_avatar).url)
-        await report.edit(content=None, embed=embed, view=ApplicationView(self, rsn, verified=True, approved=True), allowed_mentions=discord.AllowedMentions.none())
+        await self.edit_application_report(report, embed, content=None, view=ApplicationView(self, rsn, verified=True, approved=True))
         await self.reconcile_details_status(channel, report_id)
         if get_form_prompt(channel.id):
             await self.update_form_prompt(channel, "**Application complete.**")
@@ -1562,7 +1650,7 @@ class ApplicationCog(commands.Cog):
                     embed.remove_field(next_index)
                 set_gear_review(channel.id, message_id, reviewer)
                 try:
-                    await message.edit(content=form_content(channel.id, message.id), embed=embed, view=ApplicationView(self, rsn, verified=verified, submitted=bool(form_submission(channel.id, message.id)), separate_prompt=bool(get_form_prompt(channel.id)), trial=any(f.name == "Trial Member Graduation" for f in embed.fields)), allowed_mentions=discord.AllowedMentions.none())
+                    await self.edit_application_report(message, embed, content=form_content(channel.id, message.id), view=ApplicationView(self, rsn, verified=verified, submitted=bool(form_submission(channel.id, message.id)), separate_prompt=bool(get_form_prompt(channel.id)), trial=any(f.name == "Trial Member Graduation" for f in embed.fields)))
                 except Exception:
                     set_gear_review(channel.id, message_id, previous)
                     raise
@@ -1603,7 +1691,7 @@ class ApplicationCog(commands.Cog):
                 return
             reviewer = gear_reviewer(channel.id, interaction.message.id)
             trial = await self.trial_context(channel, applicant_id)
-            await interaction.message.edit(content=form_content(channel.id, interaction.message.id), embed=report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, interaction.message.id)), separate_prompt=bool(get_form_prompt(channel.id)), trial=trial is not None), allowed_mentions=discord.AllowedMentions.none())
+            await self.edit_application_report(await channel.fetch_message(interaction.message.id), report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), content=form_content(channel.id, interaction.message.id), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, interaction.message.id)), separate_prompt=bool(get_form_prompt(channel.id)), trial=trial is not None))
             synced = await self.reconcile_details_status(channel, interaction.message.id)
             await notice(interaction, True, "Eligibility report refreshed." if synced else "Eligibility report refreshed; details card update pending.", ephemeral=True)
 
