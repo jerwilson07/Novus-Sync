@@ -237,6 +237,16 @@ class RuneProfileCog(commands.Cog):
             finally:
                 await asyncio.sleep(REQUEST_INTERVAL)
 
+    async def audit_request(self,rsn,suffix=""):
+        """Retry transient account lookup failures; 404 is a valid missing profile."""
+        for attempt in range(3):
+            data,status=await self.request(rsn,suffix)
+            if status in (200,404) or status not in (0,408,429,500,502,503,504):
+                return data,status
+            if attempt<2:
+                await asyncio.sleep(60 if status==429 else 5*(attempt+1))
+        return data,status
+
     async def task_data(self,rsn):
         # For future RPP matching: only explicit synced task completion.
         # Never assume a missing/exempt task counts as passed.
@@ -283,7 +293,7 @@ class RuneProfileCog(commands.Cog):
             if not name:
                 continue
             try:
-                summary,status=await self.request(name)
+                summary,status=await self.audit_request(name)
                 if status==429:
                     logger.warning("RuneProfile audit paused by provider rate limit")
                     return
@@ -295,7 +305,7 @@ class RuneProfileCog(commands.Cog):
                     continue
                 # Positive tier evidence comes from the provider's account-
                 # adjusted points-based tierReached, not per-tier task counts.
-                tasks_payload,status=await self.request(name,"/combat-achievements/tasks")
+                tasks_payload,status=await self.audit_request(name,"/combat-achievements/tasks")
                 if status==429:
                     return
                 if status!=200:
@@ -323,6 +333,11 @@ class RuneProfileCog(commands.Cog):
             except Exception:
                 coverage["failed"]+=1
                 logger.exception("RuneProfile audit lookup failed wom_id=%s",wid)
+        # A missing profile or an unsynced profile is a valid audited result.
+        # A transport or provider failure is not: retry before declaring completion.
+        if coverage["failed"]:
+            logger.warning("RuneProfile audit incomplete day=%s coverage=%s; will retry",day,coverage)
+            return
         # Cache evidence only; the existing noon staff report handles alerts.
         with closing(db()) as conn,conn:
             conn.execute("INSERT OR REPLACE INTO runeprofile_audit_days VALUES (?,?)",(day,dt.datetime.now(dt.timezone.utc).isoformat()))

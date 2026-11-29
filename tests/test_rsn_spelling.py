@@ -65,3 +65,14 @@ class RSNSpellingTests(unittest.TestCase):
     def test_chat_cannot_attach_unrelated_spelling(self):
         from rsn_spelling import save_chat_spelling
         self.assertFalse(save_chat_spelling(self.c,1,{"id":3,"username":"xaffluence"},"SirGrotesque","2026-11-29"))
+
+    def test_read_only_audit_does_not_mutate_or_create_tables(self):
+        player={"id":3,"username":"xaffluence","displayName":"xAffluence"}
+        self.assertEqual(resolve(self.c,1,2,player,read_only=True),"xAffluence")
+        self.assertIsNone(self.c.execute("SELECT 1 FROM sqlite_master WHERE name='rsn_spelling'").fetchone())
+        remember(self.c,1,2,["xAffluence"])
+        self.db.commit()
+        changes=self.db.total_changes
+        self.assertEqual(resolve(self.c,1,2,player,read_only=True),"xAffluence")
+        self.assertEqual(self.db.total_changes,changes)
+        self.assertFalse(self.db.in_transaction)

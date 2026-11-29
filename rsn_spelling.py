@@ -32,14 +32,15 @@ def remember(cursor, guild_id, discord_id, names):
         cursor.execute("INSERT INTO rsn_spelling VALUES (?,?,?,?,?)",
                        (guild_id, discord_id, key(name), name, by_name.get(key(name))))
 
-def resolve(cursor, guild_id, discord_id, player, fallback=None):
+def resolve(cursor, guild_id, discord_id, player, fallback=None, *, read_only=False):
     """Use confirmed spelling, verified clan-chat sender, WOM displayName, username.
 
     Identity is verified by the caller independently of capitalization.
     Retire old preferences on genuine renames. Clan-chat observations must
     be collected from the configured webhook and match a linked WOM identity.
     """
-    initialize(cursor)
+    if not read_only:
+        initialize(cursor)
     display = player.get("displayName")
     username = player.get("username")
     pid = player.get("id")
@@ -47,20 +48,26 @@ def resolve(cursor, guild_id, discord_id, player, fallback=None):
     confirmed = None
     chat_spelling = None
     if pid is not None and name_key:
-        cursor.execute("""DELETE FROM rsn_chat_spelling_v2 WHERE guild_id=?
-                          AND player_id=? AND name_key!=?""",(guild_id,pid,name_key))
-        chat = cursor.execute("""SELECT spelling FROM rsn_chat_spelling_v2
-            WHERE guild_id=? AND player_id=? AND name_key=?""",
-            (guild_id,pid,name_key)).fetchone()
+        if not read_only:
+            cursor.execute("""DELETE FROM rsn_chat_spelling_v2 WHERE guild_id=?
+                              AND player_id=? AND name_key!=?""",(guild_id,pid,name_key))
+        chat = None
+        if not read_only or cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsn_chat_spelling_v2'").fetchone():
+            chat = cursor.execute("""SELECT spelling FROM rsn_chat_spelling_v2
+                WHERE guild_id=? AND player_id=? AND name_key=?""",
+                (guild_id,pid,name_key)).fetchone()
         if chat and key(chat[0]) == name_key:
             chat_spelling = chat[0]
-        cursor.execute("""DELETE FROM rsn_spelling WHERE guild_id=? AND discord_id=?
-                          AND player_id=? AND name_key!=?""",
-                       (guild_id, discord_id, pid, name_key))
-        row = cursor.execute("""SELECT spelling,player_id FROM rsn_spelling
-             WHERE guild_id=? AND discord_id=? AND name_key=?""",
-             (guild_id, discord_id, name_key)).fetchone()
-        if row and row[1] is None:
+        if not read_only:
+            cursor.execute("""DELETE FROM rsn_spelling WHERE guild_id=? AND discord_id=?
+                              AND player_id=? AND name_key!=?""",
+                           (guild_id, discord_id, pid, name_key))
+        row = None
+        if not read_only or cursor.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rsn_spelling'").fetchone():
+            row = cursor.execute("""SELECT spelling,player_id FROM rsn_spelling
+                 WHERE guild_id=? AND discord_id=? AND name_key=?""",
+                 (guild_id, discord_id, name_key)).fetchone()
+        if not read_only and row and row[1] is None:
             cursor.execute("""UPDATE rsn_spelling SET player_id=? WHERE guild_id=?
                               AND discord_id=? AND name_key=?""",
                            (pid, guild_id, discord_id, name_key))

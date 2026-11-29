@@ -1913,7 +1913,7 @@ class TasksCog(commands.Cog):
                     player_id
                 )
 
-            wom_reported_rsn = resolve_rsn_spelling(cursor, guild_id, discord_id, player, stored_rsn)
+            wom_reported_rsn = resolve_rsn_spelling(cursor, guild_id, discord_id, player, stored_rsn, read_only=True)
 
             current_rsn = wom_reported_rsn or stored_rsn
 
