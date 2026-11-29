@@ -12,12 +12,19 @@ class RSNSpellingTests(unittest.TestCase):
         CREATE TABLE alt_links(guild_id,discord_id,rsn,wom_id);
         INSERT INTO links VALUES(1,2,'xaffluence',3);
         """)
-    def test_wom_display_name_overrides_saved_capitalization(self):
-        remember(self.c,1,2,["Xaffluence"])
+    def test_confirmed_spelling_survives_wom_case_changes(self):
+        remember(self.c,1,2,["xAffluence"])
+        for display in ("xAffluence","xaffluence","Xaffluence"):
+            player={"id":3,"username":"xaffluence","displayName":display}
+            self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
+    def test_wom_display_name_wins_without_confirmed_spelling(self):
         player={"id":3,"username":"xaffluence","displayName":"xAffluence"}
         self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
-        player["displayName"]="xaffluence"
-        self.assertEqual(resolve(self.c,1,2,player),"xaffluence")
+    def test_sirgrotesque_stays_confirmed(self):
+        remember(self.c,1,2,["SirGrotesque"])
+        player={"id":4,"username":"sirgrotesque","displayName":"sirgrotesque"}
+        self.assertEqual(resolve(self.c,1,2,player),"SirGrotesque")
+        self.assertEqual(resolve(self.c,1,2,{"id":4,"username":"newname","displayName":"NewName"}),"NewName")
     def test_missing_display_name_uses_confirmed_spelling_then_username(self):
         remember(self.c,1,2,["xAffluence"])
         for display in (None,"","  "):

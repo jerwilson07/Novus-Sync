@@ -27,7 +27,7 @@ def remember(cursor, guild_id, discord_id, names):
                        (guild_id, discord_id, key(name), name, by_name.get(key(name))))
 
 def resolve(cursor, guild_id, discord_id, player, fallback=None):
-    """Use WOM displayName, then matching saved /rsn spelling, then username.
+    """Use matching confirmed spelling, then WOM displayName, then username.
 
     Identity is verified by the caller independently of capitalization.
     Retire old preferences on genuine renames. Do not use clan-chat messages
@@ -52,6 +52,8 @@ def resolve(cursor, guild_id, discord_id, player, fallback=None):
                            (pid, guild_id, discord_id, name_key))
         if row and row[1] in (None, pid) and key(row[0]) == name_key:
             confirmed = row[0]
+    if confirmed:
+        return confirmed
     if isinstance(display, str) and display.strip() and key(display) == name_key:
         return display.strip()
-    return confirmed or wom_display_rsn({"username": username}) or fallback or ""
+    return wom_display_rsn({"username": username}) or fallback or ""
