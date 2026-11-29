@@ -1,0 +1,213 @@
+"""Council-only preview of weekly Blert raid analytics."""
+import asyncio
+import datetime as dt
+import json
+import logging
+import sqlite3
+import statistics
+import uuid
+from collections import Counter, defaultdict
+from contextlib import closing
+from zoneinfo import ZoneInfo
+
+import discord
+from discord.ext import commands, tasks
+from common import has_novus_member_role, sanitize_rsn
+from cogs.application_cog import GUILD
+
+logger=logging.getLogger("WOMBot")
+ET=ZoneInfo("America/New_York")
+UTC=dt.timezone.utc
+GENERAL=1532817292205883514
+BASE="https://blert.io/api/v1/challenges"
+MODES={(1,11):"ToB",(1,12):"ToB HM",(7,40):"TFA"}
+PREVIEW_KEY="blert-council-preview-2026-11-29-v1"
+# General-chat scheduling remains disabled until Council approves the preview.
+LIVE_ENABLED=False
+
+def db():
+    return sqlite3.connect("wom_multi.db",timeout=15)
+def init():
+    with closing(db()) as conn,conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS blert_reports (report_key TEXT PRIMARY KEY,message_id INTEGER NOT NULL, metrics_json TEXT NOT NULL,created_at TEXT NOT NULL)")
+def normalized(value):
+    return sanitize_rsn(value).casefold() if isinstance(value,str) else ""
+def parse_time(value):
+    try:
+        t=dt.datetime.fromisoformat(str(value).replace("Z","+00:00"))
+        return t if t.tzinfo else None
+    except (ValueError,TypeError):
+        return None
+def weekly_boundary(t):
+    local=t.astimezone(ET)
+    boundary=local.replace(hour=12,minute=0,second=0,microsecond=0)-dt.timedelta(days=(local.weekday()+1)%7)
+    if boundary>local:boundary-=dt.timedelta(days=7)
+    return boundary
+def roster_names(guild):
+    eligible={m.id for m in guild.members if not m.bot and has_novus_member_role(m)}
+    candidates=defaultdict(set)
+    with closing(db()) as conn:
+        for table in ("links","alt_links"):
+            for did,rsn,wid in conn.execute(f"SELECT discord_id,rsn,wom_id FROM {table} WHERE guild_id=?",(GUILD,)):
+                if did in eligible and wid and normalized(rsn):
+                    candidates[normalized(rsn)].add(did)
+    return {name:next(iter(ids)) for name,ids in candidates.items() if len(ids)==1}
+def summarize(rows,names,start,end):
+    groups=defaultdict(lambda:{"attempts":0,"completed":0,"wipes":0,"resets":0,"deathless":0,"death_known":0,"deaths":0,"death_attempts":0,"times":defaultdict(list)})
+    participants=set();seen=set();member_deaths=0;member_death_samples=0;all_clan=0;mixed=0
+    for row in rows:
+        if not isinstance(row,dict):continue
+        try:ident=str(uuid.UUID(row.get("uuid","")))
+        except (ValueError,AttributeError,TypeError):continue
+        mode=MODES.get((row.get("type"),row.get("mode")))
+        status=row.get("status")
+        when=parse_time(row.get("startTime"))
+        finished=parse_time(row.get("finishTime"))
+        party=row.get("party")
+        if ident in seen or not mode or status not in (1,2,3) or not when or not start<=when<end or (finished and finished>end) or not isinstance(party,list) or not party:
+            continue
+        matched=[]
+        for player in party:
+            if not isinstance(player,dict):continue
+            # Current verified RSN only; do not match historical names that may be reused.
+            name=normalized(player.get("currentUsername"))
+            if name in names:matched.append((names[name],player))
+        if not matched:continue
+        seen.add(ident);participants.update(did for did,_ in matched)
+        if len(matched)==len(party):all_clan+=1
+        else:mixed+=1
+        g=groups[mode];g["attempts"]+=1
+        deaths=row.get("totalDeaths")
+        if type(deaths) is int and deaths>=0:
+            g["deaths"]+=deaths;g["death_attempts"]+=1
+        for _,player in matched:
+            if isinstance(player.get("deaths"),list):
+                member_deaths+=len(player["deaths"]);member_death_samples+=1
+        if status==1:
+            g["completed"]+=1
+            if type(deaths) is int and deaths>=0:
+                g["death_known"]+=1
+                g["deathless"]+=deaths==0
+            ticks=row.get("overallTicks");scale=row.get("scale")
+            if type(ticks) is int and ticks>0 and type(scale) is int and scale>0:g["times"][scale].append(ticks)
+        elif status==2:g["resets"]+=1
+        else:g["wipes"]+=1
+    totals={k:sum(g[k] for g in groups.values()) for k in ("attempts","completed","wipes","resets","deathless","death_known","deaths","death_attempts")}
+    for g in groups.values():
+        g["times"]={str(scale):statistics.median(ticks) for scale,ticks in g["times"].items()}
+    return {"groups":dict(groups),"totals":totals,"participants":len(participants),"all_clan":all_clan,"mixed":mixed,"member_deaths":member_deaths,"member_death_samples":member_death_samples}
+
+def percent(n,d):
+    return f"{100*n/d:.1f}%" if d else "N/A"
+def report_embed(guild,bot,metrics,start,end,preview,key):
+    t=metrics["totals"]
+    title="✦ Novus Weekly Raid Report"+(" | Preview" if preview else "")
+    period=f"{start.astimezone(ET):%b %d} – {end.astimezone(ET):%b %d}"
+    embed=discord.Embed(title=title,description=f"**{period} • Blert-recorded Novus raids**",color=0x4ad6a1)
+    embed.set_thumbnail(url=(guild.icon or bot.user.display_avatar).url)
+    embed.add_field(name="Raids completed",value=f'**{t["completed"]:,}/{t["attempts"]:,}**',inline=True)
+    embed.add_field(name="Completion rate",value=f'**{percent(t["completed"],t["attempts"])}**',inline=True)
+    embed.add_field(name="Deathless clears",value=f'**{t["deathless"]:,}** ({percent(t["deathless"],t["death_known"])})',inline=True)
+    lines=[]
+    for mode in MODES.values():
+        g=metrics["groups"].get(mode)
+        if g:
+            lines.append(f'**{mode}**  •  {g["completed"]}/{g["attempts"]} clears  •  {percent(g["completed"],g["attempts"])}  •  {g["deathless"]} deathless')
+    if lines:embed.add_field(name="Raid breakdown",value="\n".join(lines),inline=False)
+    embed.add_field(name="Clan activity",value=f'**{metrics["participants"]}** Novus raiders • **{metrics["all_clan"]}** clan-only / **{metrics["mixed"]}** mixed teams\n**{t["wipes"]}** wipes • **{t["resets"]}** resets'+(f' • **{metrics["member_deaths"]/metrics["member_death_samples"]:.2f}** Novus deaths per player-run' if metrics["member_death_samples"] else ""),inline=False)
+    coverage=f'Blert full recordings only • {metrics["scanned"]}/{metrics["accounts"]} linked RSNs queried'
+    if metrics["failed"]:coverage+=" • partial API coverage"
+    embed.set_footer(text=coverage+" • "+key)
+    return embed
+
+class BlertWeeklyCog(commands.Cog):
+    def __init__(self,bot):
+        self.bot=bot
+        self.loop.start()
+    def cog_unload(self):self.loop.cancel()
+    async def request(self,name,start,end):
+        # One account per query: Blert's multi-name party filter means AND.
+        params={"party":name,"type":"1,7","mode":"11,12,40","status":"1,2,3",
+                "options":"fullRecordings","startTime":f"{int(start.timestamp()*1000)}..{int(end.timestamp()*1000)-1}","limit":"100"}
+        for attempt in range(2):
+            await asyncio.sleep(.85)
+            async with self.bot.http_session.get(BASE,params=params,headers={"User-Agent":"NovusAnalytics/1.0"},timeout=25) as response:
+                if response.status==429:
+                    try:delay=min(60,max(2,int(response.headers.get("Retry-After","60"))))
+                    except ValueError:delay=60
+                    if attempt==0:await asyncio.sleep(delay);continue
+                    raise RuntimeError("Blert rate limit")
+                if response.status==404:return []
+                if response.status!=200:raise RuntimeError(f"Blert HTTP {response.status}")
+                rows=await response.json()
+                if not isinstance(rows,list):raise RuntimeError("Blert response schema mismatch")
+                return rows
+        raise RuntimeError("Blert unavailable")
+    async def account_runs(self,name,start,end,depth=0):
+        rows=await self.request(name,start,end)
+        if len(rows)<100:return rows
+        if depth>=12 or (end-start).total_seconds()<2:raise RuntimeError("Blert query saturated")
+        mid=start+(end-start)/2
+        return await self.account_runs(name,start,mid,depth+1)+await self.account_runs(name,mid,end,depth+1)
+    async def deliver(self,guild,channel,start,end,key,preview):
+        with closing(db()) as conn:
+            if conn.execute("SELECT 1 FROM blert_reports WHERE report_key=?",(key,)).fetchone():return
+        async for message in channel.history(limit=100):
+            if message.author.id==self.bot.user.id and any((e.footer.text or "").endswith(" • "+key) for e in message.embeds):
+                with closing(db()) as conn,conn:conn.execute("INSERT OR IGNORE INTO blert_reports VALUES (?,?,?,?)",(key,message.id,"{}",dt.datetime.now(UTC).isoformat()))
+                return
+        names=roster_names(guild)
+        if not names:raise RuntimeError("No verified Novus account links")
+        rows=[];scanned=0;failed=0
+        for name in sorted(names):
+            try:
+                rows.extend(await self.account_runs(name,start,end))
+                scanned+=1
+            except Exception as exc:
+                failed+=1
+                logger.warning("Blert query failed: %s",str(exc))
+                if failed>=3 and not scanned:raise RuntimeError("Blert API unavailable")
+                if "rate limit" in str(exc) or "HTTP 403" in str(exc) or "HTTP 401" in str(exc):break
+            if scanned and scanned%30==0:logger.info("Blert scan progress %s/%s",scanned,len(names))
+        if not scanned or failed>max(3,len(names)//10):
+            raise RuntimeError("Insufficient Blert query coverage")
+        metrics=summarize(rows,names,start,end)
+        metrics.update({"scanned":scanned,"accounts":len(names),"failed":len(names)-scanned})
+        council=self.bot.get_cog("CouncilAnalyticsCog")
+        if preview:
+            if not council or council.council_channel(guild)!=channel:raise RuntimeError("Council privacy changed")
+        elif channel.id!=GENERAL or channel.name not in ("general","general-chat") or channel.guild.id!=GUILD:
+            raise RuntimeError("General channel identity mismatch")
+        message=await channel.send(embed=report_embed(guild,self.bot,metrics,start,end,preview,key),allowed_mentions=discord.AllowedMentions.none())
+        with closing(db()) as conn,conn:
+            conn.execute("INSERT OR IGNORE INTO blert_reports VALUES (?,?,?,?)",(key,message.id,json.dumps(metrics),dt.datetime.now(UTC).isoformat()))
+        logger.info("Blert weekly report posted channel=%s message=%s key=%s totals=%s participants=%s scanned=%s/%s",channel.id,message.id,key,metrics["totals"],metrics["participants"],scanned,len(names))
+    @tasks.loop(minutes=15)
+    async def loop(self):
+        try:
+            guild=self.bot.get_guild(GUILD)
+            if not guild:return
+            if not guild.chunked:await guild.chunk(cache=True)
+            if not guild.chunked:return
+            now=dt.datetime.now(UTC);local=now.astimezone(ET)
+            council=self.bot.get_cog("CouncilAnalyticsCog")
+            if council and local.date() in (dt.date(2026,11,28),dt.date(2026,11,29)):
+                channel=council.council_channel(guild)
+                if channel:
+                    start=weekly_boundary(now)
+                    if now-start<dt.timedelta(hours=1):start-=dt.timedelta(days=7)
+                    await self.deliver(guild,channel,start,now,PREVIEW_KEY,True)
+            if LIVE_ENABLED:
+                boundary=weekly_boundary(now)
+                if boundary.date()>=dt.date(2026,11,29) and now-boundary<dt.timedelta(days=1):
+                    channel=guild.get_channel(GENERAL)
+                    if isinstance(channel,discord.TextChannel):
+                        await self.deliver(guild,channel,boundary-dt.timedelta(days=7),boundary,"week-"+boundary.date().isoformat(),False)
+        except Exception:logger.exception("Blert weekly report cycle failed")
+    @loop.before_loop
+    async def before_loop(self):
+        await self.bot.wait_until_ready()
+        await asyncio.sleep(5)
+async def setup(bot):
+    init()
+    await bot.add_cog(BlertWeeklyCog(bot))
