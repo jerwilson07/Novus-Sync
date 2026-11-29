@@ -26,6 +26,16 @@ class BlertWeeklyTests(unittest.TestCase):
         self.assertEqual(data["solo_participants"],1)
         self.assertEqual(data["member_death_samples"],0)
         self.assertEqual(data["all_clan"],0)
+    def test_recording_coverage_deduplicates_raid_and_solo_members(self):
+        start=dt.datetime(2026,11,22,17,tzinfo=dt.timezone.utc)
+        end=start+dt.timedelta(days=7)
+        row={"uuid":str(uuid.uuid4()),"type":1,"mode":11,"status":1,"startTime":start.isoformat(),"totalDeaths":0,"party":[{"currentUsername":"Main","deaths":[]},{"currentUsername":"Second","deaths":[]}]}
+        solo={**row,"uuid":str(uuid.uuid4()),"type":4,"mode":0,"party":[{"currentUsername":"Alt","deaths":[]}]}
+        other_solo={**solo,"uuid":str(uuid.uuid4()),"party":[{"currentUsername":"Third","deaths":[]}]}
+        data=summarize([row,row,solo,other_solo],{"main":1,"alt":1,"second":2,"third":3},start,end)
+        self.assertEqual(data["participants"],2)
+        self.assertEqual(data["solo_participants"],2)
+        self.assertEqual(data["recorded_members"],3)
     def test_sunday_noon_boundary(self):
         t=dt.datetime(2026,11,29,11,tzinfo=ET)
         self.assertEqual(weekly_boundary(t).day,22)

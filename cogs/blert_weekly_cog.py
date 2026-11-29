@@ -23,7 +23,7 @@ BASE="https://blert.io/api/v1/challenges"
 MODES={(1,11):"ToB",(1,12):"ToB HM",(7,40):"TFA"}
 SOLO_MODES={(4,0):"Colosseum",(5,0):"Inferno"}
 ALL_MODES={**MODES,**SOLO_MODES}
-PREVIEW_REVISION="elegant-v3"
+PREVIEW_REVISION="coverage-v4"
 PREVIEW_KEY="blert-council-preview-2026-11-29-v1"
 # General-chat scheduling remains disabled until Council approves the preview.
 LIVE_ENABLED=False
@@ -47,8 +47,11 @@ def weekly_boundary(t):
     boundary=local.replace(hour=12,minute=0,second=0,microsecond=0)-dt.timedelta(days=(local.weekday()+1)%7)
     if boundary>local:boundary-=dt.timedelta(days=7)
     return boundary
-def roster_names(guild):
-    eligible={m.id for m in guild.members if not m.bot and has_novus_member_role(m)}
+def full_member_ids(guild):
+    return {m.id for m in guild.members if not m.bot and has_novus_member_role(m)}
+
+def roster_names(guild,eligible=None):
+    if eligible is None:eligible=full_member_ids(guild)
     candidates=defaultdict(set)
     with closing(db()) as conn:
         for table in ("links","alt_links"):
@@ -105,7 +108,7 @@ def summarize(rows,names,start,end):
     totals={k:sum(groups[mode][k] for mode in MODES.values() if mode in groups) for k in ("attempts","completed","wipes","resets","deathless","death_known","deaths","death_attempts")}
     for g in groups.values():
         g["times"]={str(scale):statistics.median(ticks) for scale,ticks in g["times"].items()}
-    return {"groups":dict(groups),"totals":totals,"participants":len(participants),"solo_participants":len(solo_participants),"all_clan":all_clan,"mixed":mixed,"member_deaths":member_deaths,"member_death_samples":member_death_samples}
+    return {"groups":dict(groups),"totals":totals,"participants":len(participants),"solo_participants":len(solo_participants),"recorded_members":len(participants|solo_participants),"all_clan":all_clan,"mixed":mixed,"member_deaths":member_deaths,"member_death_samples":member_death_samples}
 
 def percent(n,d):
     return f"{100*n/d:.1f}%" if d else "N/A"
@@ -144,6 +147,10 @@ def report_embed(guild,bot,metrics,start,end,preview,key):
     if metrics["member_death_samples"]:
         outcomes+=f'  ·  {metrics["member_deaths"]/metrics["member_death_samples"]:.2f} deaths / Novus player-run'
     embed.add_field(name="◈  CLAN ACTIVITY",value=activity+"\n-# "+outcomes,inline=False)
+    if "recorded_members" in metrics and "full_members" in metrics:
+        n,d=metrics["recorded_members"],metrics["full_members"]
+        qualifier="At least " if metrics["failed"] else ""
+        embed.add_field(name="◈  RECORDING COVERAGE",value=f'{qualifier}**{n}/{d}** Novus members · **{percent(n,d)}**\n-# Members appearing in recorded raids or solo PvM, not plugin installs.',inline=False)
     coverage=f'Blert full recordings · {metrics["scanned"]}/{metrics["accounts"]} RSNs checked'
     if metrics["failed"]:coverage+=" · Partial coverage"
     marker="Preview" if preview else "Week "+end.astimezone(ET).date().isoformat()
@@ -195,20 +202,8 @@ class BlertWeeklyCog(commands.Cog):
                 if report_matches(message,self.bot,key):
                     with closing(db()) as conn,conn:conn.execute("INSERT OR IGNORE INTO blert_reports VALUES (?,?,?,?)",(key,message.id,"{}",message.created_at.isoformat()))
                     return
-        if existing:
-            with closing(db()) as conn:
-                solo_ready=conn.execute("SELECT 1 FROM blert_report_revisions WHERE report_key=? AND revision='solo-v2'",(key,)).fetchone()
-            if solo_ready:
-                metrics=json.loads(saved[2])
-                if "solo_participants" in metrics:
-                    council=self.bot.get_cog("CouncilAnalyticsCog")
-                    if not council or council.council_channel(guild)!=channel:raise RuntimeError("Council privacy changed")
-                    await existing.edit(embed=report_embed(guild,self.bot,metrics,start,end,preview,key),allowed_mentions=discord.AllowedMentions.none())
-                    with closing(db()) as conn,conn:
-                        conn.execute("INSERT OR IGNORE INTO blert_report_revisions VALUES (?,?)",(key,PREVIEW_REVISION))
-                    logger.info("Blert preview restyled in place message=%s",existing.id)
-                    return
-        names=roster_names(guild)
+        eligible=full_member_ids(guild)
+        names=roster_names(guild,eligible)
         if not names:raise RuntimeError("No verified Novus account links")
         rows=[];scanned=0;failed=0
         for name in sorted(names):
@@ -224,7 +219,9 @@ class BlertWeeklyCog(commands.Cog):
         if not scanned or failed>max(3,len(names)//10):
             raise RuntimeError("Insufficient Blert query coverage")
         metrics=summarize(rows,names,start,end)
-        metrics.update({"scanned":scanned,"accounts":len(names),"failed":len(names)-scanned})
+        metrics.update({"scanned":scanned,"accounts":len(names),"failed":len(names)-scanned,"full_members":len(eligible),"linked_members":len(set(names.values())),
+                        "recording_coverage_pct":100*metrics["recorded_members"]/len(eligible) if eligible else None,
+                        "period_start":start.isoformat(),"period_end":end.isoformat()})
         council=self.bot.get_cog("CouncilAnalyticsCog")
         if preview:
             if not council or council.council_channel(guild)!=channel:raise RuntimeError("Council privacy changed")
@@ -239,7 +236,7 @@ class BlertWeeklyCog(commands.Cog):
             conn.execute("INSERT OR IGNORE INTO blert_reports VALUES (?,?,?,?)",(key,message.id,json.dumps(metrics),dt.datetime.now(UTC).isoformat()))
             if existing:conn.execute("UPDATE blert_reports SET metrics_json=? WHERE report_key=?",(json.dumps(metrics),key))
             if preview:conn.execute("INSERT OR IGNORE INTO blert_report_revisions VALUES (?,?)",(key,PREVIEW_REVISION))
-        logger.info("Blert weekly report %s channel=%s message=%s key=%s raid_totals=%s solo=%s participants=%s scanned=%s/%s","revised" if existing else "posted",channel.id,message.id,key,metrics["totals"],{m:{k:g[k] for k in ("completed","attempts")} for m,g in metrics["groups"].items() if m in SOLO_MODES.values()},metrics["participants"],scanned,len(names))
+        logger.info("Blert weekly report %s channel=%s message=%s key=%s raid_totals=%s solo=%s participants=%s recorded_members=%s/%s scanned=%s/%s","revised" if existing else "posted",channel.id,message.id,key,metrics["totals"],{m:{k:g[k] for k in ("completed","attempts")} for m,g in metrics["groups"].items() if m in SOLO_MODES.values()},metrics["participants"],metrics["recorded_members"],metrics["full_members"],scanned,len(names))
     @tasks.loop(minutes=15)
     async def loop(self):
         try:
