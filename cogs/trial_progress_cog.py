@@ -34,6 +34,13 @@ def due(now):
     local=now.astimezone(ET)
     return local.weekday() in (3,6) and local.hour>=14
 
+def report_footer(day):
+    date=dt.date.fromisoformat(day)
+    return f"-# {date:%B} {date.day}, {date.year}"
+
+def legacy_marker(day):
+    return f"Novus Membership • WOM + RuneProfile • {day}"
+
 def bar(n,d,slots=10):
     filled=max(0,min(slots,n*slots//d))
     return "🟩"*filled+"⬛"*(slots-filled)
@@ -233,6 +240,22 @@ class TrialProgressCog(commands.Cog):
         sync._mark_one_time_delivery(key,msg.id)
         logger.info("Novus trial membership link bold verified message=%s",msg.id)
 
+    async def simplify_existing_footer(self,hub,day,message_id):
+        if getattr(self,"_footer_checked_day",None)==day:
+            return
+        msg=await hub.fetch_message(message_id)
+        if msg.author.id!=self.bot.user.id or not msg.content.startswith(f"## {TITLE}\n"):
+            return
+        old=f"-# {legacy_marker(day)} • Sundays & Thursdays, 2 PM ET"
+        lines=msg.content.split("\n")
+        matches=[i for i,line in enumerate(lines) if line in (old,old+" • Full progress attached")]
+        if len(matches)==1:
+            index=matches[0]
+            lines[index]=report_footer(day)+(" • Full progress attached" if msg.attachments else "")
+            await msg.edit(content="\n".join(lines),allowed_mentions=discord.AllowedMentions.none())
+            logger.info("Trial progress footer simplified message=%s day=%s",msg.id,day)
+        self._footer_checked_day=day
+
     @tasks.loop(minutes=10)
     async def run(self):
         now=dt.datetime.now(dt.timezone.utc)
@@ -241,7 +264,7 @@ class TrialProgressCog(commands.Cog):
         day=now.astimezone(ET).date().isoformat()
         try:
             with closing(db()) as c:
-                delivered=c.execute("SELECT 1 FROM trial_progress_deliveries WHERE day=?",(day,)).fetchone()
+                delivered=c.execute("SELECT message_id FROM trial_progress_deliveries WHERE day=?",(day,)).fetchone()
             guild=self.bot.get_guild(GUILD)
             tc=self.bot.get_cog("TrialKCEligibilityCog")
             if not guild or not tc or not guild.me:
@@ -253,6 +276,7 @@ class TrialProgressCog(commands.Cog):
             if not (perms.send_messages and perms.read_message_history):
                 return
             if delivered:
+                await self.simplify_existing_footer(hub,day,delivered[0])
                 if not guild.chunked:
                     await guild.chunk(cache=True)
                 if guild.chunked:
@@ -276,10 +300,12 @@ class TrialProgressCog(commands.Cog):
             members=[m for m in trial_roles[0].members if not m.bot and is_trial(m)]
             if not members:
                 return
-            marker=f"Novus Membership • WOM + RuneProfile • {day}"
+            footer=report_footer(day)
             # Recover a successfully posted report after a restart.
             async for msg in hub.history(limit=100):
-                if msg.author.id==self.bot.user.id and marker in msg.content and TITLE in msg.content:
+                if (msg.author.id==self.bot.user.id and msg.content.startswith(f"## {TITLE}\n")
+                    and msg.created_at.astimezone(ET).date().isoformat()==day
+                    and any(line in (footer,footer+" • Full progress attached") or line.startswith("-# "+legacy_marker(day)) for line in msg.content.splitlines())):
                     with closing(db()) as c,c:
                         c.execute("INSERT OR IGNORE INTO trial_progress_deliveries VALUES (?,?)",(day,msg.id))
                     return
@@ -312,13 +338,13 @@ class TrialProgressCog(commands.Cog):
                     content+=f"\n### {headings[key]} · {len(entries)}\n"+"\n\n".join(entries)+"\n"
             if not review_members:
                 content+=f"\n[**Apply for Membership**]({LINK})\n"
-            content+=f"\n-# {marker} • Sundays & Thursdays, 2 PM ET"
+            content+=f"\n{footer}"
             # Don't truncate member mentions or progress. Rare larger reports
             # use a single message with text attachment rather than losing rows.
             if len(content)>2000:
                 import io
                 mentions=" ".join(m.mention for m in verified_members)
-                header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"+mentions+f"\n-# {marker} • Sundays & Thursdays, 2 PM ET • Full progress attached"
+                header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"+mentions+f"\n{footer} • Full progress attached"
                 if review_members:
                     ready_mentions=" ".join(m.mention for m in review_members)
                     review_header=f"\n**Ready for staff review:** {ready_mentions}\n{REVIEW_LINK}"
