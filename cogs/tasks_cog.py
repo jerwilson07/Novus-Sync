@@ -1,6 +1,6 @@
 from novus_logging import start_logged_task
 import discord
-from novus_logging import check, notice
+from novus_logging import check, notice, alert_staff
 from discord import app_commands
 from discord.ext import tasks, commands
 from zoneinfo import ZoneInfo
@@ -11,6 +11,7 @@ import logging
 import asyncio
 import os
 import shutil
+from contextlib import closing
 import re
 import json
 
@@ -5662,6 +5663,7 @@ class TasksCog(commands.Cog):
                 except Exception:
                     logger.exception("RuneProfile pre-sync audit failed")
                 logger.info("Novus staff sync deferred pending completed RuneProfile audit")
+                await alert_staff("Daily RuneProfile audit incomplete",RuntimeError("Audit incomplete"))
                 await asyncio.sleep(900)
             else:
                 return
@@ -5712,8 +5714,9 @@ class TasksCog(commands.Cog):
                     guild.id
                 )
 
-        if reset_names and (autolink_result is None or autolink_result.get("error")):
-            logger.warning("Requested sync not reported: Auto-Link did not complete")
+        if (reset_names or (guild.id == NOVUS_GUILD_ID and log_channel_id == NOVUS_MOD_CHAT_CHANNEL_ID)) and (autolink_result is None or autolink_result.get("error")):
+            logger.warning("Sync report withheld: Auto-Link did not complete")
+            await alert_staff("Auto-Link incomplete",RuntimeError("Auto-Link incomplete"))
             return
 
         conn = sqlite3.connect(
@@ -5804,6 +5807,8 @@ class TasksCog(commands.Cog):
                 )
 
         for discord_id, stored_rsn, stored_wom_id in links:
+            # Release the previous member’s completed writes before Discord I/O.
+            conn.commit()
             member = guild.get_member(
                 discord_id
             )
@@ -6019,6 +6024,7 @@ class TasksCog(commands.Cog):
             # /syncall, with a rename-safe grace period. Do not re-enforce
             # against raw WOM roster results here or bypass that safeguard.
 
+        conn.commit()
         promotion_audit = (
             self.get_promotion_audit_entries(
                 c,
@@ -7077,10 +7083,19 @@ class TasksCog(commands.Cog):
         )
 
         try:
-            shutil.copy(
-                db_file,
-                backup_file
-            )
+            def snapshot():
+                temporary = backup_file + ".tmp"
+                try:
+                    with closing(sqlite3.connect(db_file,timeout=15)) as source:
+                        with closing(sqlite3.connect(temporary,timeout=15)) as dest:
+                            source.backup(dest,pages=128,sleep=.1)
+                            if dest.execute("PRAGMA quick_check").fetchone()[0]!="ok":
+                                raise sqlite3.DatabaseError("Backup integrity check failed")
+                    os.replace(temporary,backup_file)
+                finally:
+                    if os.path.exists(temporary):
+                        os.unlink(temporary)
+            await asyncio.to_thread(snapshot)
 
             logger.info(
                 f"Successfully backed up "

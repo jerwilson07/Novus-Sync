@@ -198,9 +198,8 @@ def get_table_columns(
 # ============================================================
 
 def init_db():
-    conn = sqlite3.connect(
-        DB_PATH
-    )
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.execute("PRAGMA journal_mode=WAL")
     c = conn.cursor()
 
     # --------------------------------------------------------

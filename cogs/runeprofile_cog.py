@@ -345,15 +345,16 @@ class RuneProfileCog(commands.Cog):
 
     async def award_verified_roles(self,guild,day):
         """Grant only the highest newly verified CA role. Never remove any role."""
+        complete=True
         sync=self.bot.get_cog("TasksCog")
         if not sync or not guild.me or not guild.me.guild_permissions.manage_roles:
-            return
+            return False
         master,gm=guild.get_role(MASTER),guild.get_role(GRANDMASTER)
         if not master or not gm or master.name.casefold()!="master" or gm.name.casefold()!="grandmaster":
-            return
+            return False
         group,status=await sync.get_wom_group(25802)
         if status!=200 or not has_verifiable_wom_roster(group) or group.get("id")!=25802:
-            return
+            return False
         with closing(db()) as conn:
             rows=conn.execute("""SELECT l.discord_id,l.rsn,l.wom_id,s.rsn,s.tier,s.points,s.checked_at
                 FROM links l JOIN runeprofile_snapshots s ON l.wom_id=s.wom_id
@@ -385,14 +386,19 @@ class RuneProfileCog(commands.Cog):
                 await member.add_roles(role,reason="Novus: verified RuneProfile CA points threshold",atomic=True)
                 live=await guild.fetch_member(did)
                 if role.id not in {r.id for r in live.roles}:
+                    complete=False
                     logger.warning("CA role grant not confirmed discord=%s tier=%s",did,target)
                     continue
                 with closing(db()) as conn,conn:
                     conn.execute("INSERT INTO runeprofile_ca_awards (wom_id,discord_id,tier,awarded_at) VALUES (?,?,?,?)",
                         (wid,did,target,dt.datetime.now(dt.timezone.utc).isoformat()))
                 logger.info("RuneProfile CA role granted discord=%s tier=%s tenure preserved",did,target)
+            except discord.NotFound:
+                continue  # Member left during the audit.
             except Exception:
+                complete=False
                 logger.exception("RuneProfile CA role grant failed discord=%s",did)
+        return complete
 
     def promotion_report(self,guild,memberships):
         """Pending promotions from today's completed audit, rechecked against live roles.
@@ -844,8 +850,7 @@ class RuneProfileCog(commands.Cog):
                 return False
             await self.audit_initial_awards(guild,day)
             await self.correct_initial_awards(guild,day)
-            await self.award_verified_roles(guild,day)
-            return True
+            return await self.award_verified_roles(guild,day)
 
     @tasks.loop(minutes=30)
     async def audit(self):
