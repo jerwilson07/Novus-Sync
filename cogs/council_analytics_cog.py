@@ -144,7 +144,7 @@ def rank_correlation(pairs):
     except statistics.StatisticsError:
         return None
 
-def runeprofile_metrics(rows, primary_owners, account_gains, covered_accounts, start, end):
+def runeprofile_metrics(rows, primary_owners, account_gains, covered_accounts, start, end, raid_gains=None, raid_covered=None):
     """One verified main per member; no alt mixing or unknown-to-zero conversions."""
     history=defaultdict(list)
     for wid,rsn,checked,updated,tier,points,obtained,total,status,tasks in rows:
@@ -153,6 +153,8 @@ def runeprofile_metrics(rows, primary_owners, account_gains, covered_accounts, s
             history[wid].append((t,tier,points,obtained,total,status,tasks))
     tiers=Counter()
     pairs=[]
+    raid_pairs=[]
+    collection_pairs=[]
     cohort=defaultdict(list)
     clogs=[]
     task_counts=[]
@@ -171,6 +173,8 @@ def runeprofile_metrics(rows, primary_owners, account_gains, covered_accounts, s
         t,tier,points,obtained,total,status,tasks=latest
         if type(obtained) is int and type(total) is int and 0<=obtained<=total and total>0:
             clogs.append((obtained,total))
+            if wid in covered_accounts:
+                collection_pairs.append((obtained/total,account_gains.get(wid,0)))
         if status=="tracked" and type(points) is int and points>0 and (tier is None or tier in CA_TIERS):
             tier=tier or "Below Easy"
             tiers[tier]+=1
@@ -181,6 +185,8 @@ def runeprofile_metrics(rows, primary_owners, account_gains, covered_accounts, s
                 gain=account_gains.get(wid,0)
                 pairs.append((points,gain))
                 cohort[tier].append(gain)
+            if raid_gains is not None and wid in (raid_covered or set()):
+                raid_pairs.append((points,raid_gains.get(wid,0)))
         period=[r for r in records if start<=r[0]<=end]
         if len(period)<2:
             continue
@@ -199,7 +205,7 @@ def runeprofile_metrics(rows, primary_owners, account_gains, covered_accounts, s
         "task_count":len(task_counts),"tasks_total":sum(task_counts) if task_counts else None,
         "clog_count":len(clogs),"clog_total":sum(a for a,b in clogs) if clogs else None,
         "clog_possible":sum(b for a,b in clogs) if clogs else None,
-        "paired":len(pairs),"rho":rank_correlation(pairs),
+        "paired":len(pairs),"rho":rank_correlation(pairs),"raid_paired":len(raid_pairs),"raid_rho":rank_correlation(raid_pairs),"clog_paired":len(collection_pairs),"clog_rho":rank_correlation(collection_pairs),
         "tier_activity":{k:{"n":len(v),"engaged":sum(x>0 for x in v),"median_kc":statistics.median(v)} for k,v in cohort.items()},
         "ca_delta":sum(ca_deltas) if ca_deltas else None,"ca_delta_n":len(ca_deltas),
         "clog_delta":sum(clog_deltas) if clog_deltas else None,"clog_delta_n":len(clog_deltas),
@@ -475,6 +481,8 @@ class CouncilAnalyticsCog(commands.Cog):
         first=Counter()
         member_gains=Counter()
         account_gains=Counter()
+        account_raid_gains=Counter()
+        raid_covered=set()
         if isinstance(gains,list):
             seen=set()
             for entry in gains:
@@ -496,6 +504,9 @@ class CouncilAnalyticsCog(commands.Cog):
                         continue
                     observed.add(name)
                     covered_accounts.add(pid)
+                    if name in RAID_METRICS.values():
+                        raid_covered.add(pid)
+                        account_raid_gains[pid]+=g
                     kc[name]+=g
                     if g>0:
                         active_players.add(owners[pid])
@@ -507,7 +518,7 @@ class CouncilAnalyticsCog(commands.Cog):
         rp_rows=[]
         if query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runeprofile_observations'"):
             rp_rows=query("SELECT wom_id,rsn,checked_at,profile_updated_at,tier,points,collection_obtained,collection_total,status,completed_tasks FROM runeprofile_observations")
-        rp=runeprofile_metrics(rp_rows,primary_owners,account_gains,covered_accounts,start,end)
+        rp=runeprofile_metrics(rp_rows,primary_owners,account_gains,covered_accounts,start,end,account_raid_gains,raid_covered)
         if query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runeprofile_ca_awards'"):
             rp["role_awards"]=dict(Counter(tier for wid,tier in query("SELECT wom_id,tier FROM runeprofile_ca_awards WHERE awarded_at>=? AND awarded_at<?",(stamp(start),stamp(end))) if wid in primary_owners))
         else:
@@ -606,7 +617,7 @@ class CouncilAnalyticsCog(commands.Cog):
             "paths":dict(paths),"active":active,"new":new,"late":late,"passed":passed,"other":other,
             "unknown":unknown,"departed":departed,"vouches":vouches,
             "duration":statistics.median(durations) if durations else None,
-            "raids":family_gains,
+            "raids":family_gains,"raid_modes":{label:kc[metric] if metric in observed else None for label,metric in RAID_METRICS.items()},
             "bosses":{m.replace("_"," ").title():n for m,n in kc.most_common() if m not in RAID_METRICS.values() and n>0},
             "first":dict(first),"diary":sum(diary.values()),"promotions":dict(promo),
             "ranks":dict(rank_counts),"engaged":len(active_players),"measured":len(measured_members),
@@ -778,7 +789,7 @@ def render_dashboards(d):
     board("recruitment","Recruitment & trials","Tracked application and trial outcomes",[
         bar("Classified recruitment",[("Applications",d["opened"]),("Approvals",d["approved"])]) if d["opened"] or d["approved"] or d["complete"] else None,
         bar("Observed trial outcomes",[("Active",d["active"]),("Vouch graduation",d["passed"] or (0 if d["complete"] else None)),("Other pathway",d["other"] or (0 if d["complete"] else None)),("Unclassified",d["unknown"] or (0 if d["complete"] else None)),("Closed",d["departed"] or (0 if d["complete"] else None))]),
-        bar("Completed pathways",[(PATHWAYS.get(k,k).replace(" completed",""),v) for k,v in d.get("paths",{}).items() if v],GREEN),
+        bar("Completed pathways",[({"standard":"200+ KC","alternative":"100+ KC + cape","rpp":"RPP","raidtrial":"Raid Trial"}.get(k,k),v) for k,v in d.get("paths",{}).items() if v],GREEN),
         ],"Observed outcomes only; unclassified historical records are excluded.")
     board("pvm","PvM activity","Observed WOM kill-count gains",[
         bar("Raid KC gained (all modes)",sorted(d["raids"].items(),key=lambda x:-(x[1] or 0)),GREEN,True),
@@ -833,6 +844,8 @@ def dashboard_message(embed,images,d):
         values=[f'{PATHWAYS[p]}: {pct(v["retained"],v["measured"])}' for p,v in pathways.items() if p in PATHWAYS and v.get("measured")]
         if values:notes.add_field(name="30-day retention by pathway",value="\n".join(values),inline=False)
     if d["diary"]:notes.add_field(name="Achievements",value=f'Observed PvM Diary awards: {d["diary"]}',inline=False)
+    modes=[f"{name}: {n:,}" for name,n in d.get("raid_modes",{}).items() if n is not None]
+    if modes:notes.add_field(name="Raid mode breakdown",value=" • ".join(modes),inline=False)
     if rp.get("ca_count") or rp.get("clog_count"):
         lines=[f'CA coverage: {rp["ca_count"]}/{rp["main_count"]} mains • collection coverage: {rp["clog_count"]}/{rp["main_count"]}']
         if rp["median_points"] is not None:lines.append(f'Median CA points: {rp["median_points"]:,.0f}')
@@ -842,14 +855,19 @@ def dashboard_message(embed,images,d):
             if rp.get(key) is not None:lines.append(f'Observed {label} gained: +{rp[key]:,} ({rp[key+"_n"]} paired mains)')
         if rp.get("tier_advances") is not None:lines.append(f'Observed CA tier advances: {rp["tier_advances"]}')
         notes.add_field(name="RuneProfile progression",value="\n".join(lines),inline=False)
-        if rp["paired"]:
+        if rp["paired"] or rp["raid_paired"] or rp["clog_paired"]:
             correlation=f'CA points vs boss/raid KC: Spearman ρ = {rp["rho"]:.2f} (n={rp["paired"]})' if rp["rho"] is not None else f'Paired main accounts: {rp["paired"]}; correlation not measurable'
+            cross=[correlation]
+            if rp["raid_rho"] is not None:cross.append(f'CA points vs raid KC: ρ = {rp["raid_rho"]:.2f} (n={rp["raid_paired"]})')
+            if rp["clog_rho"] is not None:cross.append(f'Collection completion vs boss/raid KC: ρ = {rp["clog_rho"]:.2f} (n={rp["clog_paired"]})')
             activity=[f'{tier}: {v["engaged"]}/{v["n"]} active' for tier,v in rp["tier_activity"].items()]
-            notes.add_field(name="WOM × RuneProfile",value=correlation+"\n"+" • ".join(activity)+"\nAssociation only; not evidence of causation.",inline=False)
+            if activity:cross.append(" • ".join(activity))
+            cross.append("Association only; not evidence of causation.")
+            notes.add_field(name="WOM × RuneProfile",value="\n".join(cross)[:1024],inline=False)
     comparison=next((f.value for f in embed.fields if f.name=="Month-over-Month Comparison"),"")
     comparison="\n".join(line for line in comparison.splitlines() if "not comparable" not in line and "reflect each report" not in line)
     if d["prior"] and comparison:notes.add_field(name="Monthly comparison",value=comparison[:1024],inline=False)
-    notes.set_footer(text="Missing history ≠ zero • Roster tracking began late Nov 2026 • RuneProfile uses recent verified mains and observed snapshot changes • PBs not integrated")
+    notes.set_footer(text="Missing history ≠ zero • Roster tracking began late Nov 2026 • RuneProfile uses recent verified mains and partial observed changes • PBs not integrated")
     embed.clear_fields()
     embed.description=f'**{d["period"]}**\nCurrent snapshot: **{d["full"]}** full members • **{d["trial"]}** trial members • **{d["wom"]}** WOM accounts\n'+("Month-to-date preview (not final)" if d.get("preview") else "Lifetime baseline" if d["lifetime"] else "Previous calendar month")+" • Council only"
     if m.get("raid_kc") is not None:embed.add_field(name="Raid KC gained",value=f'{m["raid_kc"]:,}',inline=True)
