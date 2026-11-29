@@ -14,6 +14,18 @@ class BlertWeeklyTests(unittest.TestCase):
         self.assertEqual(data["member_deaths"],0)
         self.assertEqual(data["all_clan"],1)
         self.assertEqual(data["mixed"],1)
+    def test_solo_runs_do_not_change_raid_totals(self):
+        start=dt.datetime(2026,11,22,17,tzinfo=dt.timezone.utc)
+        end=start+dt.timedelta(days=7)
+        row={"uuid":str(uuid.uuid4()),"type":4,"mode":0,"status":1,"startTime":start.isoformat(),"totalDeaths":0,"party":[{"currentUsername":"Main","deaths":[]}]}
+        wipe={**row,"uuid":str(uuid.uuid4()),"type":5,"status":3,"totalDeaths":1,"party":[{"currentUsername":"Main","deaths":[1]}]}
+        data=summarize([row,wipe,row],{"main":1},start,end)
+        self.assertEqual(data["totals"]["attempts"],0)
+        self.assertEqual(data["groups"]["Colosseum"]["completed"],1)
+        self.assertEqual(data["groups"]["Inferno"]["wipes"],1)
+        self.assertEqual(data["solo_participants"],1)
+        self.assertEqual(data["member_death_samples"],0)
+        self.assertEqual(data["all_clan"],0)
     def test_sunday_noon_boundary(self):
         t=dt.datetime(2026,11,29,11,tzinfo=ET)
         self.assertEqual(weekly_boundary(t).day,22)
