@@ -226,7 +226,7 @@ def prior_tenure(cursor, guild_id, group_id, player_id, current_joined_at, not_b
     cursor.execute("""
         SELECT event_type, event_at FROM tenure_activity
         WHERE guild_id = ? AND group_id = ? AND player_id = ?
-        ORDER BY event_at ASC
+        ORDER BY event_at ASC, CASE event_type WHEN 'left' THEN 0 WHEN 'joined' THEN 1 ELSE 2 END
     """, (guild_id, group_id, player_id))
     intervals = []
     opened = None
@@ -541,7 +541,7 @@ def get_tenure_diagnostics(cursor, guild_id, group_id, player_id, joined_at):
     cursor.execute("""
         SELECT event_type, event_at FROM tenure_activity
         WHERE guild_id = ? AND group_id = ? AND player_id = ?
-        ORDER BY event_at ASC
+        ORDER BY event_at ASC, CASE event_type WHEN 'left' THEN 0 WHEN 'joined' THEN 1 ELSE 2 END
     """, (guild_id, group_id, player_id))
     events = cursor.fetchall()
 
