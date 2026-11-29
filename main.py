@@ -884,6 +884,7 @@ class WOMBot(
             "trialpathway",
             "exportchat",
             "serverexport",
+            "ticket",
             "rsn",
             "approve",
         }

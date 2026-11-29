@@ -15,7 +15,7 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
             for name in (
                 "audit", "syncall", "autolink", "trials", "tenure",
                 "promotions", "tenurehistory", "tenurecredit", "linkuser",
-                "syncuser", "exportchat", "serverexport",
+                "syncuser", "exportchat", "serverexport", "ticket",
             ):
                 tree.add_command(app_commands.Command(
                     name=name, description=f"{name} test", callback=handler
@@ -31,6 +31,7 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
                 "promotions",
                 "exportchat",
                 "serverexport",
+                "ticket",
             }
             for command in tree.get_commands():
                 if command.name not in allowed:
