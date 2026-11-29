@@ -23,7 +23,7 @@ BASE="https://blert.io/api/v1/challenges"
 MODES={(1,11):"ToB",(1,12):"ToB HM",(7,40):"TFA"}
 SOLO_MODES={(4,0):"Colosseum",(5,0):"Inferno",(6,0):"Doom of Mokhaiotl"}
 ALL_MODES={**MODES,**SOLO_MODES}
-PREVIEW_REVISION="all-encounters-v5"
+PREVIEW_REVISION="supported-only-v6"
 PREVIEW_KEY="blert-council-preview-2026-11-29-v1"
 # General-chat scheduling remains disabled until Council approves the preview.
 LIVE_ENABLED=False
@@ -129,20 +129,19 @@ def report_embed(guild,bot,metrics,start,end,preview,key):
     def encounter_line(mode,raid=False):
         g=metrics["groups"].get(mode)
         if not g or not g["attempts"]:
-            return f"**{mode}**  ·  "+("No observed runs (partial coverage)" if metrics["failed"] else "0 clears / 0 recorded")
+            return f"**{mode}**  ·  "+("No observed runs (partial coverage)" if metrics["failed"] else "0 clears / 0 recorded attempts")
         line=f'**{mode}**  ·  {g["completed"]}/{g["attempts"]} clears  ·  {percent(g["completed"],g["attempts"])}'
         if raid:
             line+=f'  ·  {g["deathless"]} deathless' if g["death_known"] else "  ·  Deathless N/A"
         return line
     lines=[encounter_line(mode,True) for mode in MODES.values()]
-    lines.extend(["**CoX / CM**  ·  Not supported by Blert","**ToA / Expert**  ·  Not supported by Blert"])
     embed.add_field(name="◈  RAIDS",value="\n".join(lines),inline=False)
     solo_lines=[encounter_line(mode) for mode in ("Colosseum","Inferno")]
     doom=metrics["groups"].get("Doom of Mokhaiotl")
     if doom and doom["attempts"]:
         solo_lines.append(f'**Doom of Mokhaiotl**  ·  {doom["attempts"]} recorded runs')
     else:
-        solo_lines.append("**Doom of Mokhaiotl**  ·  "+("No observed runs (partial coverage)" if metrics["failed"] else "0 recorded runs"))
+        solo_lines.append("**Doom of Mokhaiotl**  ·  "+("No observed runs (partial coverage)" if metrics["failed"] else "0 recorded attempts"))
     embed.add_field(name="◈  SOLO PvM",value="\n".join(solo_lines)+f'\n-# {metrics["solo_participants"]} unique Novus solo players',inline=False)
     activity=f'**{metrics["participants"]}** raiders  ·  **{metrics["all_clan"]}** clan-only  ·  **{metrics["mixed"]}** mixed'
     outcomes=f'{t["wipes"]} wipes  ·  {t["resets"]} resets'
@@ -205,6 +204,20 @@ class BlertWeeklyCog(commands.Cog):
                 if report_matches(message,self.bot,key):
                     with closing(db()) as conn,conn:conn.execute("INSERT OR IGNORE INTO blert_reports VALUES (?,?,?,?)",(key,message.id,"{}",message.created_at.isoformat()))
                     return
+        if existing:
+            with closing(db()) as conn:
+                previous_ready=conn.execute("SELECT 1 FROM blert_report_revisions WHERE report_key=? AND revision='all-encounters-v5'",(key,)).fetchone()
+            if previous_ready and all(k in prior for k in ("period_start","period_end","recorded_members","full_members","groups","totals","failed")):
+                council=self.bot.get_cog("CouncilAnalyticsCog")
+                if not council or council.council_channel(guild)!=channel:raise RuntimeError("Council privacy changed")
+                await existing.edit(embed=report_embed(guild,self.bot,prior,start,end,preview,key),allowed_mentions=discord.AllowedMentions.none())
+                confirmed=await channel.fetch_message(existing.id)
+                if not report_matches(confirmed,self.bot,key) or not confirmed.embeds or any("Not supported by Blert" in f.value for f in confirmed.embeds[0].fields):
+                    raise RuntimeError("Blert preview revision readback mismatch")
+                with closing(db()) as conn,conn:
+                    conn.execute("INSERT OR IGNORE INTO blert_report_revisions VALUES (?,?)",(key,PREVIEW_REVISION))
+                logger.info("Blert supported-only preview revised in place message=%s",existing.id)
+                return
         eligible=full_member_ids(guild)
         names=roster_names(guild,eligible)
         if not names:raise RuntimeError("No verified Novus account links")

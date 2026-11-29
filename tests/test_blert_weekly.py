@@ -36,7 +36,7 @@ class BlertWeeklyTests(unittest.TestCase):
         self.assertEqual(data["participants"],2)
         self.assertEqual(data["solo_participants"],2)
         self.assertEqual(data["recorded_members"],3)
-    def test_all_encounters_visible_and_unsupported_not_zero(self):
+    def test_supported_encounters_visible_and_unsupported_omitted(self):
         from types import SimpleNamespace
         start=dt.datetime(2026,11,22,17,tzinfo=dt.timezone.utc)
         end=start+dt.timedelta(days=7)
@@ -45,10 +45,11 @@ class BlertWeeklyTests(unittest.TestCase):
         guild=SimpleNamespace(icon=SimpleNamespace(url="https://example.com/icon.png"))
         embed=report_embed(guild,None,data,start,end,True,"preview")
         fields={f.name:f.value for f in embed.fields}
-        self.assertIn("**ToB HM**  ·  0 clears / 0 recorded",fields["◈  RAIDS"])
-        self.assertIn("**CoX / CM**  ·  Not supported",fields["◈  RAIDS"])
-        self.assertIn("**Inferno**  ·  0 clears / 0 recorded",fields["◈  SOLO PvM"])
-        self.assertIn("**Doom of Mokhaiotl**  ·  0 recorded runs",fields["◈  SOLO PvM"])
+        self.assertIn("**ToB HM**  ·  0 clears / 0 recorded attempts",fields["◈  RAIDS"])
+        self.assertNotIn("CoX",fields["◈  RAIDS"])
+        self.assertNotIn("ToA",fields["◈  RAIDS"])
+        self.assertIn("**Inferno**  ·  0 clears / 0 recorded attempts",fields["◈  SOLO PvM"])
+        self.assertIn("**Doom of Mokhaiotl**  ·  0 recorded attempts",fields["◈  SOLO PvM"])
         data["failed"]=1
         partial=report_embed(guild,None,data,start,end,True,"preview")
         self.assertIn("partial coverage",next(f.value for f in partial.fields if f.name=="◈  RAIDS"))
