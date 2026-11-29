@@ -924,36 +924,92 @@ class ApplicationCog(commands.Cog):
             if prompt.author.id == self.bot.user.id:
                 await prompt.edit(content=content, view=None, allowed_mentions=discord.AllowedMentions.none())
 
-    async def edit_application_report(self, message, eligibility, details=None, attachments=None, submission_line=None, **kwargs):
-        if details is None:
-            details = [e.copy() for e in message.embeds[1:]]
-            if details:
-                restored = restore_gear_image_references(details, message.attachments)
-                if restored != sum(bool(e.image.url) for e in details):
-                    # Do not clear hidden attachments when Discord omits their metadata.
-                    if message.attachments or not all(discord_gear_url(e)[1] for e in details if e.image.url):
-                        raise RuntimeError("Cannot safely retain all application gear images")
-                    for e in details:
-                        _,filename=discord_gear_url(e)
-                        if filename:
-                            e.set_image(url=f"attachment://{filename}")
-                else:
-                    attachments = list(message.attachments)
-        if details:
-            submission_line = submission_line or application_submission_line(*message.embeds, *details)
-        embeds = combined_application_embeds(eligibility, details, submission_line)
-        if attachments is not None:
-            kwargs["attachments"] = attachments
-        return await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
+    async def download_gear_files(self, guild, details):
+        limit=min(getattr(guild,"filesize_limit",10*1024*1024),10*1024*1024)
+        total_size=0
+        files=[]
+        try:
+            for embed in details:
+                if not embed.image.url:
+                    continue
+                url,filename=discord_gear_url(embed)
+                if not url:
+                    raise RuntimeError("Gear image has no trusted Discord attachment URL")
+                async with self.bot.http_session.get(url,timeout=30,allow_redirects=False) as response:
+                    if response.status!=200 or not response.headers.get("Content-Type","").startswith("image/"):
+                        raise RuntimeError("Gear image download failed")
+                    data=bytearray()
+                    async for chunk in response.content.iter_chunked(65536):
+                        data.extend(chunk)
+                        if len(data)>limit:
+                            raise RuntimeError("Gear image exceeds migration limit")
+                    if not data:
+                        raise RuntimeError("Gear image is empty")
+                total_size+=len(data)
+                if total_size>25*1024*1024:
+                    raise RuntimeError("Gear images exceed migration limit")
+                files.append(discord.File(io.BytesIO(data),filename=filename))
+            if not 1<=len(files)<=4 or len({f.filename for f in files})!=len(files):
+                raise RuntimeError("Invalid gear image count or duplicate filenames")
+            return files
+        except BaseException:
+            for file in files:
+                file.close()
+            raise
 
-    async def confirm_combined_application(self, channel, report_id, expected_filenames):
+    async def edit_application_report(self, message, eligibility, details=None, attachments=None, submission_line=None, **kwargs):
+        temporary=[]
+        try:
+            if details is None:
+                details = [e.copy() for e in message.embeds[1:]]
+                if details:
+                    restored = restore_gear_image_references(details, message.attachments)
+                    if restored != sum(bool(e.image.url) for e in details):
+                        if message.attachments:
+                            raise RuntimeError("Cannot safely retain all application gear images")
+                        temporary=await self.download_gear_files(message.guild,details)
+                        image_embeds=[e for e in details if e.image.url]
+                        for embed,file in zip(image_embeds,temporary):
+                            embed.set_image(url=f"attachment://{file.filename}")
+                        attachments=temporary
+                    else:
+                        attachments = list(message.attachments)
+            if details:
+                submission_line = submission_line or application_submission_line(*message.embeds, *details)
+            embeds = combined_application_embeds(eligibility, details, submission_line)
+            if attachments is not None:
+                kwargs["attachments"] = attachments
+            return await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
+        finally:
+            for file in temporary:
+                file.close()
+
+    async def confirm_combined_application(self, channel, report_id, expected_filenames, source_paths=()):
         confirmed = await channel.fetch_message(report_id)
         if confirmed.author.id != self.bot.user.id or len(confirmed.embeds)<2 or confirmed.embeds[0].title not in REPORT_TITLES or confirmed.embeds[1].title not in DETAILS_TITLES:
             raise RuntimeError("Combined application readback mismatch")
         actual = sorted(a.filename for a in confirmed.attachments)
         details = [e.copy() for e in confirmed.embeds[1:]]
-        if actual != sorted(expected_filenames) or restore_gear_image_references(details, confirmed.attachments) != len(expected_filenames):
-            raise RuntimeError("Combined gear evidence readback mismatch (expected %s attachments, got %s)" % (len(expected_filenames),len(actual)))
+        expected=sorted(expected_filenames)
+        if actual==expected and restore_gear_image_references(details,confirmed.attachments)==len(expected):
+            return confirmed
+        if actual:
+            raise RuntimeError("Combined gear attachment readback mismatch")
+        # Discord may omit attachment metadata when images are rendered inside embeds.
+        # Verify the new message's independent CDN images before removing any legacy message.
+        urls=[discord_gear_url(e) for e in details if e.image.url]
+        if len(urls)!=len(expected) or any(not url for url,_ in urls) or sorted(name for _,name in urls)!=expected:
+            raise RuntimeError("Combined embedded gear readback mismatch")
+        if any(urlsplit(url).path in source_paths for url,_ in urls):
+            raise RuntimeError("Combined gear still references original message attachment")
+        verified=await self.download_gear_files(channel.guild,details)
+        try:
+            if sorted(file.filename for file in verified)!=expected:
+                raise RuntimeError("Combined embedded gear download mismatch")
+        finally:
+            for file in verified:
+                file.close()
+        logger.info("Combined application embedded gear verified channel=%s report=%s images=%s",channel.id,report_id,len(expected))
         return confirmed
 
     async def separate_test_report(self, channel, row):
@@ -1223,8 +1279,6 @@ class ApplicationCog(commands.Cog):
                 if any(not (updates.get(k) or values.get(k)) for k in ("Account Type", "Membership Pathway", "How They Found Us")):
                     return await notice(interaction, True, "Complete any missing required answers.", ephemeral=True)
                 retained = [a for a in original.attachments if (a.content_type or "").startswith("image/") or re.search(r"\.(png|jpe?g|gif|webp|bmp|avif)$", a.filename, re.I)]
-                if not attachments and not retained:
-                    return await notice(interaction, True, "Original gear screenshots are missing. Upload replacements.", ephemeral=True)
                 if not attachments and not any(values.get(k) != v for k,v in updates.items()):
                     return await notice(interaction, True, "No application changes submitted.", ephemeral=True)
                 if attachments:
@@ -1232,7 +1286,9 @@ class ApplicationCog(commands.Cog):
                         suffix = attachment.filename.rsplit(".", 1)[-1].lower()
                         if not re.fullmatch(r"[a-z0-9]{1,5}", suffix): suffix = "img"
                         files.append(await asyncio.wait_for(attachment.to_file(filename=f"gear-{report_id}-{i}.{suffix}"), timeout=30))
-                images = files if attachments else retained
+                if not attachments and not retained:
+                    files.extend(await self.download_gear_files(channel.guild,[e.copy() for e in original.embeds[1:]]))
+                images = files if files else retained
                 count = len(images)
                 # Any actual revision requires fresh staff review; preserve unchanged answers.
                 updates["Gear Screenshots"] = f"{count} screenshot{'s' if count != 1 else ''} attached"
@@ -1296,8 +1352,11 @@ class ApplicationCog(commands.Cog):
                 if report.author.id != self.bot.user.id or not any(e.title in REPORT_TITLES for e in report.embeds):
                     await notice(interaction, True, "The application report is no longer available.", ephemeral=True)
                     return
-                if len(report.embeds)>1 and report.embeds[1].title in DETAILS_TITLES and report.attachments:
-                    await self.confirm_combined_application(channel, report_id, [a.filename for a in report.attachments])
+                if len(report.embeds)>1 and report.embeds[1].title in DETAILS_TITLES:
+                    names=[a.filename for a in report.attachments] or [discord_gear_url(e)[1] for e in report.embeds[1:] if e.image.url]
+                    if not names or any(not name for name in names):
+                        raise RuntimeError("Recovered application gear missing")
+                    await self.confirm_combined_application(channel, report_id, names)
                     save_form_submission(channel.id, report_id, interaction.user.id, report_id)
                     await self.update_form_prompt(channel, APPLICATION_SUBMITTED)
                     await notice(interaction, True, "Your existing application was recovered. Staff can review it now.", ephemeral=True)
@@ -1517,30 +1576,13 @@ class ApplicationCog(commands.Cog):
                 for image in images:
                     files.append(await asyncio.wait_for(image.to_file(filename=image.filename),timeout=30))
             else:
-                limit=min(getattr(channel.guild,"filesize_limit",10*1024*1024),10*1024*1024)
-                total_size=0
-                for embed in evidence:
-                    url,filename=discord_gear_url(embed)
-                    if not url:
-                        raise RuntimeError("Legacy gear image has no trusted Discord attachment URL")
-                    async with self.bot.http_session.get(url,timeout=30,allow_redirects=False) as response:
-                        if response.status!=200 or not response.headers.get("Content-Type","").startswith("image/"):
-                            raise RuntimeError("Legacy gear image download failed")
-                        data=bytearray()
-                        async for chunk in response.content.iter_chunked(65536):
-                            data.extend(chunk)
-                            if len(data)>limit:
-                                raise RuntimeError("Legacy gear image exceeds migration limit")
-                        if not data:
-                            raise RuntimeError("Legacy gear image is empty")
-                    total_size+=len(data)
-                    if total_size>25*1024*1024:
-                        raise RuntimeError("Legacy gear images exceed migration limit")
-                    files.append(discord.File(io.BytesIO(data),filename=filename))
-                    embed.set_image(url=f"attachment://{filename}")
+                files.extend(await self.download_gear_files(channel.guild,evidence))
+                for embed,file in zip(evidence,files):
+                    embed.set_image(url=f"attachment://{file.filename}")
             await self.edit_application_report(report, card, details=details, attachments=files, submission_line=line,
                 view=ApplicationView(self,row[1],verified=bool(reviewer),approved=bool(approval),submitted=True,separate_prompt=bool(get_form_prompt(channel.id)),trial=any(f.name=="Trial Member Graduation" for f in card.fields)))
-            await self.confirm_combined_application(channel, report_id, [a.filename for a in files])
+            source_paths={urlsplit(url).path for url,_ in (discord_gear_url(e) for e in original.embeds) if url}
+            await self.confirm_combined_application(channel, report_id, [a.filename for a in files], source_paths)
             move_form_submission(channel.id, report_id, original.id)
             try:
                 await original.delete()
