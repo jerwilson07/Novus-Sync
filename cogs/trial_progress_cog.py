@@ -15,6 +15,7 @@ from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB
 from cogs.vouches_cog import is_trial,get_vouches
 from cogs.tasks_cog import COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID
 from novus_logging import check
+from novus_progress import load_progress_emojis, style_progress
 
 ET=ZoneInfo("America/New_York")
 logger=logging.getLogger("WOMBot")
@@ -94,6 +95,7 @@ def raidtrial_review_text(vouch_count):
 class TrialProgressCog(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
+        self.progress_emojis={}
         init()
         self.run.start()
 
@@ -256,6 +258,20 @@ class TrialProgressCog(commands.Cog):
             logger.info("Trial progress footer simplified message=%s day=%s",msg.id,day)
         self._footer_checked_day=day
 
+    async def revise_progress_style(self,hub,day,message_id):
+        if not self.progress_emojis or getattr(self,"_style_checked_day",None)==day:
+            return
+        msg=await hub.fetch_message(message_id)
+        if msg.author.id!=self.bot.user.id or not msg.content.startswith(f"## {TITLE}\n"):
+            return
+        if msg.created_at.astimezone(ET).date().isoformat()!=day or msg.attachments:
+            return
+        styled=style_progress(msg.content,self.progress_emojis)
+        if styled!=msg.content:
+            await msg.edit(content=styled,allowed_mentions=discord.AllowedMentions.none())
+            logger.info("Novus trial progress styling updated message=%s day=%s",msg.id,day)
+        self._style_checked_day=day
+
     @tasks.loop(minutes=10)
     async def run(self):
         now=dt.datetime.now(dt.timezone.utc)
@@ -277,6 +293,7 @@ class TrialProgressCog(commands.Cog):
                 return
             if delivered:
                 await self.simplify_existing_footer(hub,day,delivered[0])
+                await self.revise_progress_style(hub,day,delivered[0])
                 if not guild.chunked:
                     await guild.chunk(cache=True)
                 if guild.chunked:
@@ -339,6 +356,7 @@ class TrialProgressCog(commands.Cog):
             if not review_members:
                 content+=f"\n[**Apply for Membership**]({LINK})\n"
             content+=f"\n{footer}"
+            content=style_progress(content,self.progress_emojis)
             # Don't truncate member mentions or progress. Rare larger reports
             # use a single message with text attachment rather than losing rows.
             if len(content)>2000:
@@ -366,6 +384,7 @@ class TrialProgressCog(commands.Cog):
     @run.before_loop
     async def ready(self):
         await self.bot.wait_until_ready()
+        self.progress_emojis=await load_progress_emojis(self.bot)
         await asyncio.sleep(90)
 
 async def setup(bot):
