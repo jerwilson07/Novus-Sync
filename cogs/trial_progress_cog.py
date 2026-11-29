@@ -3,6 +3,7 @@ import asyncio
 import datetime as dt
 import json
 import logging
+import re
 import sqlite3
 from contextlib import closing
 from zoneinfo import ZoneInfo
@@ -21,7 +22,8 @@ ET=ZoneInfo("America/New_York")
 logger=logging.getLogger("WOMBot")
 LINK="https://discord.com/channels/1532817291048124466/1537889319220551753/1565523333762785311"
 TITLE="✦ Novus Trial Member Progress"
-REVIEW_LINK=f"[**Apply for Staff Review**]({LINK})"
+REVIEW_LINK=f"[**Apply for Full Membership**]({LINK})"
+OLD_REVIEW_LINK=f"[**Apply for Staff Review**]({LINK})"
 
 def db():
     return sqlite3.connect("wom_multi.db",timeout=5)
@@ -91,6 +93,36 @@ def raidtrial_review_text(vouch_count):
     if vouch_count>=3:
         return f"**Vouch requirement met**\n{REVIEW_LINK}"
     return None
+
+def place_membership_links(content):
+    """Move explicit eligibility links beside names; never infer from live data."""
+    lines=content.split("\n")
+    starts=[i for i,line in enumerate(lines) if re.fullmatch(r"\*\*<@!?\d+>\*\*",line)]
+    for i in reversed(starts):
+        end=i+1
+        while end<len(lines) and lines[end].strip() and not lines[end].startswith(("## ","### ")):
+            end+=1
+        block=lines[i+1:end]
+        if not any(REVIEW_LINK in line or OLD_REVIEW_LINK in line for line in block):
+            continue
+        lines[i]+=" • "+REVIEW_LINK
+        cleaned=[]
+        for line in block:
+            for link in (REVIEW_LINK,OLD_REVIEW_LINK):
+                if line.startswith(link):
+                    line=line[len(link):].strip()
+                    if line=="with mentor/recorded proof.":
+                        line="Mentor/recorded proof required for staff review."
+                    elif line=="for alternate pathway consideration.":
+                        line="Staff review for alternate pathway consideration."
+                elif link in line:
+                    line=line.replace(" • "+link,"").replace(link,"").rstrip()
+            if line:
+                cleaned.append(line)
+        lines[i+1:end]=cleaned
+    bottom_links={f"[**Apply for Membership**]({LINK})",f"[Apply for Membership]({LINK})",REVIEW_LINK,OLD_REVIEW_LINK}
+    # Remove only general, standalone links, not links attached to names.
+    return "\n".join(line for line in lines if line.strip() not in bottom_links)
 
 class TrialProgressCog(commands.Cog):
     def __init__(self,bot):
@@ -170,7 +202,7 @@ class TrialProgressCog(commands.Cog):
                 detail+=f"\n{check()} {eligibility}"
         else:
             detail="⚠️ Pathway pending staff confirmation"
-        return pathway or "unknown",f"**{member.mention}**\n{detail}\n-# {end}",eid,current_ca
+        return pathway or "unknown",place_membership_links(f"**{member.mention}**\n{detail}\n-# {end}"),eid,current_ca
 
     async def revise_sirgrotesque(self,guild,tc,hub,now):
         """One-time requested edit of the existing Nov 26 trial report."""
@@ -266,14 +298,51 @@ class TrialProgressCog(commands.Cog):
             return
         if msg.created_at.astimezone(ET).date().isoformat()!=day or msg.attachments:
             return
-        styled=style_progress(msg.content,self.progress_emojis)
+        styled=style_progress(place_membership_links(msg.content),self.progress_emojis)
         if styled!=msg.content:
             await msg.edit(content=styled,allowed_mentions=discord.AllowedMentions.none())
             logger.info("Novus trial progress styling updated message=%s day=%s",msg.id,day)
         self._style_checked_day=day
 
+    async def migrate_previous_reports(self):
+        """Restyle saved report messages in place, leaving historical evidence unchanged."""
+        if getattr(self,"_history_style_done",False):
+            return
+        guild=self.bot.get_guild(GUILD)
+        hub=guild.get_channel(HUB) if guild else None
+        if not isinstance(hub,discord.TextChannel) or hub.name!="trial-member-hub":
+            return
+        with closing(db()) as c:
+            rows=c.execute("SELECT day,message_id FROM trial_progress_deliveries ORDER BY day DESC").fetchall()
+        complete=True
+        for day,message_id in rows:
+            try:
+                msg=await hub.fetch_message(message_id)
+                if msg.author.id!=self.bot.user.id or not msg.content.startswith(f"## {TITLE}\n") or msg.created_at.astimezone(ET).date().isoformat()!=day:
+                    continue
+                if msg.attachments:
+                    logger.info("Trial historical restyle skipped attachment report message=%s",msg.id)
+                    continue
+                updated=place_membership_links(msg.content)
+                old=f"-# {legacy_marker(day)} • Mondays & Thursdays, 5 PM ET"
+                new=f"-# {legacy_marker(day)} • Sundays & Thursdays, 2 PM ET"
+                updated="\n".join(report_footer(day) if line in (old,new) else line for line in updated.splitlines())
+                updated=style_progress(updated,self.progress_emojis)
+                if updated!=msg.content and len(updated)<=2000:
+                    await msg.edit(content=updated,allowed_mentions=discord.AllowedMentions.none())
+                    logger.info("Novus historical trial report restyled day=%s message=%s",day,msg.id)
+                await asyncio.sleep(.5)
+            except discord.NotFound:
+                continue
+            except Exception:
+                complete=False
+                logger.exception("Trial historical restyle failed message=%s",message_id)
+        self._history_style_done=complete
+        logger.info("Novus historical trial report migration complete=%s reports=%s",complete,len(rows))
+
     @tasks.loop(minutes=10)
     async def run(self):
+        await self.migrate_previous_reports()
         now=dt.datetime.now(dt.timezone.utc)
         if not due(now):
             return
@@ -353,8 +422,6 @@ class TrialProgressCog(commands.Cog):
             for key,entries in sections.items():
                 if entries:
                     content+=f"\n### {headings[key]} · {len(entries)}\n"+"\n\n".join(entries)+"\n"
-            if not review_members:
-                content+=f"\n[**Apply for Membership**]({LINK})\n"
             content+=f"\n{footer}"
             content=style_progress(content,self.progress_emojis)
             # Don't truncate member mentions or progress. Rare larger reports
@@ -364,9 +431,8 @@ class TrialProgressCog(commands.Cog):
                 mentions=" ".join(m.mention for m in verified_members)
                 header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"+mentions+f"\n{footer} • Full progress attached"
                 if review_members:
-                    ready_mentions=" ".join(m.mention for m in review_members)
-                    review_header=f"\n**Ready for staff review:** {ready_mentions}\n{REVIEW_LINK}"
-                    header+=review_header if len(header+review_header)<=2000 else f"\n{REVIEW_LINK}"
+                    review_header="\n**Ready for staff review:**\n"+"\n".join(f"{m.mention} • {REVIEW_LINK}" for m in review_members)
+                    header+=review_header if len(header+review_header)<=2000 else "\n-# Individual review links in attached report"
                 if len(header)>2000:
                     logger.warning("Trial progress report exceeds safe Discord mention limit")
                     return

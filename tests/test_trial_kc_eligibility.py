@@ -3,7 +3,7 @@ import unittest
 from zoneinfo import ZoneInfo
 
 from cogs.trial_kc_eligibility_cog import kc_qualification, trial_deadline
-from cogs.trial_progress_cog import due, kc_eligibility_text, raidtrial_review_text, rpp_review_text, REVIEW_LINK
+from cogs.trial_progress_cog import due, kc_eligibility_text, raidtrial_review_text, rpp_review_text, REVIEW_LINK, OLD_REVIEW_LINK, LINK, place_membership_links
 
 class TrialKCEligibilityTests(unittest.TestCase):
     def test_standard_total_includes_supported_raid_modes_only(self):
@@ -72,6 +72,16 @@ class TrialKCEligibilityTests(unittest.TestCase):
         progress["kc"][0]["status"]="baseline_met"
         progress["ca"][0]["status"]="unverified"
         self.assertIsNone(rpp_review_text(progress,payload,now))
+
+    def test_membership_link_is_inline_and_general_link_removed(self):
+        original=f"**<@123>**\n🟩 **200/200 raid KC**\n{OLD_REVIEW_LINK}\n-# 4 days left\n\n**<@456>**\n⬛ **10/200 raid KC**\n\n[**Apply for Membership**]({LINK})\n-# November 29, 2026"
+        styled=place_membership_links(original)
+        self.assertIn(f"**<@123>** • {REVIEW_LINK}\n",styled)
+        self.assertIn("**<@456>**\n⬛",styled)
+        self.assertEqual(styled.count(REVIEW_LINK),1)
+        self.assertNotIn(OLD_REVIEW_LINK,styled)
+        self.assertNotIn("[**Apply for Membership**]",styled)
+        self.assertEqual(place_membership_links(styled),styled)
 
 if __name__=="__main__":
     unittest.main()
