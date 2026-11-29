@@ -35,6 +35,14 @@ def init():
             wom_id INTEGER PRIMARY KEY, rsn TEXT NOT NULL, checked_at TEXT NOT NULL,
             profile_updated_at TEXT, tier TEXT, points INTEGER,
             collection_obtained INTEGER, collection_total INTEGER, status TEXT NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS runeprofile_observations (
+            wom_id INTEGER NOT NULL, rsn TEXT NOT NULL, checked_at TEXT NOT NULL,
+            profile_updated_at TEXT, tier TEXT, points INTEGER, collection_obtained INTEGER,
+            collection_total INTEGER, status TEXT NOT NULL, completed_tasks INTEGER,
+            PRIMARY KEY(wom_id,checked_at))""")
+        conn.execute("""INSERT OR IGNORE INTO runeprofile_observations
+            SELECT wom_id,rsn,checked_at,profile_updated_at,tier,points,collection_obtained,
+            collection_total,status,NULL FROM runeprofile_snapshots""")
         conn.execute("""CREATE TABLE IF NOT EXISTS runeprofile_ca_notices (
             wom_id INTEGER NOT NULL, tier TEXT NOT NULL, message_id INTEGER NOT NULL,
             PRIMARY KEY(wom_id,tier))""")
@@ -301,8 +309,10 @@ class RuneProfileCog(commands.Cog):
                 if not (type(obtained) is int and type(total) is int and 0<=obtained<=total and total>0):
                     obtained=total=None
                 with closing(db()) as conn,conn:
-                    conn.execute("INSERT OR REPLACE INTO runeprofile_snapshots VALUES (?,?,?,?,?,?,?,?,?)",
-                        (wid,name,now,summary.get("updatedAt"),tier,points,obtained,total,"tracked" if result else "ca_unverified"))
+                    observation=(wid,name,now,summary.get("updatedAt"),tier,points,obtained,total,"tracked" if result else "ca_unverified")
+                    conn.execute("INSERT OR REPLACE INTO runeprofile_snapshots VALUES (?,?,?,?,?,?,?,?,?)",observation)
+                    completed=sum(1 for task in tasks_payload.get("data",[]) if isinstance(task,dict) and task.get("completed") is True and task.get("exempt") is False) if result else None
+                    conn.execute("INSERT OR IGNORE INTO runeprofile_observations VALUES (?,?,?,?,?,?,?,?,?,?)",(*observation,completed))
                 target=candidate_tier(tier,{r.id for r in member.roles})
                 if target:
                     with closing(db()) as conn:

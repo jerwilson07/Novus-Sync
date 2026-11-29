@@ -120,6 +120,92 @@ def monthly_series(rows, key, metrics, limit=12):
 def observed_rate(n,d):
     return 100*n/d if d else None
 
+CA_TIERS=("Below Easy","Easy","Medium","Hard","Elite","Master","Grandmaster")
+
+def rank_correlation(pairs):
+    """Spearman with average tied ranks, descriptive only."""
+    if len(pairs)<10:
+        return None
+    def ranks(values):
+        order=sorted(range(len(values)),key=values.__getitem__)
+        out=[0.0]*len(values)
+        i=0
+        while i<len(order):
+            j=i+1
+            while j<len(order) and values[order[j]]==values[order[i]]:
+                j+=1
+            for k in order[i:j]:
+                out[k]=(i+j+1)/2
+            i=j
+        return out
+    x,y=zip(*pairs)
+    try:
+        return statistics.correlation(ranks(x),ranks(y))
+    except statistics.StatisticsError:
+        return None
+
+def runeprofile_metrics(rows, primary_owners, account_gains, covered_accounts, start, end):
+    """One verified main per member; no alt mixing or unknown-to-zero conversions."""
+    history=defaultdict(list)
+    for wid,rsn,checked,updated,tier,points,obtained,total,status,tasks in rows:
+        t=parse(checked)
+        if wid in primary_owners and t and t<=end:
+            history[wid].append((t,tier,points,obtained,total,status,tasks))
+    tiers=Counter()
+    pairs=[]
+    cohort=defaultdict(list)
+    clogs=[]
+    task_counts=[]
+    point_counts=[]
+    ca_deltas=[]
+    clog_deltas=[]
+    task_deltas=[]
+    promotions=0
+    comparable=0
+    for wid,records in history.items():
+        records.sort()
+        # Latest observation must be recent; CA and collection coverage differ.
+        latest=records[-1]
+        if end-latest[0]>dt.timedelta(days=7):
+            continue
+        t,tier,points,obtained,total,status,tasks=latest
+        if type(obtained) is int and type(total) is int and 0<=obtained<=total and total>0:
+            clogs.append((obtained,total))
+        if status=="tracked" and type(points) is int and points>0 and (tier is None or tier in CA_TIERS):
+            tier=tier or "Below Easy"
+            tiers[tier]+=1
+            point_counts.append(points)
+            if type(tasks) is int:
+                task_counts.append(tasks)
+            if wid in covered_accounts:
+                gain=account_gains.get(wid,0)
+                pairs.append((points,gain))
+                cohort[tier].append(gain)
+        period=[r for r in records if start<=r[0]<=end]
+        if len(period)<2:
+            continue
+        a,b=period[0],period[-1]
+        if a[5]==b[5]=="tracked" and type(a[2]) is int and type(b[2]) is int and b[2]>=a[2]:
+            ca_deltas.append(b[2]-a[2])
+            comparable+=1
+            if (a[1] or "Below Easy") in CA_TIERS and (b[1] or "Below Easy") in CA_TIERS and CA_TIERS.index(b[1] or "Below Easy")>CA_TIERS.index(a[1] or "Below Easy"):
+                promotions+=1
+        if type(a[3]) is int and type(b[3]) is int and a[4]==b[4] and b[3]>=a[3]:
+            clog_deltas.append(b[3]-a[3])
+        if a[5]==b[5]=="tracked" and type(a[6]) is int and type(b[6]) is int and b[6]>=a[6]:
+            task_deltas.append(b[6]-a[6])
+    return {"main_count":len(primary_owners),"ca_count":len(point_counts),"tiers":dict(tiers),
+        "median_points":statistics.median(point_counts) if point_counts else None,
+        "task_count":len(task_counts),"tasks_total":sum(task_counts) if task_counts else None,
+        "clog_count":len(clogs),"clog_total":sum(a for a,b in clogs) if clogs else None,
+        "clog_possible":sum(b for a,b in clogs) if clogs else None,
+        "paired":len(pairs),"rho":rank_correlation(pairs),
+        "tier_activity":{k:{"n":len(v),"engaged":sum(x>0 for x in v),"median_kc":statistics.median(v)} for k,v in cohort.items()},
+        "ca_delta":sum(ca_deltas) if ca_deltas else None,"ca_delta_n":len(ca_deltas),
+        "clog_delta":sum(clog_deltas) if clog_deltas else None,"clog_delta_n":len(clog_deltas),
+        "task_delta":sum(task_deltas) if task_deltas else None,"task_delta_n":len(task_deltas),
+        "tier_advances":promotions if comparable else None}
+
 def record(member,event,detail=None):
     with closing(db()) as conn,conn:
         conn.execute("INSERT INTO council_member_events(member_id,occurred_at,event,detail) VALUES (?,?,?,?)",(member,stamp(now()),event,detail))
@@ -364,6 +450,7 @@ class CouncilAnalyticsCog(commands.Cog):
             joined=get_membership_joined_at(match)
             if joined and joined<=now():
                 tenures.append((now()-joined).days)
+        primary_owners=dict(owners)
         for member,rsn,pid in alts:
             if member not in linked:
                 continue
@@ -387,6 +474,7 @@ class CouncilAnalyticsCog(commands.Cog):
         covered_accounts=set()
         first=Counter()
         member_gains=Counter()
+        account_gains=Counter()
         if isinstance(gains,list):
             seen=set()
             for entry in gains:
@@ -412,9 +500,18 @@ class CouncilAnalyticsCog(commands.Cog):
                     if g>0:
                         active_players.add(owners[pid])
                         member_gains[owners[pid]]+=g
+                        account_gains[pid]+=g
                     if name in ("tzkal_zuk","sol_heredit") and x==0 and y>=1:
                         first[name]+=1
         measured_members={owners[p] for p in covered_accounts}
+        rp_rows=[]
+        if query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runeprofile_observations'"):
+            rp_rows=query("SELECT wom_id,rsn,checked_at,profile_updated_at,tier,points,collection_obtained,collection_total,status,completed_tasks FROM runeprofile_observations")
+        rp=runeprofile_metrics(rp_rows,primary_owners,account_gains,covered_accounts,start,end)
+        if query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runeprofile_ca_awards'"):
+            rp["role_awards"]=dict(Counter(tier for wid,tier in query("SELECT wom_id,tier FROM runeprofile_ca_awards WHERE awarded_at>=? AND awarded_at<?",(stamp(start),stamp(end))) if wid in primary_owners))
+        else:
+            rp["role_awards"]={}
         rank_counts=Counter(rank(m) or "unranked" for m in members.values())
         label=lambda t:t.astimezone(ET).strftime("%b %d, %Y")
         # End is exclusive for the calendar report.
@@ -476,6 +573,9 @@ class CouncilAnalyticsCog(commands.Cog):
                         "roster_retention_rate":observed_rate(len(start_set&end_set),len(start_set)) if complete else None,
                         "cohort_retention":detail.get("cohort_retention",{}),
                         "pathway_retention":detail.get("pathway_retention",{})})
+        metrics.update({"rp_ca_count":rp["ca_count"] or None,"rp_median_points":rp["median_points"],"rp_clog_count":rp["clog_count"] or None,
+                        "rp_ca_delta":rp["ca_delta"],"rp_clog_delta":rp["clog_delta"],"rp_task_delta":rp["task_delta"],"rp_paired":rp["paired"] or None,
+                        "rp_ca_delta_n":rp["ca_delta_n"],"rp_clog_delta_n":rp["clog_delta_n"],"rp_task_delta_n":rp["task_delta_n"]})
         for horizon,outcome in detail.get("cohort_retention",{}).items():
             metrics["new_retention_"+horizon]=outcome["rate"]
         # Only comparable calendar months, never the lifetime aggregate.
@@ -511,7 +611,7 @@ class CouncilAnalyticsCog(commands.Cog):
             "first":dict(first),"diary":sum(diary.values()),"promotions":dict(promo),
             "ranks":dict(rank_counts),"engaged":len(active_players),"measured":len(measured_members),
             "unmeasured":len(set(members)-measured_members),"covered":len(covered_accounts),"owners":len(owners),
-            "prior":json.loads(prior[0][0]) if prior else None,"metrics":metrics,"trend":trend
+            "prior":json.loads(prior[0][0]) if prior else None,"metrics":metrics,"trend":trend,"runeprofile":rp
         }
         return embed,metrics,chart_data
 
