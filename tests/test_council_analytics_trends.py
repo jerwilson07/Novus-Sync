@@ -1,8 +1,22 @@
 import json
 import unittest
-from cogs.council_analytics_cog import monthly_series, observed_rate, render_dashboards, raid_family_gains, runeprofile_metrics, rank_correlation
+from cogs.council_analytics_cog import monthly_series, observed_rate, render_dashboards, raid_family_gains, runeprofile_metrics, rank_correlation, reporting_rank, report_rank_pairs
+from types import SimpleNamespace
 
 class CouncilTrendTests(unittest.TestCase):
+    def test_report_rank_labels_use_actual_roles(self):
+        def member(*roles):
+            return SimpleNamespace(roles=[SimpleNamespace(id=i,name=n) for i,n in roles])
+        self.assertEqual(reporting_rank(member((1,"Member"),(2,"Squire"))),"squire")
+        self.assertEqual(reporting_rank(member((1,"Member"),(1532829195657285843,"Founder"))),"founder")
+        self.assertEqual(reporting_rank(member((1,"Member"),(1532830356875513906,"Renamed staff role"))),"council")
+        self.assertEqual(reporting_rank(member((1,"Member"))),"member")
+        pairs=report_rank_pairs({"squire":2,"founder":1,"member":1,"unranked":7})
+        self.assertIn(("Founder",1),pairs)
+        self.assertIn(("Member",1),pairs)
+        self.assertNotIn(("Unranked",7),pairs)
+        self.assertEqual(sum(count for _,count in pairs),4)
+
     def test_calendar_gaps_and_lifetime_exclusion(self):
         rows=[("2026-11",json.dumps({"full":120,"approval_hours":None})),
               ("lifetime-baseline-2026",json.dumps({"full":999})),
