@@ -55,6 +55,17 @@ def fresh(payload,now):
     except (KeyError,TypeError,ValueError,AttributeError):
         return False
 
+def kc_eligibility_text(pathway,payload,now):
+    """Report standard KC eligibility only from fresh evidence and a known pathway."""
+    if pathway not in ("kc","rpp") or not payload or not fresh(payload,now):
+        return None
+    _,qualification=kc_qualification(payload["values"])
+    if not qualification:
+        return None
+    if pathway=="rpp":
+        return f"Standard KC requirements met ({qualification}); staff can review an alternate pathway. RPP is not automatically complete."
+    return f"**KC requirements met** ({qualification}) • Apply below for staff approval."
+
 class TrialProgressCog(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
@@ -92,15 +103,13 @@ class TrialProgressCog(commands.Cog):
                 detail="⚠️ WOM profile update required"
             else:
                 vals=payload["values"]
-                total,qual=kc_qualification(vals)
+                total,_=kc_qualification(vals)
                 cape=any(type(vals.get(key)) is int and vals[key]>0 for _,key in EXTRAS)
                 target=100 if cape else 200
                 known=any(type(vals.get(key)) is int for _,key in RAIDS)
                 detail=f"{bar(total,target)} **{total}/{target} raid KC** • {max(0,target-total)} remaining" if known else "▫️ Raid KC unverified"
                 if cape:
                     detail+=f"\n{check()} Inferno / Colosseum requirement met"
-                if qual:
-                    detail+=f"\n{check()} KC eligibility met"
             if pathway=="rpp":
                 progress=await tc.rpp_member_progress(payload)
                 complete={t["id"] for t in progress["ca"] if t["status"]=="complete"}
@@ -123,6 +132,9 @@ class TrialProgressCog(commands.Cog):
                         line+=f" • {sum(t['status']=='complete' for t in ca)}/{len(ca)} CAs"
                     detail+="\n"+line
                 detail+="\nMentor / recorded proof still required."
+            eligibility=kc_eligibility_text(pathway,payload,now)
+            if eligibility:
+                detail+=f"\n{check()} {eligibility}"
         else:
             detail="⚠️ Pathway pending staff confirmation"
         return pathway or "unknown",f"**{member.mention}**\n{detail}\n{end}",eid,current_ca

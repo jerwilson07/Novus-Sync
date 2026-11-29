@@ -203,10 +203,10 @@ class RuneProfileCog(commands.Cog):
 • Tenure remains tracked independently, including the existing rejoin/reset policy.
 
 **Trial Members**
-• Progress reports in <#1544747251983843349> every Monday and Thursday at 5 PM ET, with individual progress, deadlines and the membership application link.
+• Progress reports in <#1544747251983843349> every Sunday and Thursday at 2 PM ET, with individual progress, deadlines and the membership application link.
 • KC/RPP trials have one calendar month; Raid Trials have two weeks to obtain three vouches, starting from Trial Member role assignment.
 • Pathways are tracked from applications and staff Raid Trial instructions. Staff can use `/trialpathway` to correct or confirm them.
-• Eligible KC trials receive a separate eligibility notice; full membership still requires staff approval.
+• KC eligibility is included in the trial progress report; full membership still requires staff approval.
 
 **Raids Prep Program**
 • WOM tracks required KC and RuneProfile tracks the eight specified CAs.

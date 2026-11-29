@@ -1,4 +1,4 @@
-"""Weekly, read-only WOM KC eligibility notices for non-Raid-Trial members."""
+"""Trial pathway classification and RPP progress; KC eligibility appears in the consolidated trial report."""
 import asyncio
 import datetime as dt
 import calendar
@@ -25,7 +25,6 @@ from cogs.vouches_cog import is_trial
 logger = logging.getLogger("WOMBot")
 HUB = TRIAL_HUB_ID
 ET = ZoneInfo("America/New_York")
-TITLE = "✦ Novus Trial Member Eligibility"
 
 def db():
     return sqlite3.connect("wom_multi.db", timeout=5)
@@ -70,13 +69,6 @@ def trial_deadline(started, pathway):
     return local.replace(year=year, month=month,
                          day=min(local.day, calendar.monthrange(year, month)[1]))
 
-def week_key(now):
-    local = now.astimezone(ET)
-    monday = local.date() - dt.timedelta(days=local.weekday())
-    if local.weekday() == 0 and local.time() < dt.time(17):
-        monday -= dt.timedelta(days=7)
-    return monday.isoformat()
-
 def episode(member_id):
     with closing(db()) as conn:
         conn.row_factory = sqlite3.Row
@@ -94,14 +86,14 @@ class TrialKCEligibilityCog(commands.Cog):
         initialize()
         self._audit_cache = None
         self._preview_done = False
-        self.weekly.start()
+        self.pathway_maintenance.start()
         self.rpp_daily.start()
 
     def cog_unload(self):
-        self.weekly.cancel()
+        self.pathway_maintenance.cancel()
         self.rpp_daily.cancel()
 
-    @app_commands.command(name="trialpathway", description="Classify a current Trial Member for KC eligibility notifications")
+    @app_commands.command(name="trialpathway", description="Classify a current Trial Member for progress reports")
     @app_commands.choices(pathway=[
         app_commands.Choice(name="KC requirements", value="kc"),
         app_commands.Choice(name="Raids Prep Program", value="rpp"),
@@ -552,7 +544,7 @@ class TrialKCEligibilityCog(commands.Cog):
         logger.info("NOVUS_TRIAL_PROGRESS_PREVIEW %s",json.dumps(entries,ensure_ascii=False))
 
     @tasks.loop(minutes=30)
-    async def weekly(self):
+    async def pathway_maintenance(self):
         await self.bot.wait_until_ready()
         guild = self.bot.get_guild(GUILD)
         if not guild:
@@ -574,88 +566,41 @@ class TrialKCEligibilityCog(commands.Cog):
                 await self.preview_sirgrotesque_rpp(guild)
             except Exception:
                 logger.exception("SirGrotesque RPP read-only preview failed")
-        now = dt.datetime.now(dt.timezone.utc)
-        week = week_key(now)
-        with closing(db()) as conn:
-            if conn.execute("SELECT 1 FROM trial_kc_weeks WHERE week=?", (week,)).fetchone():
-                return
-        trial_roles = [r for r in guild.roles if r.id == ROLE_IDS["trial member"]]
-        if len(trial_roles) != 1:
-            return
-        # Recover notices if Discord accepted the message before a DB commit.
-        marker = f"Novus Membership • KC eligibility • {week}"
-        try:
-            async for msg in channel.history(limit=100):
-                if msg.author.id != self.bot.user.id or not msg.embeds or msg.embeds[0].footer.text != marker:
-                    continue
-                ids = {int(m.id) for m in msg.mentions}
-                with closing(db()) as conn, conn:
-                    for member_id in ids:
-                        current = episode(member_id)
-                        if current and dt.datetime.fromisoformat(current["started_at"]) <= msg.created_at:
-                            conn.execute("INSERT OR IGNORE INTO trial_kc_notifications VALUES (?,?)",(current["episode_id"],msg.id))
-        except Exception:
-            logger.exception("Trial KC eligibility: notice recovery failed")
-            return
-        eligible, unknown, excluded, unavailable = [], [], [], []
-        for member in list(trial_roles[0].members):
-            if member.bot or not is_trial(member):
-                continue
-            try:
-                row = episode(member.id)
-                if row is None:
-                    unknown.append(member.display_name)
-                    continue
-                with closing(db()) as conn:
-                    if conn.execute("SELECT 1 FROM trial_kc_notifications WHERE episode_id=?", (row["episode_id"],)).fetchone():
-                        continue
-                pathway = await self.pathway(guild,member,row)
-                if pathway == "raidtrial":
-                    excluded.append(member.display_name)
-                    continue
-                if pathway not in ("kc","rpp"):
-                    unknown.append(member.display_name)
-                    continue
-                payload = await self.wom_payload(member)
-                if payload is None:
-                    unavailable.append(member.display_name)
-                    continue
-                total, qualified = kc_qualification(payload["values"])
-                if qualified:
-                    eligible.append((member, row["episode_id"], total, qualified))
-            except Exception:
-                logger.exception("Trial KC eligibility lookup failed discord=%s",member.id)
-                unavailable.append(member.display_name)
-            await asyncio.sleep(0.5)
-        # Recheck active role and episode before announcing.
-        ready = []
-        for member, eid, total, qualified in eligible:
-            try:
-                live = await guild.fetch_member(member.id)
-                current = episode(member.id)
-                if is_trial(live) and current and current["episode_id"] == eid and await self.pathway(guild,live,current) in ("kc","rpp"):
-                    ready.append((live,eid,total,qualified))
-            except discord.HTTPException:
-                unavailable.append(member.display_name)
-        try:
-            for offset in range(0,len(ready),10):
-                batch = ready[offset:offset+10]
-                lines = [f"{check()} {m.mention} • **{total:,} raid KC** ({qualified})" for m,_,total,qualified in batch]
-                embed = discord.Embed(title=TITLE, description="\n".join(lines)+"\n\nYou meet the KC requirements for full membership. [Apply for Membership](https://discord.com/channels/1532817291048124466/1537889319220551753/1565523333762785311).", color=discord.Color.green())
-                embed.set_footer(text=marker)
-                embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
-                msg = await channel.send(content=" ".join(m.mention for m,_,_,_ in batch), embed=embed,
-                    allowed_mentions=discord.AllowedMentions(users=[m for m,_,_,_ in batch],roles=False,everyone=False,replied_user=False))
-                with closing(db()) as conn, conn:
-                    conn.executemany("INSERT OR IGNORE INTO trial_kc_notifications VALUES (?,?)", [(eid,msg.id) for _,eid,_,_ in batch])
-            if not unavailable:
-                with closing(db()) as conn, conn:
-                    conn.execute("INSERT OR IGNORE INTO trial_kc_weeks VALUES (?,?)",(week,now.isoformat()))
-            logger.info("Trial KC weekly check week=%s notified=%s raidtrial_excluded=%s unclassified=%s unavailable=%s",week,len(ready),excluded,unknown,unavailable)
-        except Exception:
-            logger.exception("Trial KC weekly notification failed")
+        # Eligibility is now included in the twice-weekly TrialProgressCog report.
+        # Keep historical notification tables intact; never send a separate KC post.
+        await self.revise_staff_schedule(guild)
 
-    @weekly.before_loop
+    async def revise_staff_schedule(self,guild):
+        """Update the verified November 26 staff recap once, without pinging."""
+        if getattr(self,"_staff_schedule_revised",False):
+            return
+        channel=guild.get_channel(1532835276567613531)
+        if not isinstance(channel,discord.TextChannel) or channel.name!="mod-chat" or not guild.me:
+            return
+        if channel.permissions_for(guild.default_role).view_channel:
+            return
+        try:
+            msg=await channel.fetch_message(1575584490414276622)
+            if msg.author.id!=self.bot.user.id or not msg.content.startswith("## ✦ Novus Updates • November 26"):
+                return
+            old_time="every Monday and Thursday at 5 PM ET"
+            new_time="every Sunday and Thursday at 2 PM ET"
+            old_notice="Eligible KC trials receive a separate eligibility notice; full membership still requires staff approval."
+            new_notice="KC eligibility is included in the trial progress report; full membership still requires staff approval."
+            content=msg.content.replace(old_time,new_time).replace(old_notice,new_notice)
+            if new_time not in content or new_notice not in content:
+                return
+            if content!=msg.content:
+                await msg.edit(content=content,allowed_mentions=discord.AllowedMentions.none())
+            self._staff_schedule_revised=True
+            logger.info("Trial progress staff schedule recap verified message=%s",msg.id)
+        except discord.NotFound:
+            self._staff_schedule_revised=True
+            logger.warning("Original trial progress staff recap no longer available; no replacement posted")
+        except Exception:
+            logger.exception("Trial progress staff schedule recap edit failed")
+
+    @pathway_maintenance.before_loop
     async def wait_ready(self):
         await self.bot.wait_until_ready()
         await asyncio.sleep(45)

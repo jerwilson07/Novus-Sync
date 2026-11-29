@@ -2,7 +2,8 @@ import datetime as dt
 import unittest
 from zoneinfo import ZoneInfo
 
-from cogs.trial_kc_eligibility_cog import kc_qualification, week_key, trial_deadline
+from cogs.trial_kc_eligibility_cog import kc_qualification, trial_deadline
+from cogs.trial_progress_cog import due, kc_eligibility_text
 
 class TrialKCEligibilityTests(unittest.TestCase):
     def test_standard_total_includes_supported_raid_modes_only(self):
@@ -33,11 +34,29 @@ class TrialKCEligibilityTests(unittest.TestCase):
         self.assertIsNone(trial_deadline(started,None))
         self.assertIsNone(trial_deadline(None,"raidtrial"))
 
-    def test_week_boundary_is_monday_five_pm_eastern(self):
+    def test_report_schedule_sunday_and_thursday_at_two_eastern(self):
         et=ZoneInfo("America/New_York")
-        self.assertEqual(week_key(dt.datetime(2026,11,30,16,59,tzinfo=et)),"2026-11-23")
-        self.assertEqual(week_key(dt.datetime(2026,11,30,17,0,tzinfo=et)),"2026-11-30")
-        self.assertEqual(week_key(dt.datetime(2026,12,1,12,0,tzinfo=et)),"2026-11-30")
+        for day in (29,):
+            self.assertFalse(due(dt.datetime(2026,11,day,13,59,tzinfo=et)))
+            self.assertTrue(due(dt.datetime(2026,11,day,14,0,tzinfo=et)))
+        self.assertFalse(due(dt.datetime(2026,11,30,17,0,tzinfo=et)))
+        self.assertTrue(due(dt.datetime(2026,12,3,14,0,tzinfo=et)))
+        self.assertFalse(due(dt.datetime(2027,7,4,17,59,tzinfo=dt.timezone.utc)))
+        self.assertTrue(due(dt.datetime(2027,7,4,18,0,tzinfo=dt.timezone.utc)))
+
+    def test_consolidated_eligibility_requires_fresh_data_and_correct_pathway(self):
+        now=dt.datetime(2026,11,29,19,tzinfo=dt.timezone.utc)
+        payload={"snapshot":now.isoformat(),"values":{"theatre_of_blood":200}}
+        self.assertIn("KC requirements met",kc_eligibility_text("kc",payload,now))
+        self.assertIn("RPP is not automatically complete",kc_eligibility_text("rpp",payload,now))
+        self.assertIsNone(kc_eligibility_text("raidtrial",payload,now))
+        self.assertIsNone(kc_eligibility_text(None,payload,now))
+        self.assertIsNone(kc_eligibility_text("kc",payload,now+dt.timedelta(days=8)))
+        self.assertIsNone(kc_eligibility_text("kc",None,now))
+        payload["values"]["theatre_of_blood"]=199
+        self.assertIsNone(kc_eligibility_text("kc",payload,now))
+        payload["values"]={"theatre_of_blood":100,"tzkal_zuk":1}
+        self.assertIn("100+ raid KC",kc_eligibility_text("kc",payload,now))
 
 if __name__=="__main__":
     unittest.main()
