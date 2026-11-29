@@ -21,9 +21,9 @@ UTC=dt.timezone.utc
 GENERAL=1532817292205883514
 BASE="https://blert.io/api/v1/challenges"
 MODES={(1,11):"ToB",(1,12):"ToB HM",(7,40):"TFA"}
-SOLO_MODES={(4,0):"Colosseum",(5,0):"Inferno"}
+SOLO_MODES={(4,0):"Colosseum",(5,0):"Inferno",(6,0):"Doom of Mokhaiotl"}
 ALL_MODES={**MODES,**SOLO_MODES}
-PREVIEW_REVISION="coverage-v4"
+PREVIEW_REVISION="all-encounters-v5"
 PREVIEW_KEY="blert-council-preview-2026-11-29-v1"
 # General-chat scheduling remains disabled until Council approves the preview.
 LIVE_ENABLED=False
@@ -124,24 +124,26 @@ def report_embed(guild,bot,metrics,start,end,preview,key):
     embed=discord.Embed(title=title,description=f"**{period}**"+(" • Council preview" if preview else " • Weekly recap"),color=0x4ad6a1)
     embed.set_thumbnail(url=(guild.icon or bot.user.display_avatar).url)
     embed.add_field(name="Raid clears",value=f'**{t["completed"]:,}** / {t["attempts"]:,}',inline=True)
-    embed.add_field(name="Success rate",value=f'**{percent(t["completed"],t["attempts"])}**',inline=True)
-    embed.add_field(name="Deathless",value=f'**{t["deathless"]:,}** · {percent(t["deathless"],t["death_known"])}',inline=True)
-    lines=[]
-    for mode in MODES.values():
+    embed.add_field(name="Completion rate",value=f'**{percent(t["completed"],t["attempts"])}**',inline=True)
+    embed.add_field(name="Deathless clears",value=f'**{t["deathless"]:,}** · {percent(t["deathless"],t["death_known"])}',inline=True)
+    def encounter_line(mode,raid=False):
         g=metrics["groups"].get(mode)
-        if g:
-            lines.append(f'**{mode}**  ·  {g["completed"]}/{g["attempts"]} clears  ·  {percent(g["completed"],g["attempts"])}  ·  {g["deathless"]} deathless')
-    if lines:
-        embed.add_field(name="◈  RAIDS",value="\n".join(lines),inline=False)
-    solo_lines=[]
-    for mode in SOLO_MODES.values():
-        g=metrics["groups"].get(mode)
-        if g:
-            solo_lines.append(f'**{mode}**  ·  {g["completed"]}/{g["attempts"]} clears  ·  {percent(g["completed"],g["attempts"])}')
-    if solo_lines:
-        embed.add_field(name="◈  SOLO PvM",value="\n".join(solo_lines)+f'\n-# {metrics["solo_participants"]} unique Novus solo players',inline=False)
+        if not g or not g["attempts"]:
+            return f"**{mode}**  ·  "+("No observed runs (partial coverage)" if metrics["failed"] else "0 clears / 0 recorded")
+        line=f'**{mode}**  ·  {g["completed"]}/{g["attempts"]} clears  ·  {percent(g["completed"],g["attempts"])}'
+        if raid:
+            line+=f'  ·  {g["deathless"]} deathless' if g["death_known"] else "  ·  Deathless N/A"
+        return line
+    lines=[encounter_line(mode,True) for mode in MODES.values()]
+    lines.extend(["**CoX / CM**  ·  Not supported by Blert","**ToA / Expert**  ·  Not supported by Blert"])
+    embed.add_field(name="◈  RAIDS",value="\n".join(lines),inline=False)
+    solo_lines=[encounter_line(mode) for mode in ("Colosseum","Inferno")]
+    doom=metrics["groups"].get("Doom of Mokhaiotl")
+    if doom and doom["attempts"]:
+        solo_lines.append(f'**Doom of Mokhaiotl**  ·  {doom["attempts"]} recorded runs')
     else:
-        embed.add_field(name="◈  SOLO PvM",value="No recorded Inferno or Colosseum attempts.",inline=False)
+        solo_lines.append("**Doom of Mokhaiotl**  ·  "+("No observed runs (partial coverage)" if metrics["failed"] else "0 recorded runs"))
+    embed.add_field(name="◈  SOLO PvM",value="\n".join(solo_lines)+f'\n-# {metrics["solo_participants"]} unique Novus solo players',inline=False)
     activity=f'**{metrics["participants"]}** raiders  ·  **{metrics["all_clan"]}** clan-only  ·  **{metrics["mixed"]}** mixed'
     outcomes=f'{t["wipes"]} wipes  ·  {t["resets"]} resets'
     if metrics["member_death_samples"]:
@@ -164,7 +166,7 @@ class BlertWeeklyCog(commands.Cog):
     def cog_unload(self):self.loop.cancel()
     async def request(self,name,start,end):
         # One account per query: Blert's multi-name party filter means AND.
-        params={"party":name,"type":"1,4,5,7","mode":"0,11,12,40","status":"1,2,3",
+        params={"party":name,"type":"1,4,5,6,7","mode":"0,11,12,40","status":"1,2,3",
                 "options":"fullRecordings","startTime":f"{int(start.timestamp()*1000)}..{int(end.timestamp()*1000)-1}","limit":"100"}
         for attempt in range(2):
             await asyncio.sleep(.85)
@@ -195,8 +197,9 @@ class BlertWeeklyCog(commands.Cog):
             if not preview or revised:return
             existing=await channel.fetch_message(saved[0])
             if not report_matches(existing,self.bot,key):raise RuntimeError("Blert preview identity mismatch")
-            end=parse_time(saved[1]) or end
-            start=weekly_boundary(end)
+            prior=json.loads(saved[2])
+            end=parse_time(prior.get("period_end")) or parse_time(saved[1]) or end
+            start=parse_time(prior.get("period_start")) or weekly_boundary(end)
         else:
             async for message in channel.history(limit=100):
                 if report_matches(message,self.bot,key):

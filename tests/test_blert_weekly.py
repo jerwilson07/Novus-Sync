@@ -1,5 +1,5 @@
 import unittest,datetime as dt,uuid
-from cogs.blert_weekly_cog import summarize,weekly_boundary,ET
+from cogs.blert_weekly_cog import summarize,weekly_boundary,ET,report_embed
 class BlertWeeklyTests(unittest.TestCase):
     def test_unique_runs_only_linked_members(self):
         start=dt.datetime(2026,11,22,17,tzinfo=dt.timezone.utc)
@@ -36,6 +36,30 @@ class BlertWeeklyTests(unittest.TestCase):
         self.assertEqual(data["participants"],2)
         self.assertEqual(data["solo_participants"],2)
         self.assertEqual(data["recorded_members"],3)
+    def test_all_encounters_visible_and_unsupported_not_zero(self):
+        from types import SimpleNamespace
+        start=dt.datetime(2026,11,22,17,tzinfo=dt.timezone.utc)
+        end=start+dt.timedelta(days=7)
+        data=summarize([],{},start,end)
+        data.update(scanned=1,accounts=1,failed=0)
+        guild=SimpleNamespace(icon=SimpleNamespace(url="https://example.com/icon.png"))
+        embed=report_embed(guild,None,data,start,end,True,"preview")
+        fields={f.name:f.value for f in embed.fields}
+        self.assertIn("**ToB HM**  ·  0 clears / 0 recorded",fields["◈  RAIDS"])
+        self.assertIn("**CoX / CM**  ·  Not supported",fields["◈  RAIDS"])
+        self.assertIn("**Inferno**  ·  0 clears / 0 recorded",fields["◈  SOLO PvM"])
+        self.assertIn("**Doom of Mokhaiotl**  ·  0 recorded runs",fields["◈  SOLO PvM"])
+        data["failed"]=1
+        partial=report_embed(guild,None,data,start,end,True,"preview")
+        self.assertIn("partial coverage",next(f.value for f in partial.fields if f.name=="◈  RAIDS"))
+    def test_doom_is_solo_not_raid(self):
+        start=dt.datetime(2026,11,22,17,tzinfo=dt.timezone.utc)
+        end=start+dt.timedelta(days=7)
+        row={"uuid":str(uuid.uuid4()),"type":6,"mode":0,"status":1,"startTime":start.isoformat(),"totalDeaths":0,"party":[{"currentUsername":"Main","deaths":[]}]}
+        data=summarize([row],{"main":1},start,end)
+        self.assertEqual(data["groups"]["Doom of Mokhaiotl"]["attempts"],1)
+        self.assertEqual(data["totals"]["attempts"],0)
+        self.assertEqual(data["recorded_members"],1)
     def test_sunday_noon_boundary(self):
         t=dt.datetime(2026,11,29,11,tzinfo=ET)
         self.assertEqual(weekly_boundary(t).day,22)
