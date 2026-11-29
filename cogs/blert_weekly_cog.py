@@ -23,7 +23,7 @@ BASE="https://blert.io/api/v1/challenges"
 MODES={(1,11):"ToB",(1,12):"ToB HM",(7,40):"TFA"}
 SOLO_MODES={(4,0):"Colosseum",(5,0):"Inferno"}
 ALL_MODES={**MODES,**SOLO_MODES}
-PREVIEW_REVISION="solo-v2"
+PREVIEW_REVISION="elegant-v3"
 PREVIEW_KEY="blert-council-preview-2026-11-29-v1"
 # General-chat scheduling remains disabled until Council approves the preview.
 LIVE_ENABLED=False
@@ -109,32 +109,45 @@ def summarize(rows,names,start,end):
 
 def percent(n,d):
     return f"{100*n/d:.1f}%" if d else "N/A"
+def report_matches(message,bot,key):
+    if message.author.id!=bot.user.id:return False
+    marker="Preview" if key==PREVIEW_KEY else "Week "+key.removeprefix("week-")
+    return any((e.footer.text or "").endswith(" • "+key) or (e.title=="✦ NOVUS | Weekly PvM Report" and (e.footer.text or "").endswith(" · "+marker)) for e in message.embeds)
+
 def report_embed(guild,bot,metrics,start,end,preview,key):
     t=metrics["totals"]
-    title="✦ Novus Weekly Raid Report"+(" | Preview" if preview else "")
-    period=f"{start.astimezone(ET):%b %d} – {end.astimezone(ET):%b %d}"
-    embed=discord.Embed(title=title,description=f"**{period} • Blert-recorded Novus PvM**",color=0x4ad6a1)
+    period=f"{start.astimezone(ET):%b %d} to {end.astimezone(ET):%b %d}"
+    title="✦ NOVUS | Weekly PvM Report"
+    embed=discord.Embed(title=title,description=f"**{period}**"+(" • Council preview" if preview else " • Weekly recap"),color=0x4ad6a1)
     embed.set_thumbnail(url=(guild.icon or bot.user.display_avatar).url)
-    embed.add_field(name="Raids completed",value=f'**{t["completed"]:,}/{t["attempts"]:,}**',inline=True)
-    embed.add_field(name="Completion rate",value=f'**{percent(t["completed"],t["attempts"])}**',inline=True)
-    embed.add_field(name="Deathless clears",value=f'**{t["deathless"]:,}** ({percent(t["deathless"],t["death_known"])})',inline=True)
+    embed.add_field(name="Raid clears",value=f'**{t["completed"]:,}** / {t["attempts"]:,}',inline=True)
+    embed.add_field(name="Success rate",value=f'**{percent(t["completed"],t["attempts"])}**',inline=True)
+    embed.add_field(name="Deathless",value=f'**{t["deathless"]:,}** · {percent(t["deathless"],t["death_known"])}',inline=True)
     lines=[]
     for mode in MODES.values():
         g=metrics["groups"].get(mode)
         if g:
-            lines.append(f'**{mode}**  •  {g["completed"]}/{g["attempts"]} clears  •  {percent(g["completed"],g["attempts"])}  •  {g["deathless"]} deathless')
-    if lines:embed.add_field(name="Raid breakdown",value="\n".join(lines),inline=False)
-    embed.add_field(name="Clan activity",value=f'**{metrics["participants"]}** Novus raiders • **{metrics["all_clan"]}** clan-only / **{metrics["mixed"]}** mixed teams\n**{t["wipes"]}** wipes • **{t["resets"]}** resets'+(f' • **{metrics["member_deaths"]/metrics["member_death_samples"]:.2f}** Novus deaths per player-run' if metrics["member_death_samples"] else ""),inline=False)
+            lines.append(f'**{mode}**  ·  {g["completed"]}/{g["attempts"]} clears  ·  {percent(g["completed"],g["attempts"])}  ·  {g["deathless"]} deathless')
+    if lines:
+        embed.add_field(name="◈  RAIDS",value="\n".join(lines),inline=False)
     solo_lines=[]
     for mode in SOLO_MODES.values():
         g=metrics["groups"].get(mode)
         if g:
-            solo_lines.append(f'**{mode}**  •  {g["completed"]}/{g["attempts"]} clears  •  {percent(g["completed"],g["attempts"])}')
-    if solo_lines:embed.add_field(name="Solo PvM",value="\n".join(solo_lines)+f'\n{metrics["solo_participants"]} unique Novus solo players',inline=False)
-    else:embed.add_field(name="Solo PvM",value="No recorded Colosseum or Inferno runs in this period.",inline=False)
-    coverage=f'Blert full recordings only • {metrics["scanned"]}/{metrics["accounts"]} linked RSNs queried'
-    if metrics["failed"]:coverage+=" • partial API coverage"
-    embed.set_footer(text=coverage+" • "+key)
+            solo_lines.append(f'**{mode}**  ·  {g["completed"]}/{g["attempts"]} clears  ·  {percent(g["completed"],g["attempts"])}')
+    if solo_lines:
+        embed.add_field(name="◈  SOLO PvM",value="\n".join(solo_lines)+f'\n-# {metrics["solo_participants"]} unique Novus solo players',inline=False)
+    else:
+        embed.add_field(name="◈  SOLO PvM",value="No recorded Inferno or Colosseum attempts.",inline=False)
+    activity=f'**{metrics["participants"]}** raiders  ·  **{metrics["all_clan"]}** clan-only  ·  **{metrics["mixed"]}** mixed'
+    outcomes=f'{t["wipes"]} wipes  ·  {t["resets"]} resets'
+    if metrics["member_death_samples"]:
+        outcomes+=f'  ·  {metrics["member_deaths"]/metrics["member_death_samples"]:.2f} deaths / Novus player-run'
+    embed.add_field(name="◈  CLAN ACTIVITY",value=activity+"\n-# "+outcomes,inline=False)
+    coverage=f'Blert full recordings · {metrics["scanned"]}/{metrics["accounts"]} RSNs checked'
+    if metrics["failed"]:coverage+=" · Partial coverage"
+    marker="Preview" if preview else "Week "+end.astimezone(ET).date().isoformat()
+    embed.set_footer(text=coverage+" · "+marker)
     return embed
 
 class BlertWeeklyCog(commands.Cog):
@@ -169,18 +182,31 @@ class BlertWeeklyCog(commands.Cog):
     async def deliver(self,guild,channel,start,end,key,preview):
         existing=None
         with closing(db()) as conn:
-            saved=conn.execute("SELECT message_id,created_at FROM blert_reports WHERE report_key=?",(key,)).fetchone()
+            saved=conn.execute("SELECT message_id,created_at,metrics_json FROM blert_reports WHERE report_key=?",(key,)).fetchone()
             revised=conn.execute("SELECT 1 FROM blert_report_revisions WHERE report_key=? AND revision=?",(key,PREVIEW_REVISION)).fetchone()
         if saved:
             if not preview or revised:return
             existing=await channel.fetch_message(saved[0])
-            if existing.author.id!=self.bot.user.id or not any((e.footer.text or "").endswith(" • "+key) for e in existing.embeds):raise RuntimeError("Blert preview identity mismatch")
+            if not report_matches(existing,self.bot,key):raise RuntimeError("Blert preview identity mismatch")
             end=parse_time(saved[1]) or end
             start=weekly_boundary(end)
         else:
             async for message in channel.history(limit=100):
-                if message.author.id==self.bot.user.id and any((e.footer.text or "").endswith(" • "+key) for e in message.embeds):
+                if report_matches(message,self.bot,key):
                     with closing(db()) as conn,conn:conn.execute("INSERT OR IGNORE INTO blert_reports VALUES (?,?,?,?)",(key,message.id,"{}",message.created_at.isoformat()))
+                    return
+        if existing:
+            with closing(db()) as conn:
+                solo_ready=conn.execute("SELECT 1 FROM blert_report_revisions WHERE report_key=? AND revision='solo-v2'",(key,)).fetchone()
+            if solo_ready:
+                metrics=json.loads(saved[2])
+                if "solo_participants" in metrics:
+                    council=self.bot.get_cog("CouncilAnalyticsCog")
+                    if not council or council.council_channel(guild)!=channel:raise RuntimeError("Council privacy changed")
+                    await existing.edit(embed=report_embed(guild,self.bot,metrics,start,end,preview,key),allowed_mentions=discord.AllowedMentions.none())
+                    with closing(db()) as conn,conn:
+                        conn.execute("INSERT OR IGNORE INTO blert_report_revisions VALUES (?,?)",(key,PREVIEW_REVISION))
+                    logger.info("Blert preview restyled in place message=%s",existing.id)
                     return
         names=roster_names(guild)
         if not names:raise RuntimeError("No verified Novus account links")
