@@ -114,6 +114,15 @@ def set_gear_review(channel_id, message_id, reviewer_id):
 def gear_status(reviewer_id):
     return f"{check()} **Gear requirement met** (verified by <@{reviewer_id}>)" if reviewer_id else "▫️ Gear verification pending"
 
+def details_status(submission_line, reviewer_id, approval=None, test=False):
+    """Keep the submitted/resubmitted marker and reflect the persisted staff review."""
+    approval_line = "▫️ Staff approval pending"
+    if approval:
+        approver_id, _ = approval
+        approval_line = f"{check()} **{'Test approval' if test else 'Staff approval'} complete** (by <@{approver_id}>)"
+    return f"{submission_line}\n{gear_status(reviewer_id)}\n{approval_line}"
+
+
 PATHWAYS = {
     "standard": "200+ total raid KC",
     "alternative": "100+ raid KC + Inferno/Colosseum",
@@ -598,6 +607,7 @@ class ApplicationCog(commands.Cog):
         self.locks = {}
         self.cooldowns = {}
         self.test_checked = False
+        self.details_reconciled = set()
         self.recovery_loop.start()
 
     def cog_unload(self):
@@ -1327,12 +1337,53 @@ class ApplicationCog(commands.Cog):
                 logger.exception("Application approval failed for channel %s", channel.id)
                 await notice(interaction, True, "Approval could not finish. Check the applicant's roles and report before retrying.", ephemeral=True)
 
+    async def sync_details_status(self, channel, report_id):
+        """Edit the saved details message in place; retain all gear images and other embeds."""
+        submission = form_submission(channel.id, report_id)
+        if not submission:
+            return
+        message = await channel.fetch_message(submission[1])
+        if message.author.id != self.bot.user.id or not message.embeds or message.embeds[0].title not in DETAILS_TITLES:
+            raise RuntimeError("Application details ownership or title mismatch")
+        embeds = [e.copy() for e in message.embeds]
+        card = embeds[0]
+        index = next((i for i, f in enumerate(card.fields) if f.name == "Application Status"), None)
+        if index is None:
+            raise RuntimeError("Application details status missing")
+        current = card.fields[index].value
+        first = current.partition("\n")[0]
+        approval = final_approval(channel.id, report_id)
+        updated = details_status(first, gear_reviewer(channel.id, report_id), approval, channel.id == TEST_CHANNEL)
+        if current == updated:
+            return
+        card.set_field_at(index, name="Application Status", value=updated, inline=False)
+        if approval:
+            card.set_footer(text="Novus Membership • Staff review complete")
+            if channel.id != TEST_CHANNEL:
+                card.color = discord.Color.green()
+        await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
+        logger.info("Application details status synchronized channel=%s report=%s details=%s", channel.id, report_id, message.id)
+
+    async def reconcile_details_status(self, channel, report_id):
+        try:
+            await self.sync_details_status(channel, report_id)
+            self.details_reconciled.add((channel.id, report_id))
+            return True
+        except discord.NotFound:
+            self.details_reconciled.add((channel.id, report_id))
+            logger.warning("Application details message unavailable channel=%s report=%s", channel.id, report_id)
+        except Exception:
+            self.details_reconciled.discard((channel.id, report_id))
+            logger.exception("Application details status sync failed channel=%s report=%s", channel.id, report_id)
+        return False
+
     async def finish_approved_application(self, channel, report_id):
         row = get_report(channel.id)
         approval = final_approval(channel.id, report_id)
         if not row or row[2] != report_id or not approval:
             raise RuntimeError("Approval record mismatch")
         if delivered_welcome(channel.id, report_id):
+            await self.reconcile_details_status(channel, report_id)
             return
         applicant_id, rsn, _ = row
         reviewer_id, pathway = approval
@@ -1350,6 +1401,7 @@ class ApplicationCog(commands.Cog):
             embed.color = discord.Color.green()
         embed.set_thumbnail(url=(channel.guild.icon or self.bot.user.display_avatar).url)
         await report.edit(content=None, embed=embed, view=ApplicationView(self, rsn, verified=True, approved=True), allowed_mentions=discord.AllowedMentions.none())
+        await self.reconcile_details_status(channel, report_id)
         if get_form_prompt(channel.id):
             await self.update_form_prompt(channel, "**Application complete.**")
         # Reply reference identifies the welcome even if a restart interrupted the database write.
@@ -1381,6 +1433,22 @@ class ApplicationCog(commands.Cog):
         guild = self.bot.get_guild(GUILD)
         if not guild:
             return
+        # Reconcile saved details for open tickets, including submissions from older versions.
+        with closing(db()) as conn:
+            submitted_reports = conn.execute(
+                "SELECT r.channel_id, r.message_id FROM application_kc_reports r "
+                "JOIN application_form_submissions s ON s.channel_id=r.channel_id AND s.report_id=r.message_id"
+            ).fetchall()
+        for channel_id, report_id in submitted_reports:
+            if (channel_id, report_id) in self.details_reconciled:
+                continue
+            channel = guild.get_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel) or channel.category_id != CATEGORY:
+                continue
+            async with self.locks.setdefault(channel_id, asyncio.Lock()):
+                row = get_report(channel_id)
+                if row and row[2] == report_id:
+                    await self.reconcile_details_status(channel, report_id)
         cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=24)
         for channel in guild.text_channels:
             if channel.id == TEST_CHANNEL or channel.category_id != CATEGORY or channel.created_at < cutoff or get_report(channel.id):
@@ -1436,12 +1504,14 @@ class ApplicationCog(commands.Cog):
                     return
                 previous = gear_reviewer(channel.id, message_id)
                 if bool(previous) == verified:
-                    await notice(interaction, True, "Gear is already verified." if verified else "Gear verification is already pending.", ephemeral=True)
+                    synced = await self.reconcile_details_status(channel, message_id)
+                    text = "Gear is already verified." if verified else "Gear verification is already pending."
+                    await notice(interaction, True, text if synced else text + " Details card could not be updated.", ephemeral=True)
                     return
                 reviewer = interaction.user.id if verified else None
                 status = embed.fields[status_index].value
                 result, _, _ = status.partition("\n")
-                embed.set_field_at(status_index, name="Application Status", value=f"{result}\n{gear_status(reviewer)}\n▫️ Staff approval pending\n\u200b", inline=False)
+                embed.set_field_at(status_index, name="Application Status", value=f"{result}\n{gear_status(reviewer)}\n▫️ Staff approval pending", inline=False)
                 if next_index is not None:
                     embed.remove_field(next_index)
                 set_gear_review(channel.id, message_id, reviewer)
@@ -1450,8 +1520,10 @@ class ApplicationCog(commands.Cog):
                 except Exception:
                     set_gear_review(channel.id, message_id, previous)
                     raise
+                synced = await self.reconcile_details_status(channel, message_id)
                 logger.info("Application gear review channel=%s staff=%s verified=%s", channel.id, interaction.user.id, verified)
-                await notice(interaction, True, "Gear requirement marked as met." if verified else "Gear verification returned to pending.", ephemeral=True)
+                text = "Gear requirement marked as met." if verified else "Gear verification returned to pending."
+                await notice(interaction, True, text if synced else text + " Details card update pending; staff can refresh.", ephemeral=True)
             except Exception:
                 logger.exception("Application gear review failed for %s", channel.id)
                 await notice(interaction, True, "Unable to update the gear review. Please try again.", ephemeral=True)
@@ -1486,7 +1558,8 @@ class ApplicationCog(commands.Cog):
             reviewer = gear_reviewer(channel.id, interaction.message.id)
             trial = await self.trial_context(channel, applicant_id)
             await interaction.message.edit(content=form_content(channel.id, interaction.message.id), embed=report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, interaction.message.id)), separate_prompt=bool(get_form_prompt(channel.id)), trial=trial is not None), allowed_mentions=discord.AllowedMentions.none())
-            await notice(interaction, True, "Eligibility report refreshed.", ephemeral=True)
+            synced = await self.reconcile_details_status(channel, interaction.message.id)
+            await notice(interaction, True, "Eligibility report refreshed." if synced else "Eligibility report refreshed; details card update pending.", ephemeral=True)
 
 async def setup(bot):
     initialize()

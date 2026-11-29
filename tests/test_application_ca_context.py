@@ -1,5 +1,5 @@
 import unittest
-from cogs.application_cog import applicant_ca_context, application_research_baseline, report_embed, report_has_no_raid_data, RAIDS, EXTRAS
+from cogs.application_cog import applicant_ca_context, application_research_baseline, report_embed, report_has_no_raid_data, details_status, RAIDS, EXTRAS
 from rpp_progress import RPP_CA, RPP_KC
 
 class ApplicantCAContextTests(unittest.TestCase):
@@ -35,6 +35,23 @@ class ApplicantCAContextTests(unittest.TestCase):
         self.assertIn("8/8 complete",ca)
         self.assertIn("**Suggested:** RPP",guide)
         self.assertIn("staff approval",guide)
+    def test_details_status_tracks_gear_and_approval(self):
+        from novus_logging import check
+        first=f"{check()} **Application submitted**"
+        pending=details_status(first,None)
+        self.assertIn("Gear verification pending",pending)
+        verified=details_status(first,123)
+        self.assertEqual(verified.count(check()),2)
+        self.assertIn("Gear requirement met",verified)
+        self.assertIn("<@123>",verified)
+        self.assertIn("Staff approval pending",verified)
+        approved=details_status(first,123,(456,"standard"))
+        self.assertEqual(approved.count(check()),3)
+        self.assertIn("Staff approval",approved)
+        self.assertNotIn("pending",approved)
+        self.assertEqual(details_status(first,None),pending)
+        self.assertTrue(details_status("Application resubmitted",123).startswith("Application resubmitted"))
+
     def test_missing_wom_report_is_compact_and_unverified(self):
         from types import SimpleNamespace
         embed=report_embed("Sana347",None,note="WOM snapshot unavailable.")
