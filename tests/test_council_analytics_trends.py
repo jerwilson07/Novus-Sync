@@ -1,6 +1,6 @@
 import json
 import unittest
-from cogs.council_analytics_cog import monthly_series, observed_rate, render_dashboards, raid_family_gains
+from cogs.council_analytics_cog import monthly_series, observed_rate, render_dashboards, raid_family_gains, runeprofile_metrics, rank_correlation
 
 class CouncilTrendTests(unittest.TestCase):
     def test_calendar_gaps_and_lifetime_exclusion(self):
@@ -27,6 +27,24 @@ class CouncilTrendTests(unittest.TestCase):
         self.assertIsNone(observed_rate(0,0))
         self.assertEqual(observed_rate(9,10),90)
 
+    def test_runeprofile_matched_main_and_deltas(self):
+        import datetime as dt
+        start=dt.datetime(2026,11,1,tzinfo=dt.timezone.utc)
+        end=dt.datetime(2026,11,28,tzinfo=dt.timezone.utc)
+        rows=[(1,"main","2026-11-25T00:00:00+00:00",None,"Hard",500,100,1000,"tracked",80),
+              (1,"main","2026-11-28T00:00:00+00:00",None,"Elite",600,105,1000,"tracked",90),
+              (2,"alt","2026-11-28T00:00:00+00:00",None,"Master",1000,300,1000,"tracked",200),
+              (3,"unknown","2026-11-28T00:00:00+00:00",None,None,None,10,1000,"ca_unverified",None)]
+        result=runeprofile_metrics(rows,{1:10,3:30},{1:20,2:1000},{1,2,3},start,end)
+        self.assertEqual(result["ca_count"],1)
+        self.assertEqual(result["paired"],1)
+        self.assertEqual(result["ca_delta"],100)
+        self.assertEqual(result["task_delta"],10)
+        self.assertEqual(result["clog_delta"],5)
+        self.assertEqual(result["tier_advances"],1)
+        self.assertEqual(result["tier_activity"]["Elite"]["median_kc"],20)
+        self.assertIsNone(result["rho"])
+        self.assertAlmostEqual(rank_correlation([(i,i*2) for i in range(10)]),1)
     def test_monthly_and_lifetime_dashboards(self):
         metrics={"full":124,"pvm_engagement_rate":90,"raid_kc":250,
                  "new_retention_30":75,"new_retention_60":None}
@@ -37,11 +55,11 @@ class CouncilTrendTests(unittest.TestCase):
            "raids":{"CoX":100,"ToB":150},"bosses":{},"covered":123,"engaged":110,
            "measured":123,"unmeasured":1,"owners":137,"first":{},"promotions":{},
            "prior":None,"metrics":metrics,"trend":[("2026-11",metrics),("2026-12",{}),("2027-01",metrics)]}
-        for lifetime,count in [(False,6),(True,4)]:
+        for lifetime,count in [(False,5),(True,3)]:
             d["lifetime"]=lifetime
             images=render_dashboards(d)
             self.assertEqual(len(images),count)
-            for image in images:
+            for name,image in images:
                 self.assertEqual(image.read(8),b"\x89PNG\r\n\x1a\n")
                 image.close()
 

@@ -638,6 +638,36 @@ class CouncilAnalyticsCog(commands.Cog):
         logger.info("Council report posted key=%s channel=%s message=%s metrics=%s",key,channel.id,message.id,json.dumps(metrics,sort_keys=True))
         with closing(db()) as conn,conn:
             conn.execute("INSERT OR IGNORE INTO council_monthly_reports VALUES (?,?,?,?)",(key,message.id,json.dumps(metrics),stamp(now())))
+    async def revise_preview(self,guild,channel):
+        key="preview-2026-11-28-council"
+        revision="preview-v3-runeprofile-2026-11-28"
+        if query("SELECT value FROM council_analytics_meta WHERE key=?",(revision,)):
+            return
+        saved=query("SELECT message_id,sent_at FROM council_monthly_reports WHERE report_key=?",(key,))
+        if not saved:
+            return
+        message=await channel.fetch_message(saved[0][0])
+        marker=f"Novus Analytics • Council only • {key}"
+        if message.author.id!=self.bot.user.id or not any(e.footer.text==marker for e in message.embeds):
+            raise RuntimeError("Council preview identity mismatch")
+        end=now()
+        embed,metrics,data=await self.build(guild,month_start(end),end,key,preview=True)
+        images=await asyncio.to_thread(render_dashboards,data)
+        embed,cards,files=dashboard_message(embed,images,data)
+        if self.council_channel(guild)!=channel:
+            raise RuntimeError("Council privacy changed")
+        try:
+            await message.edit(embeds=[embed]+cards,attachments=files,allowed_mentions=discord.AllowedMentions.none())
+            confirmed=await channel.fetch_message(message.id)
+            if not any(e.footer.text==marker for e in confirmed.embeds) or len(confirmed.embeds)!=len(cards)+1 or sum(bool(e.image.url) for e in confirmed.embeds)!=len(files):
+                raise RuntimeError("Council preview readback mismatch")
+            with closing(db()) as conn,conn:
+                conn.execute("UPDATE council_monthly_reports SET metrics_json=? WHERE report_key=?",(json.dumps(metrics),key))
+                conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
+            logger.info("Council preview revised in place message=%s dashboards=%s rp_coverage=%s paired=%s",message.id,len(files),data["runeprofile"]["ca_count"],data["runeprofile"]["paired"])
+        finally:
+            for file in files:file.close()
+
     @tasks.loop(minutes=15)
     async def tick(self):
         try:
@@ -658,6 +688,7 @@ class CouncilAnalyticsCog(commands.Cog):
             if t.astimezone(ET).date()==dt.date(2026,11,28):
                 try:
                     await self.deliver(guild,channel,month_start(t),t,"preview-2026-11-28-council",preview=True)
+                    await self.revise_preview(guild,channel)
                 except Exception:
                     logger.exception("Council requested preview failed")
             await self.deliver(guild,channel,None,t,"lifetime-baseline-2026",lifetime=True)
@@ -675,189 +706,162 @@ class CouncilAnalyticsCog(commands.Cog):
 
 
 def render_dashboards(d):
-    # Render privately and locally, with one column for mobile readers.
+    """Only render panels backed by observations. Layout height follows data."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    import math
     BG="#10151f"; PANEL="#192231"; FG="#f0f4fc"; MUTED="#a5b2c5"
     BLUE="#8197fa"; GREEN="#4ad6a1"; GOLD="#e7bb68"; RED="#e8828a"
-    def board(title,subtitle,heights):
-        fig,axs=plt.subplots(len(heights),1,figsize=(8.5,2.3+sum(heights)),facecolor=BG,
-            gridspec_kw={"height_ratios":heights})
-        fig.subplots_adjust(left=.31,right=.91,bottom=.085,top=.83,wspace=0,hspace=.72)
-        fig.text(.045,.965,"NOVUS  /  COUNCIL ANALYTICS",color=GREEN,fontsize=13,weight="bold",va="top")
-        fig.text(.045,.925,title,color=FG,fontsize=25,weight="bold",va="top")
-        fig.text(.045,.88,d["period"]+"  •  "+subtitle,color=MUTED,fontsize=11,va="top")
-        return fig,axs
-    def prepare(ax,title):
-        ax.set_facecolor(PANEL)
-        ax.set_title(title,loc="left",color=FG,fontsize=17,weight="bold",pad=10)
-        for sp in ax.spines.values():sp.set_visible(False)
-        ax.tick_params(colors=MUTED,labelsize=13,length=0,pad=8)
-        ax.set_xticks([])
-    def empty(ax,title,message):
-        prepare(ax,title)
-        ax.set_yticks([])
-        ax.text(.5,.5,message,ha="center",va="center",color=MUTED,fontsize=15,transform=ax.transAxes)
-    def bars(ax,title,pairs,color=BLUE):
-        if not pairs or all(v is None for _,v in pairs):
-            return empty(ax,title,"Not yet tracked")
-        prepare(ax,title)
-        labels=[label for label,_ in pairs]
-        values=[v for _,v in pairs]
-        maximum=max([v for v in values if v is not None]+[1])
-        colors=[color]*len(values) if isinstance(color,str) else color
-        ax.barh(range(len(values)),[v or 0 for v in values],color=colors,height=.62)
-        ax.set_yticks(range(len(values)),labels=labels)
-        ax.invert_yaxis()
-        ax.set_xlim(0,maximum*1.32)
-        for i,v in enumerate(values):
-            ax.text((v or 0)+maximum*.025,i,"N/A" if v is None else f"{v:,.0f}",color=MUTED if v is None else FG,va="center",fontsize=14,weight="bold")
-    def lines(ax,title,series,percent=False):
+    images=[]
+    def bar(title,pairs,color=BLUE,share=False):
+        pairs=[(k,v) for k,v in pairs if v is not None]
+        if not pairs:
+            return None
+        return ("bar",title,pairs,color,share)
+    def trend(title,series,percent=False):
         history=d.get("trend",[])
-        if not history or not any(row.get(k) is not None for _,row in history for k,_,_ in series):
-            return empty(ax,title,"Comparable monthly data pending")
-        prepare(ax,title)
-        import math
-        xs=list(range(len(history)))
-        for k,label,color in series:
-            ys=[row.get(k) if row.get(k) is not None else math.nan for _,row in history]
-            if any(math.isfinite(v) for v in ys):
-                ax.plot(xs,ys,color=color,marker="o",markersize=5,linewidth=2,label=label)
-        ax.set_xticks(xs,[dt.datetime.strptime(m,"%Y-%m").strftime("%b %y") for m,_ in history],rotation=35,ha="right",fontsize=10)
-        ax.grid(axis="y",alpha=.15,color=MUTED)
-        if percent:
-            ax.set_ylim(0,105)
-            from matplotlib.ticker import PercentFormatter
-            ax.yaxis.set_major_formatter(PercentFormatter(xmax=100))
-        else:
-            ax.set_ylim(bottom=0)
-        if len(series)>1:
-            ax.legend(loc="best",facecolor=PANEL,labelcolor=FG,fontsize=9,framealpha=.85)
-        if len(history)==1:
-            ax.set_xlim(-.5,.5)
-    def save(fig,footer):
-        fig.text(.045,.027,footer,color=MUTED,fontsize=10,va="bottom",linespacing=1.5)
+        series=[(key,label,color) for key,label,color in series if sum(row.get(key) is not None for _,row in history)>=2]
+        return ("trend",title,series,percent,False) if series else None
+    def board(name,title,subtitle,panels,footer):
+        panels=[p for p in panels if p is not None]
+        if not panels:
+            return
+        heights=[max(1.35,.43*len(p[2])+.45) if p[0]=="bar" else 2.5 for p in panels]
+        height=1.85+sum(heights)+.45*(len(panels)-1)
+        fig,axs=plt.subplots(len(panels),1,figsize=(8.5,height),facecolor=BG,squeeze=False,
+            gridspec_kw={"height_ratios":heights})
+        fig.subplots_adjust(left=.29,right=.87,bottom=.58/height,top=1-1.25/height,hspace=.55)
+        fig.text(.045,1-.18/height,"NOVUS / COUNCIL ANALYTICS",color=GREEN,fontsize=13,weight="bold",va="top")
+        fig.text(.045,1-.42/height,title,color=FG,fontsize=26,weight="bold",va="top")
+        fig.text(.045,1-.83/height,d["period"]+" • "+subtitle,color=MUTED,fontsize=11,va="top")
+        for ax,p in zip(axs[:,0],panels):
+            kind,heading,items,color,share=p
+            ax.set_facecolor(PANEL)
+            ax.set_title(heading,loc="left",color=FG,fontsize=15,weight="bold",pad=8)
+            for sp in ax.spines.values():sp.set_visible(False)
+            ax.tick_params(colors=MUTED,labelsize=12,length=0,pad=6)
+            if kind=="bar":
+                labels,values=zip(*items)
+                maximum=max([abs(v) for v in values]+[1])
+                total=sum(values)
+                ax.barh(range(len(values)),values,color=color,height=.64)
+                ax.set_yticks(range(len(labels)),labels=labels)
+                ax.invert_yaxis()
+                ax.set_xlim(min(0,min(values)*1.4),maximum*1.48)
+                ax.set_xticks([])
+                for i,v in enumerate(values):
+                    label=f"{v:,.0f}"+(f" ({100*v/total:.1f}%)" if share and total>0 else "")
+                    ax.text(v+maximum*.025 if v>=0 else v-maximum*.025,i,label,color=FG,fontsize=12,weight="bold",va="center",ha="left" if v>=0 else "right")
+            else:
+                history=d["trend"]; xs=list(range(len(history)))
+                for key,label,line_color in items:
+                    ax.plot(xs,[row.get(key) if row.get(key) is not None else math.nan for _,row in history],color=line_color,marker="o",linewidth=2,label=label)
+                ax.set_xticks(xs,[dt.datetime.strptime(m,"%Y-%m").strftime("%b %y") for m,_ in history],fontsize=9)
+                ax.grid(axis="y",alpha=.15,color=MUTED)
+                if color:
+                    from matplotlib.ticker import PercentFormatter
+                    ax.set_ylim(0,105);ax.yaxis.set_major_formatter(PercentFormatter(xmax=100))
+                else:ax.set_ylim(bottom=0)
+                if len(items)>1:ax.legend(loc="best",facecolor=PANEL,labelcolor=FG,fontsize=9)
+        fig.text(.045,.12/height,footer,color=MUTED,fontsize=9,va="bottom")
         buf=io.BytesIO()
-        fig.savefig(buf,format="png",dpi=135,facecolor=BG)
+        fig.savefig(buf,format="png",dpi=140,facecolor=BG)
         plt.close(fig);buf.seek(0)
-        return buf
-    f,a=board("Membership","Roster and retention",[2.4,1.7,2.0])
-    bars(a[0],"Current membership",[("Full members",d["full"]),("Trial members",d["trial"]),("WOM accounts",d["wom"]),("Linked members",d["linked"])])
-    if d["wom_complete"] or d["wom_joins"] or d["wom_leaves"]:
-        bars(a[1],"WOM account movements"+("" if d["wom_complete"] else " (partial)"),[("Joined",d["wom_joins"]),("Left",d["wom_leaves"])],[GREEN,RED])
-    else:empty(a[1],"WOM account movements","History unavailable")
-    if not d["lifetime"]:
-        lines(a[2],"New member retention",[("new_retention_30","30-day",GREEN),("new_retention_60","60-day",BLUE),("new_retention_90","90-day",GOLD)],percent=True)
-    elif d["retention"] is not None:
-        bars(a[2],"Roster retention",[("Retained (%)",d["retention"])],GREEN)
-        a[2].set_xlim(0,132)
-    elif d["tenures"]:
-        bars(a[2],"Current in-game tenure",[("Mean days",statistics.mean(d["tenures"])),("Median days",statistics.median(d["tenures"]))],GOLD)
-    else:empty(a[2],"Member retention","Not yet tracked")
-    one=save(f,"Account movements are not unique member joins or departures.\nHistorical retention needs comparable roster snapshots.")
-    f,a=board("Recruitment & tenure","Observed applications and trials",[1.8,2.7,3.1])
-    if d["opened"] or d["approved"] or d["complete"]:
-        bars(a[0],"Classified recruitment",[("Applications",d["opened"]),("Approvals",d["approved"])],BLUE)
-    else:empty(a[0],"Recruitment",f'Not yet tracked reliably\n{d["unknown_apps"]} unclassified tickets')
-    bars(a[1],"Tracked trial outcomes",[("Active",d["active"]),("Vouch graduation",d["passed"] or (0 if d["complete"] else None)),("Other pathway",d["other"] or (0 if d["complete"] else None)),("Unclassified",d["unknown"] or (0 if d["complete"] else None)),("Closed",d["departed"] or (0 if d["complete"] else None))],BLUE)
-    bars(a[2],"Current tenure ranks",[(r.title(),d["ranks"].get(r,0)) for r in RANKS]+[("Unranked",d["ranks"].get("unranked",0))],GREEN)
-    two=save(f,"Historical application and trial records are incomplete.\nN/A means unavailable, not zero.")
-    f,a=board("PvM activity","Observed WOM kill-count gains",[3.4,2.8,2.1])
-    bars(a[0],"Raid KC gained (all modes)",list(d["raids"].items()),GREEN)
-    bars(a[1],"Top non-raid bosses",list(d["bosses"].items())[:5],BLUE)
-    if d["covered"]:
-        bars(a[2],"Member PvM engagement",[("Positive gains",d["engaged"]),("No positive gains",d["measured"]-d["engaged"]),("No comparable data",d["unmeasured"])],[GREEN,GOLD,MUTED])
-    else:empty(a[2],"Member PvM engagement","Comparable snapshots unavailable")
-    three=save(f,f'{d["covered"]}/{d["owners"]} linked accounts measured. Current accounts only.\nGains may predate joining; departed accounts are not reconstructed.')
-    f,a=board("Progression & trends","Achievements and monthly changes",[1.9,2.9,2.2])
+        images.append((name,buf))
+    board("roster","Membership","Roster, movement and tenure",[
+        bar("Current membership",[("Full members",d["full"]),("Trial members",d["trial"]),("WOM accounts",d["wom"]),("Linked members",d["linked"])]),
+        bar("WOM account movements",[("Joined",d["wom_joins"]),("Left",d["wom_leaves"])],GREEN) if d["wom_complete"] or d["wom_joins"] or d["wom_leaves"] else None,
+        bar("Current tenure (days)",[("Mean",statistics.mean(d["tenures"])),("Median",statistics.median(d["tenures"]))],GOLD) if d["tenures"] else None,
+        bar("Current tenure ranks",[(r.title(),d["ranks"].get(r,0)) for r in RANKS]+[("Unranked",d["ranks"].get("unranked",0))],GREEN),
+        ],"Account movement counts are not unique member joins or departures.")
+    board("recruitment","Recruitment & trials","Tracked application and trial outcomes",[
+        bar("Classified recruitment",[("Applications",d["opened"]),("Approvals",d["approved"])]) if d["opened"] or d["approved"] or d["complete"] else None,
+        bar("Observed trial outcomes",[("Active",d["active"]),("Vouch graduation",d["passed"] or (0 if d["complete"] else None)),("Other pathway",d["other"] or (0 if d["complete"] else None)),("Unclassified",d["unknown"] or (0 if d["complete"] else None)),("Closed",d["departed"] or (0 if d["complete"] else None))]),
+        bar("Completed pathways",[(PATHWAYS.get(k,k).replace(" completed",""),v) for k,v in d.get("paths",{}).items() if v],GREEN),
+        ],"Observed outcomes only; unclassified historical records are excluded.")
+    board("pvm","PvM activity","Observed WOM kill-count gains",[
+        bar("Raid KC gained (all modes)",sorted(d["raids"].items(),key=lambda x:-(x[1] or 0)),GREEN,True),
+        bar("Top non-raid bosses",list(d["bosses"].items())[:5]),
+        bar("Member PvM engagement",[("Positive gains",d["engaged"]),("No positive gains",d["measured"]-d["engaged"]),("No comparable data",d["unmeasured"])],GREEN) if d["covered"] else None,
+        ],f'{d["covered"]}/{d["owners"]} linked accounts measured; current accounts only.')
+    rp=d.get("runeprofile",{})
+    board("runeprofile","Combat achievements","RuneProfile × WOM • verified main accounts",[
+        bar("Current CA tiers",[(tier,rp["tiers"].get(tier,0)) for tier in CA_TIERS],GREEN) if rp.get("ca_count") else None,
+        bar("Median boss/raid KC by CA tier",[(f'{tier} (n={rp["tier_activity"][tier]["n"]})',rp["tier_activity"][tier]["median_kc"]) for tier in CA_TIERS if tier in rp.get("tier_activity",{})],BLUE),
+        ],"Tier/activity associations are descriptive, not causal; current verified mains only.")
     first=d["first"]
-    if first.get("tzkal_zuk") or first.get("sol_heredit"):
-        bars(a[0],"Verified first KC transitions",[("Inferno",first.get("tzkal_zuk") or None),("Colosseum",first.get("sol_heredit") or None)],GREEN)
-    else:empty(a[0],"First KC transitions","Historical first completions\nnot reliably tracked yet")
-    if d["complete"] or any(d["promotions"].values()):
-        bars(a[1],"Observed tenure promotions",[(r.title(),d["promotions"].get(r,0) if d["complete"] else d["promotions"].get(r)) for r in RANKS[1:]],BLUE)
-    else:empty(a[1],"Tenure promotions","Historical promotions\nnot yet tracked")
-    if d["prior"]:
-        pairs=[(label,d["metrics"].get(k)-d["prior"].get(k)) for k,label in (("full","Full members"),("joins","Member joins"),("approved","Approvals")) if d["metrics"].get(k) is not None and d["prior"].get(k) is not None]
-        if pairs:
-            prepare(a[2],"Month-over-month change")
-            labels,values=zip(*pairs)
-            a[2].barh(range(len(values)),values,color=[GREEN if v>=0 else RED for v in values],height=.62)
-            a[2].set_yticks(range(len(values)),labels=labels);a[2].invert_yaxis()
-            limit=max([abs(v) for v in values]+[1])*1.4
-            a[2].set_xlim(-limit,limit);a[2].axvline(0,color=MUTED,alpha=.5)
-            for i,v in enumerate(values):
-                a[2].text(v+(.035*limit if v>=0 else -.035*limit),i,f"{v:+,}",color=FG,ha="left" if v>=0 else "right",va="center",fontsize=14)
-        else:empty(a[2],"Month-over-month","No comparable prior period")
-    else:empty(a[2],"Month-over-month","Baseline edition\nComparable monthly data pending")
-    four=save(f,"First KC counts are lower bounds, not a complete achievement history.\nUnverified historical completions are not included.")
-    if d["lifetime"]:
-        return [one,two,three,four]
-    f,a=board("Recruitment trends","Monthly outcomes and responsiveness",[2.5,2.5,2.5])
-    lines(a[0],"Full-member roster",[("full","Full members",GREEN)])
-    lines(a[1],"Application approval rate",[("recruitment_approval_rate","Approved by cutoff",BLUE)],percent=True)
-    lines(a[2],"Median time to approval (hours)",[("approval_hours","Hours",GOLD)])
-    five=save(f,"Approval rates use classified applications opened in the month.\nPending applications are not classified as rejections; gaps remain missing.")
-    f,a=board("Engagement trends","Participation and concentration",[2.5,2.5,2.5])
-    lines(a[0],"Members with observed PvM gains",[("pvm_engagement_rate","Measured members",GREEN)],percent=True)
-    lines(a[1],"Share of gains by top 10 members",[("pvm_top10_share","Top 10 share",GOLD)],percent=True)
-    lines(a[2],"Observed raid KC gained",[("raid_kc","Raid KC",BLUE)])
-    six=save(f,"WOM coverage varies by month; these are observed gains, not time online.\nActivity concentration uses boss and raid gains across measured accounts.")
-    return [one,two,three,four,five,six]
+    board("progression","Member progression","Observed achievements and promotions",[
+        bar("First KC transitions",[("Inferno",first.get("tzkal_zuk") or None),("Colosseum",first.get("sol_heredit") or None)],GREEN),
+        bar("Tenure promotions",[(r.title(),d["promotions"].get(r,0) if d["complete"] else d["promotions"].get(r)) for r in RANKS[1:]],BLUE) if d["complete"] or any(d["promotions"].values()) else None,
+        bar("CA Discord role awards",list(rp.get("role_awards",{}).items()),GOLD),
+        ],"First KC transitions are lower bounds; role awards are not CA tier completions.")
+    if not d["lifetime"]:
+        board("recruitment-trends","Recruitment trends","Comparable calendar months",[
+            trend("Full-member roster",[("full","Full members",GREEN)]),
+            trend("Application approval rate",[("recruitment_approval_rate","Approved",BLUE)],True),
+            trend("Median time to approval (hours)",[("approval_hours","Hours",GOLD)]),
+            trend("New member retention",[("new_retention_30","30-day",GREEN),("new_retention_60","60-day",BLUE),("new_retention_90","90-day",GOLD)],True),
+            ],"Only comparable months are charted; missing periods remain gaps.")
+        board("engagement-trends","Engagement & CA trends","Comparable calendar months",[
+            trend("PvM engagement",[("pvm_engagement_rate","Engagement",GREEN),("pvm_top10_share","Top 10 share",GOLD)],True),
+            trend("Observed raid KC gained",[("raid_kc","Raid KC",BLUE)]),
+            trend("Median CA points",[("rp_median_points","CA points",GREEN)]),
+            ],"WOM and RuneProfile coverage can vary between months.")
+    return images
 
 def dashboard_message(embed,images,d):
-    # A short header, charts immediately below, then only supplemental notes.
+    rp=d.get("runeprofile",{})
+    m=d["metrics"]
     notes=discord.Embed(title="Key context",color=discord.Color.dark_embed())
-    retention=next((f.value for f in embed.fields if f.name=="Member Retention"),"")
-    horizons=[line for line in retention.splitlines() if "-day roster retention:" in line]
-    if horizons:
-        notes.add_field(name="Retention",value="\n".join(horizons),inline=False)
-    paths=" • ".join(f"{PATHWAYS[p]}: {n}" for p,n in d["paths"].items() if p in PATHWAYS and n)
-    movement=f'Observed joins: {d["joins"]} • Departures: {d["departures"]}'
-    if not d["complete"]:
-        movement+=" (partial tracking)"
-    else:
-        movement+=f'\nNet full-member change: {d["joins"]-d["departures"]:+d} (role events)'
+    movement=f'Observed joins: {d["joins"]} • Departures: {d["departures"]}'+("" if d["complete"] else " (partial)")
     notes.add_field(name="Member movements",value=movement,inline=False)
-    notes.add_field(name="Recruitment & trials",value=(
-        f'Application cohort approved: {pct(d["converted"],d["opened"])}\n'
-        +(paths+"\n" if paths else "")
-        +f'Vouches recorded: {d["vouches"]} • Median confirmed trial: '
-        +(f'{d["duration"]:.1f} days' if d["duration"] is not None else "Not measurable")
-        +f'\nHistorical unclassified applications: {d["unknown_apps"]}'
-    ),inline=False)
-    if not d["lifetime"]:
-        m=d["metrics"]
-        cohort=m.get("cohort_retention",{})
-        detail=[]
-        for days in ("30","60","90"):
-            v=cohort.get(days,{})
-            detail.append(f'{days}-day new-member retention: {pct(v.get("retained",0),v.get("measured",0))}')
-        detail.append("Cohorts use first recorded approvals with horizons maturing this month; missing roster snapshots excluded.")
-        notes.add_field(name="New member cohorts",value="\n".join(detail),inline=False)
-        pathways=m.get("pathway_retention",{}).get("30",{})
-        if pathways:
-            notes.add_field(name="30-day retention by pathway",value="\n".join(f'{PATHWAYS[p]}: {pct(v["retained"],v["measured"])}' for p,v in pathways.items()),inline=False)
-    notes.add_field(name="Achievements",value=(f'Observed PvM Diary awards: {d["diary"]}' if d["diary"] or d["complete"] else "PvM Diary awards: not yet tracked")+" • Approved PBs: not integrated",inline=False)
-    notes.description="Historical gaps are not zero activity. Roster and event tracking began in late November 2026. Full-period metrics depend on actual data coverage."
+    recruitment=[]
+    if d["opened"]:
+        recruitment.append(f'Applications approved: {pct(d["converted"],d["opened"])}')
+    if d["vouches"]:recruitment.append(f'Vouches: {d["vouches"]}')
+    if d["duration"] is not None:recruitment.append(f'Median confirmed trial: {d["duration"]:.1f} days')
+    if d["unknown_apps"]:recruitment.append(f'Historical unclassified tickets: {d["unknown_apps"]}')
+    if recruitment:notes.add_field(name="Recruitment & trials",value="\n".join(recruitment),inline=False)
+    retention=next((f.value for f in embed.fields if f.name=="Member Retention"),"")
+    retained=[line for line in retention.splitlines() if "retention:" in line and "Baseline establishing" not in line and "baseline establishing" not in line]
+    cohort=m.get("cohort_retention",{})
+    retained.extend(f'{days}-day new-member retention: {pct(v["retained"],v["measured"])}' for days,v in cohort.items() if v.get("measured"))
+    if retained:notes.add_field(name="Retention",value="\n".join(retained),inline=False)
+    pathways=m.get("pathway_retention",{}).get("30",{})
+    if pathways:
+        values=[f'{PATHWAYS[p]}: {pct(v["retained"],v["measured"])}' for p,v in pathways.items() if p in PATHWAYS and v.get("measured")]
+        if values:notes.add_field(name="30-day retention by pathway",value="\n".join(values),inline=False)
+    if d["diary"]:notes.add_field(name="Achievements",value=f'Observed PvM Diary awards: {d["diary"]}',inline=False)
+    if rp.get("ca_count") or rp.get("clog_count"):
+        lines=[f'CA coverage: {rp["ca_count"]}/{rp["main_count"]} mains • collection coverage: {rp["clog_count"]}/{rp["main_count"]}']
+        if rp["median_points"] is not None:lines.append(f'Median CA points: {rp["median_points"]:,.0f}')
+        if rp["tasks_total"] is not None:lines.append(f'Completed CA tasks: {rp["tasks_total"]:,} ({rp["task_count"]} mains)')
+        if rp["clog_total"] is not None:lines.append(f'Collection slots: {rp["clog_total"]:,}/{rp["clog_possible"]:,} ({rp["clog_count"]} mains)')
+        for key,label in (("ca_delta","CA points"),("task_delta","CA tasks"),("clog_delta","Collection slots")):
+            if rp.get(key) is not None:lines.append(f'Observed {label} gained: +{rp[key]:,} ({rp[key+"_n"]} paired mains)')
+        if rp.get("tier_advances") is not None:lines.append(f'Observed CA tier advances: {rp["tier_advances"]}')
+        notes.add_field(name="RuneProfile progression",value="\n".join(lines),inline=False)
+        if rp["paired"]:
+            correlation=f'CA points vs boss/raid KC: Spearman ρ = {rp["rho"]:.2f} (n={rp["paired"]})' if rp["rho"] is not None else f'Paired main accounts: {rp["paired"]}; correlation not measurable'
+            activity=[f'{tier}: {v["engaged"]}/{v["n"]} active' for tier,v in rp["tier_activity"].items()]
+            notes.add_field(name="WOM × RuneProfile",value=correlation+"\n"+" • ".join(activity)+"\nAssociation only; not evidence of causation.",inline=False)
     comparison=next((f.value for f in embed.fields if f.name=="Month-over-Month Comparison"),"")
-    if d["prior"] and comparison:
-        notes.add_field(name="Monthly comparison",value=comparison[:1024],inline=False)
+    comparison="\n".join(line for line in comparison.splitlines() if "not comparable" not in line and "reflect each report" not in line)
+    if d["prior"] and comparison:notes.add_field(name="Monthly comparison",value=comparison[:1024],inline=False)
+    notes.set_footer(text="Missing history ≠ zero • Roster tracking began late Nov 2026 • RuneProfile uses recent verified mains and observed snapshot changes • PBs not integrated")
     embed.clear_fields()
-    embed.description=f'**{d["period"]}**\nCurrent snapshot: **{d["full"]}** full members • **{d["trial"]}** trial members • **{d["wom"]}** WOM accounts\n'+("Month-to-date preview (not the final monthly report)" if d.get("preview") else "Lifetime baseline" if d["lifetime"] else "Previous calendar month")+" • Council only"
-    if not d["lifetime"]:
-        period_end=d["metrics"].get("full")
-        if not d.get("preview"):
-            embed.description+=f'\nPeriod-end full members: **{period_end}**' if period_end is not None else "\nPeriod-end full members: unavailable"
-    names=["novus-roster-v2.png","novus-recruitment-v2.png","novus-pvm-v2.png","novus-progression-v2.png","novus-recruitment-trends-v1.png","novus-engagement-trends-v1.png"]
-    charts=[]
-    files=[]
-    for name,image in zip(names,images):
-        card=discord.Embed(color=discord.Color.blurple())
-        card.set_image(url="attachment://"+name)
+    embed.description=f'**{d["period"]}**\nCurrent snapshot: **{d["full"]}** full members • **{d["trial"]}** trial members • **{d["wom"]}** WOM accounts\n'+("Month-to-date preview (not final)" if d.get("preview") else "Lifetime baseline" if d["lifetime"] else "Previous calendar month")+" • Council only"
+    if m.get("raid_kc") is not None:embed.add_field(name="Raid KC gained",value=f'{m["raid_kc"]:,}',inline=True)
+    if m.get("pvm_engagement_rate") is not None:embed.add_field(name="PvM engagement",value=f'{m["pvm_engagement_rate"]:.1f}% ({d["engaged"]}/{d["measured"]})',inline=True)
+    if m.get("pvm_top10_share") is not None:embed.add_field(name="Top 10 share of gains",value=f'{m["pvm_top10_share"]:.1f}%',inline=True)
+    if rp.get("ca_count"):embed.add_field(name="Verified CA profiles",value=f'{rp["ca_count"]}/{rp["main_count"]}',inline=True)
+    charts=[];files=[]
+    for name,img in images:
+        filename=f"novus-{name}-v3.png"
+        card=discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+filename)
         charts.append(card)
-        files.append(discord.File(image,filename=name))
+        files.append(discord.File(img,filename=filename))
     return embed,charts+[notes],files
 
 async def setup(bot):
