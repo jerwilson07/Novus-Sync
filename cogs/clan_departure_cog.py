@@ -14,6 +14,7 @@ from tenure_history import store_group_activity
 from departure_guard import (
     CLAN_ROLE_IDS, PROTECTED_STAFF_IDS, initialize, clear, roster_index,
     missing_accounts, departure_events, signature_for, observe, possible_rename, key,
+    paired_rename_possible,
 )
 
 logger = logging.getLogger("WOMBot")
@@ -158,7 +159,10 @@ class ClanDepartureCog(commands.Cog):
             with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
                 c = conn.cursor()
                 evidence = departure_events(c,guild.id,GROUP_ID,absent,now)
-                if not evidence:
+                linked_ids = {row[0] for row in c.execute(
+                    "SELECT wom_id FROM links WHERE guild_id=? UNION SELECT wom_id FROM alt_links WHERE guild_id=?",
+                    (guild.id,guild.id)).fetchall() if row[0] is not None}
+                if not evidence or paired_rename_possible(c,guild.id,GROUP_ID,evidence,roster,linked_ids):
                     clear(c,guild.id,did)
                     deferred += 1
                     continue
@@ -195,6 +199,22 @@ class ClanDepartureCog(commands.Cog):
                 with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
                     clear(conn.cursor(),guild.id,did)
                 continue
+            recent = await self.get(f"/groups/{GROUP_ID}/activity", {"limit":50,"offset":0})
+            if not isinstance(recent,list) or not all(isinstance(e,dict) for e in recent):
+                with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                    clear(conn.cursor(),guild.id,did)
+                continue
+            with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                c = conn.cursor()
+                store_group_activity(c,guild.id,GROUP_ID,recent)
+                last_evidence = departure_events(c,guild.id,GROUP_ID,absent,dt.datetime.now(dt.timezone.utc))
+                linked_ids = {row[0] for row in c.execute(
+                    "SELECT wom_id FROM links WHERE guild_id=? UNION SELECT wom_id FROM alt_links WHERE guild_id=?",
+                    (guild.id,guild.id)).fetchall() if row[0] is not None}
+                if not last_evidence or signature_for(last_evidence) != sig or paired_rename_possible(
+                        c,guild.id,GROUP_ID,last_evidence,latest,linked_ids):
+                    clear(c,guild.id,did)
+                    continue
             try:
                 member = await guild.fetch_member(did)
             except discord.HTTPException:

@@ -47,3 +47,19 @@ class DepartureGuardTests(unittest.TestCase):
             self.assertNotIn(ROLE_IDS[name],CLAN_ROLE_IDS)
         for name in ("member","trial member","squire","paragon","grandmaster","raid elder","infernal"):
             self.assertIn(ROLE_IDS[name],CLAN_ROLE_IDS)
+
+    def test_unlinked_nearby_join_with_same_old_join_date_blocks_departure(self):
+        from tenure_history import record_roster
+        original=NOW-dt.timedelta(days=30)
+        prior=member(1,"old")
+        prior["clientSyncJoinedAt"]=original.isoformat()
+        record_roster(self.c,1,2,[prior],now=NOW-dt.timedelta(days=1))
+        store_group_activity(self.c,1,2,[{"groupId":2,"playerId":4,"type":"joined","createdAt":(NOW+dt.timedelta(minutes=1)).isoformat()}])
+        renamed=member(4,"new")
+        renamed["clientSyncJoinedAt"]=original.isoformat()
+        self.assertTrue(paired_rename_possible(self.c,1,2,{1:NOW},{4:renamed},set()))
+        self.assertFalse(paired_rename_possible(self.c,1,2,{1:NOW},{4:renamed},{4}))
+        renamed["clientSyncJoinedAt"]=NOW.isoformat()
+        self.assertFalse(paired_rename_possible(self.c,1,2,{1:NOW},{4:renamed},set()))
+        renamed["clientSyncJoinedAt"]=None
+        self.assertTrue(paired_rename_possible(self.c,1,2,{1:NOW},{4:renamed},set()))

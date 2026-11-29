@@ -131,3 +131,30 @@ def possible_rename(changes, pid, names, roster):
         if status == "pending" or (status == "approved" and new in current_names):
             return True
     return False
+
+def paired_rename_possible(cursor,guild_id,group_id,departures,roster,linked_ids):
+    """Hold unresolved leave/join pairs that could be the same in-game account.
+
+    A new WOM ID with the same original in-game join date is strong ambiguity.
+    If either date is unknown, a near-simultaneous unlinked join also warrants
+    review rather than removal. Never transfer account ownership on this basis.
+    """
+    for pid,left in departures.items():
+        old_dates = {parse_timestamp(row[0]) for row in cursor.execute(
+            """SELECT joined_at FROM tenure_observed
+               WHERE guild_id=? AND group_id=? AND player_id=?""",
+            (guild_id,group_id,pid)).fetchall()}
+        old_dates.discard(None)
+        nearby = cursor.execute("""SELECT player_id,event_at FROM tenure_activity
+            WHERE guild_id=? AND group_id=? AND event_type='joined'""",
+            (guild_id,group_id)).fetchall()
+        for new_id,stamp in nearby:
+            when = parse_timestamp(stamp)
+            if (new_id in departures or new_id not in roster or new_id in linked_ids
+                or when is None or abs(when-left) > dt.timedelta(hours=2)):
+                continue
+            row = roster[new_id]
+            joined = parse_timestamp(row.get("clientSyncJoinedAt") or row["player"].get("clientSyncJoinedAt"))
+            if not joined or not old_dates or any(d.date() == joined.date() for d in old_dates):
+                return True
+    return False
