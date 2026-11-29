@@ -12,13 +12,21 @@ class RSNSpellingTests(unittest.TestCase):
         CREATE TABLE alt_links(guild_id,discord_id,rsn,wom_id);
         INSERT INTO links VALUES(1,2,'xaffluence',3);
         """)
-    def test_member_confirmation_and_verified_roster_priority(self):
-        player = {"id":3,"username":"xaffluence","displayName":"xaffluence"}
-        remember(self.c,1,2,["xAffluence"])
+    def test_wom_display_name_overrides_saved_capitalization(self):
+        remember(self.c,1,2,["Xaffluence"])
+        player={"id":3,"username":"xaffluence","displayName":"xAffluence"}
         self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
-        self.assertEqual(resolve(self.c,1,2,player,verified_ingame_name="XAffluence"),"XAffluence")
-        self.assertEqual(resolve(self.c,1,2,player,verified_ingame_name="Unrelated"),"xAffluence")
-        self.assertEqual(resolve(self.c,1,9,player),"xaffluence")
+        player["displayName"]="xaffluence"
+        self.assertEqual(resolve(self.c,1,2,player),"xaffluence")
+    def test_missing_display_name_uses_confirmed_spelling_then_username(self):
+        remember(self.c,1,2,["xAffluence"])
+        for display in (None,"","  "):
+            player={"id":3,"username":"xaffluence","displayName":display}
+            self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
+            self.assertEqual(resolve(self.c,1,9,player),"xaffluence")
+    def test_wrong_display_name_cannot_override_verified_identity(self):
+        remember(self.c,1,2,["xAffluence"])
+        self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"xaffluence","displayName":"WrongName"}),"xAffluence")
     def test_rename_invalidates_previous_confirmation(self):
         remember(self.c,1,2,["xAffluence"])
         self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"newname","displayName":"NewName"}),"NewName")
@@ -29,25 +37,7 @@ class RSNSpellingTests(unittest.TestCase):
         self.assertEqual(resolve(self.c,1,9,{"id":5,"username":"myalt"}),"myalt")
     def test_unconfirmed_saved_case_is_not_preferred_to_wom_username(self):
         self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"xaffluence"},"XAffluence"),"xaffluence")
-
-    def test_feed_spelling_wins_and_older_feed_cannot_overwrite(self):
-        from rsn_spelling import save_feed_spelling
-        player={"id":3,"username":"xaffluence","displayName":"xaffluence"}
-        remember(self.c,1,2,["xAffluence"])
-        self.assertTrue(save_feed_spelling(self.c,1,player,"XAffluence","2026-11-29T05:00:00+00:00"))
-        self.assertFalse(save_feed_spelling(self.c,1,player,"xaffluence","2026-11-28T05:00:00+00:00"))
-        self.assertEqual(resolve(self.c,1,2,player),"XAffluence")
-        self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"newname"}),"newname")
-        self.assertEqual(resolve(self.c,1,2,{"id":4,"username":"xaffluence"}),"xaffluence")
-
-    def test_staff_correction_is_id_bound_and_one_time(self):
-        from rsn_spelling import recover_staff_confirmed
-        self.c.execute("CREATE TABLE bot_stats(key TEXT PRIMARY KEY,value TEXT)")
-        player={"id":3,"username":"xaffluence","displayName":"xaffluence"}
-        remember(self.c,1,2,["Xaffluence"])
-        self.assertTrue(recover_staff_confirmed(self.c,1,2,player))
-        self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
-        remember(self.c,1,2,["XAffluence"])
-        self.assertFalse(recover_staff_confirmed(self.c,1,2,player))
-        self.assertEqual(resolve(self.c,1,2,player),"XAffluence")
-        self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"newname"}),"newname")
+    def test_legacy_feed_spelling_is_ignored(self):
+        self.c.execute("CREATE TABLE rsn_feed_spelling(guild_id,player_id,name_key,spelling,seen_at)")
+        self.c.execute("INSERT INTO rsn_feed_spelling VALUES(1,3,'xaffluence','XAFFLUENCE','2026-11-29')")
+        self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"xaffluence","displayName":"xAffluence"}),"xAffluence")

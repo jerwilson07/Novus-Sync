@@ -19,8 +19,7 @@ from common import (
     has_novus_member_role, is_active_novus_member_link,
     find_primary_wom_membership, wom_display_rsn,
 )
-from rsn_spelling import (resolve as resolve_rsn_spelling, recover_cached_primary,
-                          save_feed_spelling, recover_staff_confirmed)
+from rsn_spelling import resolve as resolve_rsn_spelling
 from tenure_history import (
     cumulative_effective_join, record_roster, refresh_activity_history,
     set_manual_previous_tenure, prior_tenure, get_tenure_diagnostics,
@@ -6513,9 +6512,7 @@ class TasksCog(commands.Cog):
             return
         if not guild.chunked:
             await guild.chunk()
-        await self.refresh_ingame_chat_spellings(guild, memberships)
         counts = {}
-        recovered = 0
         for did, rsn, pid in links:
             member = guild.get_member(did)
             if member is None:
@@ -6528,63 +6525,14 @@ class TasksCog(commands.Cog):
                     entry = find_primary_wom_membership(name, player_id, memberships)
                     if entry is not None:
                         player = entry["player"]
-                        if player_id == pid and name == rsn:
-                            recovered += recover_staff_confirmed(conn.cursor(), guild.id, did, player)
-                            recovered += recover_cached_primary(conn.cursor(), guild.id, did, player)
                         spellings[player.get("id")] = resolve_rsn_spelling(
                             conn.cursor(), guild.id, did, player, name)
             outcome = await self._sync_nickname_only(
                 member, council_role, rsn, pid, memberships, alts.get(did, ()),
                 spellings=spellings)
             counts[outcome] = counts.get(outcome, 0) + 1
-        logger.info("Hourly Novus nickname-only pass guild=%s links=%s recovered=%s outcomes=%s",
-                    guild.id, len(links), recovered, counts)
-
-    async def refresh_ingame_chat_spellings(self, guild, memberships):
-        """Read bounded history of the configured clan-chat bridge, not chat text."""
-        channel = guild.get_channel(1534965733077946520)
-        if channel is None:
-            logger.info("Novus in-game chat feed unavailable")
-            return
-        by_name = {}
-        duplicates = set()
-        for entry in memberships:
-            player = entry.get("player", {})
-            name = sanitize_rsn(player.get("username") or "").casefold()
-            if not name or player.get("id") is None:
-                continue
-            if name in by_name and by_name[name]["id"] != player["id"]:
-                duplicates.add(name)
-            by_name[name] = player
-        # The channel is the staff-designated feed. Require one webhook source
-        # (or an explicitly configured ID) and never parse arbitrary message text.
-        expected = os.getenv("NOVUS_CLAN_CHAT_WEBHOOK_ID", "").strip()
-        candidates = {}
-        try:
-            async for message in channel.history(limit=500):
-                if not message.webhook_id or (expected and str(message.webhook_id) != expected):
-                    continue
-                sender = getattr(message.author, "name", "")
-                if not re.fullmatch(r"[A-Za-z0-9 _-]{1,12}", sender or ""):
-                    continue
-                name = sanitize_rsn(sender).casefold()
-                if name in duplicates or name not in by_name:
-                    continue
-                records = candidates.setdefault(message.webhook_id, {})
-                records.setdefault(name, (sender, message.created_at.isoformat()))
-        except discord.HTTPException:
-            logger.warning("Novus clan-chat feed history unavailable")
-            return
-        if len(candidates) != 1:
-            logger.info("Novus clan-chat sender format not verified: matching_webhooks=%s", len(candidates))
-            return
-        webhook_id, records = next(iter(candidates.items()))
-        changed = 0
-        with sqlite3.connect("wom_multi.db") as conn:
-            for name, (sender, stamp) in records.items():
-                changed += save_feed_spelling(conn.cursor(), guild.id, by_name[name], sender, stamp)
-        logger.info("Novus clan-chat spellings: webhook=%s matched=%s saved=%s",
-                    webhook_id, len(records), changed)
+        logger.info("Hourly Novus nickname-only pass guild=%s links=%s outcomes=%s",
+                    guild.id, len(links), counts)
 
     @tasks.loop(hours=2)
     async def history_backfill_loop(self):
