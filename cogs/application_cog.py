@@ -3,6 +3,7 @@ import asyncio
 import datetime
 from zoneinfo import ZoneInfo
 import json
+import io
 import logging
 import re
 import sqlite3
@@ -121,6 +122,17 @@ def set_gear_review(channel_id, message_id, reviewer_id):
 def gear_status(reviewer_id):
     return f"{check()} **Gear requirement met** (verified by <@{reviewer_id}>)" if reviewer_id else "▫️ Gear verification pending"
 
+def discord_gear_url(embed):
+    for url in (embed.image.url, getattr(embed.image,"proxy_url",None)):
+        if not url:
+            continue
+        parts=urlsplit(url)
+        filename=unquote(parts.path.rsplit("/",1)[-1])
+        if parts.scheme=="https" and parts.hostname in ("cdn.discordapp.com","media.discordapp.net") and parts.path.startswith("/attachments/") and re.fullmatch(r"gear-\d+-\d+\.[a-zA-Z0-9]{1,5}",filename):
+            return url,filename
+    return None,None
+
+
 def restore_gear_image_references(embeds, attachments):
     """Keep uploaded images embedded after Discord converts attachment URLs to CDN URLs."""
     paths = {unquote(urlsplit(a.url).path): a.filename for a in attachments if a.url}
@@ -135,6 +147,10 @@ def restore_gear_image_references(embeds, attachments):
                 restored += 1
             continue
         filename = paths.get(unquote(urlsplit(url).path))
+        if not filename:
+            _, candidate = discord_gear_url(embed)
+            if candidate and sum(a.filename==candidate for a in attachments)==1:
+                filename=candidate
         if filename:
             embed.set_image(url=f"attachment://{filename}")
             restored += 1
@@ -914,8 +930,15 @@ class ApplicationCog(commands.Cog):
             if details:
                 restored = restore_gear_image_references(details, message.attachments)
                 if restored != sum(bool(e.image.url) for e in details):
-                    raise RuntimeError("Cannot safely retain all application gear images")
-                attachments = list(message.attachments)
+                    # Do not clear hidden attachments when Discord omits their metadata.
+                    if message.attachments or not all(discord_gear_url(e)[1] for e in details if e.image.url):
+                        raise RuntimeError("Cannot safely retain all application gear images")
+                    for e in details:
+                        _,filename=discord_gear_url(e)
+                        if filename:
+                            e.set_image(url=f"attachment://{filename}")
+                else:
+                    attachments = list(message.attachments)
         if details:
             submission_line = submission_line or application_submission_line(*message.embeds, *details)
         embeds = combined_application_embeds(eligibility, details, submission_line)
@@ -930,7 +953,7 @@ class ApplicationCog(commands.Cog):
         actual = sorted(a.filename for a in confirmed.attachments)
         details = [e.copy() for e in confirmed.embeds[1:]]
         if actual != sorted(expected_filenames) or restore_gear_image_references(details, confirmed.attachments) != len(expected_filenames):
-            raise RuntimeError("Combined gear evidence readback mismatch")
+            raise RuntimeError("Combined gear evidence readback mismatch (expected %s attachments, got %s)" % (len(expected_filenames),len(actual)))
         return confirmed
 
     async def separate_test_report(self, channel, row):
@@ -1462,8 +1485,15 @@ class ApplicationCog(commands.Cog):
             raise RuntimeError("Legacy application details ownership mismatch")
         details = [e.copy() for e in original.embeds]
         images = list(original.attachments)
-        if not images or restore_gear_image_references(details, images) != len(images):
-            raise RuntimeError("Legacy gear evidence cannot be safely copied")
+        restored=restore_gear_image_references(details, images)
+        evidence=[e for e in details if e.image.url]
+        if not evidence or len(evidence)>4:
+            raise RuntimeError("Legacy gear evidence missing or invalid")
+        use_attachments=bool(images) and restored==len(images)==len(evidence)
+        if not use_attachments:
+            logger.info("Legacy gear fallback channel=%s attachments=%s embeds=%s matched=%s",channel.id,len(images),len(evidence),restored)
+            details=[e.copy() for e in original.embeds]
+            evidence=[e for e in details if e.image.url]
         if report.attachments and not (len(report.embeds)>1 and report.embeds[1].title in DETAILS_TITLES):
             raise RuntimeError("Report contains unrelated attachments")
         row = get_report(channel.id)
@@ -1483,17 +1513,36 @@ class ApplicationCog(commands.Cog):
         card.set_field_at(index,name="Application Status",value=value,inline=False)
         files=[]
         try:
-            for image in images:
-                files.append(await asyncio.wait_for(image.to_file(filename=image.filename),timeout=30))
+            if use_attachments:
+                for image in images:
+                    files.append(await asyncio.wait_for(image.to_file(filename=image.filename),timeout=30))
+            else:
+                limit=min(getattr(channel.guild,"filesize_limit",10*1024*1024),10*1024*1024)
+                total_size=0
+                for embed in evidence:
+                    url,filename=discord_gear_url(embed)
+                    if not url:
+                        raise RuntimeError("Legacy gear image has no trusted Discord attachment URL")
+                    async with self.bot.http_session.get(url,timeout=30,allow_redirects=False) as response:
+                        if response.status!=200 or not response.headers.get("Content-Type","").startswith("image/"):
+                            raise RuntimeError("Legacy gear image download failed")
+                        data=await response.content.read(limit+1)
+                        if not data or len(data)>limit or not response.content.at_eof():
+                            raise RuntimeError("Legacy gear image exceeds migration limit")
+                    total_size+=len(data)
+                    if total_size>25*1024*1024:
+                        raise RuntimeError("Legacy gear images exceed migration limit")
+                    files.append(discord.File(io.BytesIO(data),filename=filename))
+                    embed.set_image(url=f"attachment://{filename}")
             await self.edit_application_report(report, card, details=details, attachments=files, submission_line=line,
                 view=ApplicationView(self,row[1],verified=bool(reviewer),approved=bool(approval),submitted=True,separate_prompt=bool(get_form_prompt(channel.id)),trial=any(f.name=="Trial Member Graduation" for f in card.fields)))
-            await self.confirm_combined_application(channel, report_id, [a.filename for a in images])
+            await self.confirm_combined_application(channel, report_id, [a.filename for a in files])
             move_form_submission(channel.id, report_id, original.id)
             try:
                 await original.delete()
             except discord.HTTPException:
                 logger.warning("Combined application saved; legacy details removal failed channel=%s details=%s",channel.id,original.id)
-            logger.info("Application combined in place channel=%s report=%s old_details=%s gear_images=%s",channel.id,report_id,original.id,len(images))
+            logger.info("Application combined in place channel=%s report=%s old_details=%s gear_images=%s",channel.id,report_id,original.id,len(files))
         finally:
             for file in files:
                 file.close()
