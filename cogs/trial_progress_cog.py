@@ -94,6 +94,12 @@ def raidtrial_review_text(vouch_count):
         return f"**Vouch requirement met**\n{REVIEW_LINK}"
     return None
 
+def remove_section_counts(content):
+    """Keep pathway headings concise, without changing the overall summary."""
+    names=r"KC Requirements|Raids Prep Program|Raid Trial|Pending Classification"
+    content=re.sub(rf"(?m)^(### (?:{names})) [·•] \d+$",r"\1",content)
+    return re.sub(rf"(?m)^(\*\*(?:{names})) [·•] \d+(\*\*)$",r"\1\2",content)
+
 def place_membership_links(content):
     """Move explicit eligibility links beside names; never infer from live data."""
     lines=content.split("\n")
@@ -298,7 +304,7 @@ class TrialProgressCog(commands.Cog):
             return
         if msg.created_at.astimezone(ET).date().isoformat()!=day or msg.attachments:
             return
-        styled=style_progress(place_membership_links(msg.content),self.progress_emojis)
+        styled=style_progress(remove_section_counts(place_membership_links(msg.content)),self.progress_emojis)
         if styled!=msg.content:
             await msg.edit(content=styled,allowed_mentions=discord.AllowedMentions.none())
             logger.info("Novus trial progress styling updated message=%s day=%s",msg.id,day)
@@ -323,7 +329,7 @@ class TrialProgressCog(commands.Cog):
                 if msg.attachments:
                     logger.info("Trial historical restyle skipped attachment report message=%s",msg.id)
                     continue
-                updated=place_membership_links(msg.content)
+                updated=remove_section_counts(place_membership_links(msg.content))
                 old=f"-# {legacy_marker(day)} • Mondays & Thursdays, 5 PM ET"
                 new=f"-# {legacy_marker(day)} • Sundays & Thursdays, 2 PM ET"
                 updated="\n".join(report_footer(day) if line in (old,new) else line for line in updated.splitlines())
@@ -421,7 +427,7 @@ class TrialProgressCog(commands.Cog):
             content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"
             for key,entries in sections.items():
                 if entries:
-                    content+=f"\n### {headings[key]} · {len(entries)}\n"+"\n\n".join(entries)+"\n"
+                    content+=f"\n### {headings[key]}\n"+"\n\n".join(entries)+"\n"
             content+=f"\n{footer}"
             content=style_progress(content,self.progress_emojis)
             # Don't truncate member mentions or progress. Rare larger reports
