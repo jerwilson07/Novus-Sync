@@ -4,7 +4,7 @@ import logging
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from discord import app_commands
 from novus_logging import RailwayFormatter, report_interaction_error, start_logged_task
@@ -65,6 +65,27 @@ class BrandingTests(unittest.TestCase):
         self.assertEqual(branded_title("Novus Membership • Account Verification"),
                          "Novus Membership • Account Verification")
 
+
+class InteractionRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_deferred_failure_resolves_thinking(self):
+        import discord
+        from novus_logging import handle_interaction_error
+        edit=AsyncMock()
+        i=SimpleNamespace(id=1,guild_id=2,channel_id=3,
+            response=SimpleNamespace(is_done=lambda:True,type=discord.InteractionResponseType.deferred_channel_message),
+            edit_original_response=edit)
+        with patch("novus_logging.alert_staff",new=AsyncMock()):
+            await handle_interaction_error(i,RuntimeError("test"),"submission")
+            await asyncio.sleep(0)
+        edit.assert_awaited_once()
+        self.assertIn("may have been saved",edit.call_args.kwargs["content"])
+
+    async def test_none_view_is_omitted(self):
+        from novus_logging import notice
+        send=AsyncMock(return_value=None)
+        i=SimpleNamespace(followup=SimpleNamespace(send=send))
+        await notice(i,True,"Saved.",ephemeral=True,view=None)
+        self.assertNotIn("view",send.call_args.kwargs)
 
 if __name__ == "__main__":
     unittest.main()

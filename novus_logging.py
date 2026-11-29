@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import sys
+import time
 
 import discord
 from discord import app_commands
@@ -13,6 +14,8 @@ from discord import app_commands
 _URL_QUERY = re.compile(r"""(https?://[^\s"'<>?]+)\?[^\s"'<>]*""")
 _SECRET_NAMES = ("DISCORD_TOKEN", "DISCORD_BOT_TOKEN", "WOM_API_KEY", "DATABASE_URL")
 _TASKS = set()
+_ALERT_COOLDOWN = {}
+_ALERT_WINDOW = 3600
 
 
 def _redact(value):
@@ -69,15 +72,60 @@ def report_interaction_error(interaction, error, action):
     logger.error(context, *args, exc_info=(type(cause), cause, cause.__traceback__))
 
 
+async def alert_staff(action, error):
+    """Throttled, non-sensitive alerts to the verified private Novus mod channel."""
+    client = _UI_CLIENT
+    if client is None or not client.is_ready():
+        return
+    guild = client.get_guild(_NOVUS_GUILD)
+    channel = guild.get_channel(1532835276567613531) if guild else None
+    if not isinstance(channel, discord.TextChannel) or channel.name != "mod-chat":
+        return
+    if channel.permissions_for(guild.default_role).view_channel or not guild.me:
+        return
+    if not channel.permissions_for(guild.me).send_messages:
+        return
+    kind=type(getattr(error,"original",error)).__name__
+    key=(action,kind)
+    now=time.monotonic()
+    if now-_ALERT_COOLDOWN.get(key,-_ALERT_WINDOW) < _ALERT_WINDOW:
+        return
+    _ALERT_COOLDOWN[key]=now
+    try:
+        await channel.send(
+            f"⚠️ **{client.user.name} · Runtime error**\n`{action}` · `{kind}`\nCheck Railway logs for details.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except discord.HTTPException:
+        logging.getLogger("novus.interactions").warning("Staff error alert could not be delivered")
+
+async def handle_interaction_error(interaction,error,action):
+    report_interaction_error(interaction,error,action)
+    if isinstance(error,(app_commands.CheckFailure,app_commands.TransformerError,
+                         app_commands.CommandNotFound,app_commands.CommandSignatureMismatch)):
+        return
+    # A failure might occur after saving. Never advise an unconditional retry.
+    message="Something went wrong. Your action may have been saved; check its status before retrying."
+    try:
+        if not interaction.response.is_done():
+            await interaction.response.send_message(message,ephemeral=True)
+        elif interaction.response.type == discord.InteractionResponseType.deferred_channel_message:
+            await interaction.edit_original_response(content=message,view=None)
+        else:
+            await interaction.followup.send(message,ephemeral=True)
+    except (discord.HTTPException,TypeError):
+        logging.getLogger("novus.interactions").warning("Could not deliver interaction error response")
+    start_logged_task(alert_staff(action,error),name="novus-staff-error-alert")
+
 class LoggedCommandTree(app_commands.CommandTree):
     async def on_error(self, interaction, error):
         command = interaction.command
-        report_interaction_error(interaction, error, getattr(command, "qualified_name", "slash command"))
+        await handle_interaction_error(interaction, error, getattr(command, "qualified_name", "slash command"))
 
 
 class _ViewLogging:
     async def on_error(self, interaction, error, item):
-        report_interaction_error(interaction, error, f"{type(self).__name__}.{type(item).__name__}")
+        await handle_interaction_error(interaction, error, f"{type(self).__name__}.{type(item).__name__}")
 
 
 class LoggedView(_ViewLogging, discord.ui.View):
@@ -86,7 +134,7 @@ class LoggedView(_ViewLogging, discord.ui.View):
 
 class LoggedModal(discord.ui.Modal):
     async def on_error(self, interaction, error):
-        report_interaction_error(interaction, error, type(self).__name__)
+        await handle_interaction_error(interaction, error, type(self).__name__)
 
 
 def start_logged_task(coro, *, name):
@@ -103,6 +151,8 @@ def start_logged_task(coro, *, name):
                 "Background task failed | task=%s", completed.get_name(),
                 exc_info=(type(error), error, error.__traceback__),
             )
+            if name != "novus-staff-error-alert":
+                start_logged_task(alert_staff(name,error),name="novus-staff-error-alert")
 
     task.add_done_callback(done)
     return task
@@ -137,6 +187,8 @@ async def _dismiss_private(message):
 
 async def notice(interaction, followup, *args, **kwargs):
     """Auto-dismiss only short plain private messages, never views or evidence."""
+    if kwargs.get("view") is None:
+        kwargs.pop("view",None)
     content = args[0] if args else kwargs.get("content")
     transient = (
         kwargs.get("ephemeral") is True
