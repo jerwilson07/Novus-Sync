@@ -22,6 +22,7 @@ COUNCIL = {1532829195657285843,1532830356875513906}
 ET = ZoneInfo("America/New_York")
 UTC = dt.timezone.utc
 RANKS = ["squire","duellist","inquisitor","expert","knight","paladin"]
+STAFF_REPORT_RANKS = ((1532829195657285843,"founder"),(1532830356875513906,"council"),(1532830960062693396,"moderator"),(1533587986204069908,"trial moderator"))
 DIARY = {"challenger","vanguard","paragon"}
 BOSSES = set("""abyssal_sire alchemical_hydra amoxliatl araxxor artio barrows_chests brutus bryophyta callisto calvarion cerberus chambers_of_xeric chambers_of_xeric_challenge_mode chaos_elemental chaos_fanatic commander_zilyana corporeal_beast crazy_archaeologist dagannoth_prime dagannoth_rex dagannoth_supreme deranged_archaeologist doom_of_mokhaiotl duke_sucellus general_graardor giant_mole grotesque_guardians hespori kalphite_queen king_black_dragon kraken kreearra kril_tsutsaroth lunar_chests mad_angel maggot_king mimic nex nightmare phosanis_nightmare obor phantom_muspah sarachnis scorpia scurrius shellbane_gryphon skotizo sol_heredit spindel tempoross the_gauntlet the_corrupted_gauntlet the_fractured_archive the_hueycoatl the_leviathan the_royal_titans the_whisperer theatre_of_blood theatre_of_blood_hard_mode thermonuclear_smoke_devil tombs_of_amascut tombs_of_amascut_expert tzkal_zuk tztok_jad vardorvis venenatis vetion vorkath wintertodt yama zalcano zulrah""".split())
 RAID_METRICS = dict(RAIDS + (("ToA Normal","tombs_of_amascut"),))
@@ -68,6 +69,18 @@ def full(member):
 def rank(member):
     names=roles(member)
     return next((r for r in reversed(RANKS) if r in names),None)
+
+def reporting_rank(member):
+    """Report a real tenure or staff role; never invent a tenure rank."""
+    tenure=rank(member)
+    if tenure:
+        return tenure
+    ids={r.id for r in member.roles}
+    return next((label for role_id,label in STAFF_REPORT_RANKS if role_id in ids),"member")
+
+def report_rank_pairs(counts):
+    extras=[label for _,label in STAFF_REPORT_RANKS]+["member"]
+    return [(r.title(),counts.get(r,0)) for r in RANKS]+[(r.title(),counts[r]) for r in extras if counts.get(r,0)]
 def month_start(value):
     return value.astimezone(ET).replace(day=1,hour=0,minute=0,second=0,microsecond=0)
 def previous_month(value):
@@ -523,7 +536,7 @@ class CouncilAnalyticsCog(commands.Cog):
             rp["role_awards"]=dict(Counter(tier for wid,tier in query("SELECT wom_id,tier FROM runeprofile_ca_awards WHERE awarded_at>=? AND awarded_at<?",(stamp(start),stamp(end))) if wid in primary_owners))
         else:
             rp["role_awards"]={}
-        rank_counts=Counter(rank(m) or "unranked" for m in members.values())
+        rank_counts=Counter(reporting_rank(m) for m in members.values())
         label=lambda t:t.astimezone(ET).strftime("%b %d, %Y")
         # End is exclusive for the calendar report.
         period=f"{label(start)} to {label(end if lifetime else end-dt.timedelta(seconds=1))}"
@@ -571,7 +584,7 @@ class CouncilAnalyticsCog(commands.Cog):
         field("Member Achievements",f"**Observed first-KC transitions (0 to 1+):** Inferno {first['tzkal_zuk']:,} / Colosseum {first['sol_heredit']:,}" if covered_accounts else "**First-KC transitions:** unavailable")
         last=embed.fields[-1].value
         embed.set_field_at(len(embed.fields)-1,name="Member Achievements",value=last+f"\n**PvM Diary role awards:** {sum(diary.values())} observed\n**Approved PBs:** Separate bot data unavailable\nFirst-KC counts are lower bounds, not a complete achievement history.",inline=False)
-        field("Tenure Progression",f"**Observed promotions:** {sum(promo.values())}"+("" if complete else " (partial history)")+"\n**Current ranks:** "+" • ".join(f"{r.title()} {rank_counts[r]}" for r in RANKS)+f"\nNo tenure rank: {rank_counts['unranked']}")
+        field("Tenure Progression",f"**Observed promotions:** {sum(promo.values())}"+("" if complete else " (partial history)")+"\n**Current ranks:** "+" • ".join(f"{label} {count}" for label,count in report_rank_pairs(rank_counts))+(f"\nMember-only roles to review: {rank_counts['member']}" if rank_counts["member"] else ""))
         engagement=(f"**Members with positive boss/raid gains:** {pct(len(active_players),len(measured_members))}\n**No positive observed gains:** {len(measured_members-active_players)}\n**No comparable data:** {len(set(members)-measured_members)}\n**Account coverage:** {len(covered_accounts)}/{len(owners)} linked accounts" if covered_accounts else "WOM gain coverage unavailable.")
         field("Member Engagement",engagement)
         metrics={"full":len(end_set) if end_set is not None else None,"raid_kc":raid_total if covered_accounts else None,"activity_members":len(active_players) if covered_accounts else None,"measured":len(measured_members),"coverage_accounts":len(covered_accounts),"owners":len(owners),"joins":kinds["joined"] if complete else None,"departures":kinds["departed"] if complete else None,"approved":approved if complete else None,"trial_passed":passed if complete and not unknown else None}
@@ -784,8 +797,8 @@ def render_dashboards(d):
         bar("Current membership",[("Full members",d["full"]),("Trial members",d["trial"]),("WOM accounts",d["wom"]),("Linked members",d["linked"])]),
         bar("WOM account movements",[("Joined",d["wom_joins"]),("Left",d["wom_leaves"])],GREEN) if d["wom_complete"] or d["wom_joins"] or d["wom_leaves"] else None,
         bar("Current tenure (days)",[("Mean",statistics.mean(d["tenures"])),("Median",statistics.median(d["tenures"]))],GOLD) if d["tenures"] else None,
-        bar("Current tenure ranks",[(r.title(),d["ranks"].get(r,0)) for r in RANKS]+[("Unranked",d["ranks"].get("unranked",0))],GREEN),
-        ],"Account movement counts are not unique member joins or departures.")
+        bar("Current membership ranks",report_rank_pairs(d["ranks"]),GREEN),
+        ],"Member-only indicates missing tenure/staff role; movement counts are accounts, not people." if d["ranks"].get("member") else "Account movement counts are not unique member joins or departures.")
     board("recruitment","Recruitment & trials","Tracked application and trial outcomes",[
         bar("Classified recruitment",[("Applications",d["opened"]),("Approvals",d["approved"])]) if d["opened"] or d["approved"] or d["complete"] else None,
         bar("Observed trial outcomes",[("Active",d["active"]),("Vouch graduation",d["passed"] or (0 if d["complete"] else None)),("Other pathway",d["other"] or (0 if d["complete"] else None)),("Unclassified",d["unknown"] or (0 if d["complete"] else None)),("Closed",d["departed"] or (0 if d["complete"] else None))]),
