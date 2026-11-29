@@ -7,7 +7,7 @@ class CouncilTrendTests(unittest.TestCase):
     def test_report_rank_labels_use_actual_roles(self):
         def member(*roles):
             return SimpleNamespace(roles=[SimpleNamespace(id=i,name=n) for i,n in roles])
-        self.assertEqual(reporting_rank(member((1,"Member"),(2,"Squire"))),"squire")
+        self.assertEqual(reporting_rank(member((1534651761246212238,"Member"),(1532834507705684170,"Renamed Squire"))),"squire")
         self.assertEqual(reporting_rank(member((1,"Member"),(1532829195657285843,"Founder"))),"founder")
         self.assertEqual(reporting_rank(member((1,"Member"),(1532830356875513906,"Renamed staff role"))),"council")
         self.assertEqual(reporting_rank(member((1,"Member"))),"member")

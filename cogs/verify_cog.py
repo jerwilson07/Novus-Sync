@@ -11,8 +11,9 @@ from discord import app_commands
 from discord.ext import commands
 
 from common import CLAN_FRIEND_ROLE_ID, sanitize_rsn
+from novus_roles import ROLE_IDS, TENURE_IDS, canonical_role_names
 from cogs.tasks_cog import (
-    NOVUS_GUILD_ID, NOVUS_COMMAND_ROLE_IDS, NOVUS_TENURE_ROLES,
+    NOVUS_GUILD_ID, NOVUS_COMMAND_ROLE_IDS,
     NOVUS_MOD_CHAT_CHANNEL_ID,
 )
 
@@ -20,10 +21,10 @@ logger = logging.getLogger("WOMBot")
 
 
 def unique_role(guild, name):
-    matches = [r for r in guild.roles if r.name.casefold() == name.casefold()]
-    if len(matches) != 1:
-        raise ValueError(f"Expected exactly one Discord role named {name}.")
-    return matches[0]
+    role = guild.get_role(ROLE_IDS[name.casefold()])
+    if role is None:
+        raise ValueError(f"Configured Novus role {name} is missing. Contact staff.")
+    return role
 
 
 def parse_rsn(value):
@@ -160,7 +161,7 @@ class VerifyCog(commands.Cog):
                     await notice(interaction, True, "Your saved primary account differs from the submitted RSN. If you changed your in-game name, allow WOM to update your link first. To switch primary accounts, contact staff.", ephemeral=True)
                     return
                 was_verified = verified in member.roles
-                role_names = {role.name.strip().casefold() for role in member.roles}
+                role_names = canonical_role_names(member)
                 if member.nick != nickname:
                     await member.edit(nick=nickname, reason="Novus /rsn")
                 if verified not in member.roles:
@@ -391,7 +392,7 @@ class VerifyCog(commands.Cog):
             add = []
             if not already:
                 add.append(full)
-            if not any(r.name.strip().casefold() in NOVUS_TENURE_ROLES for r in member.roles):
+            if not any(r.id in TENURE_IDS for r in member.roles):
                 add.append(squire)
             if add:
                 await member.add_roles(*add, reason=f"Novus approval by {actor.id}")

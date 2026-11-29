@@ -14,6 +14,7 @@ import discord
 from discord.ext import commands, tasks
 from common import has_novus_member_role, has_non_clan_role, find_primary_wom_membership
 from cogs.tasks_cog import build_wom_headers, get_membership_joined_at
+from novus_roles import canonical_role_names
 from cogs.application_cog import GUILD, TEST_CHANNEL, RAIDS, PATHWAYS
 
 logger = logging.getLogger("WOMBot")
@@ -63,7 +64,7 @@ def init():
         conn.execute("CREATE TABLE IF NOT EXISTS council_application_origins (channel_id INTEGER PRIMARY KEY, applicant_id INTEGER, origin TEXT NOT NULL, recorded_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS council_monthly_reports (report_key TEXT PRIMARY KEY, message_id INTEGER NOT NULL, metrics_json TEXT NOT NULL, sent_at TEXT NOT NULL)")
 def roles(member):
-    return {r.name.strip().casefold() for r in member.roles}
+    return canonical_role_names(member)
 def full(member):
     return bool(member and not member.bot and has_novus_member_role(member))
 def rank(member):

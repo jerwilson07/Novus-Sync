@@ -81,10 +81,15 @@ PROTECTED_NON_TENURE_ROLE_NAMES = frozenset({
     "member", "trial member", "moderator", "trial moderator", "council",
     "founder", "verified", "clan friend",
     "master", "grandmaster", "master ca", "grandmaster ca",
+    "event coordinator", "raid elder", "infernal", "challenger", "vanguard", "paragon",
 })
 PROTECTED_NON_TENURE_ROLE_IDS = frozenset({
     COUNCIL_ROLE_ID, MODERATOR_ROLE_ID, TRIAL_MOD_ROLE_ID, 1532829195657285843,
     1537939642366828574, 1537939595977695315,
+    1555579727031435436, 1558352664167972864, 1572838827796463707,
+    1537939415429546045, 1537939281409081354, 1537939200295444540,
+    1534651761246212238, 1533946244018344016, 1533530993393401989,
+    1534581044274270388,
 })
 
 
