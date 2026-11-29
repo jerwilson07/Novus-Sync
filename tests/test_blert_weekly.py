@@ -61,6 +61,19 @@ class BlertWeeklyTests(unittest.TestCase):
         self.assertEqual(data["groups"]["Doom of Mokhaiotl"]["attempts"],1)
         self.assertEqual(data["totals"]["attempts"],0)
         self.assertEqual(data["recorded_members"],1)
+    def test_coverage_label_is_concise(self):
+        from types import SimpleNamespace
+        start=dt.datetime(2026,11,22,17,tzinfo=dt.timezone.utc)
+        end=start+dt.timedelta(days=7)
+        data=summarize([],{},start,end)
+        data.update(scanned=138,accounts=138,failed=0,recorded_members=24,full_members=126)
+        guild=SimpleNamespace(icon=SimpleNamespace(url="https://example.com/icon.png"))
+        embed=report_embed(guild,None,data,start,end,True,"preview")
+        coverage=next(f.value for f in embed.fields if f.name=="◈  BLERT COVERAGE")
+        self.assertIn("24/126",coverage)
+        self.assertIn("19.0%",coverage)
+        self.assertIn("Unique members with recorded encounters this week.",coverage)
+        self.assertNotIn("plugin installs",coverage)
     def test_sunday_noon_boundary(self):
         t=dt.datetime(2026,11,29,11,tzinfo=ET)
         self.assertEqual(weekly_boundary(t).day,22)

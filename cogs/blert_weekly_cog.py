@@ -23,7 +23,7 @@ BASE="https://blert.io/api/v1/challenges"
 MODES={(1,11):"ToB",(1,12):"ToB HM",(7,40):"TFA"}
 SOLO_MODES={(4,0):"Colosseum",(5,0):"Inferno",(6,0):"Doom of Mokhaiotl"}
 ALL_MODES={**MODES,**SOLO_MODES}
-PREVIEW_REVISION="supported-only-v6"
+PREVIEW_REVISION="blert-coverage-v7"
 PREVIEW_KEY="blert-council-preview-2026-11-29-v1"
 # General-chat scheduling remains disabled until Council approves the preview.
 LIVE_ENABLED=False
@@ -151,7 +151,7 @@ def report_embed(guild,bot,metrics,start,end,preview,key):
     if "recorded_members" in metrics and "full_members" in metrics:
         n,d=metrics["recorded_members"],metrics["full_members"]
         qualifier="At least " if metrics["failed"] else ""
-        embed.add_field(name="◈  RECORDING COVERAGE",value=f'{qualifier}**{n}/{d}** Novus members · **{percent(n,d)}**\n-# Members appearing in recorded raids or solo PvM, not plugin installs.',inline=False)
+        embed.add_field(name="◈  BLERT COVERAGE",value=f'{qualifier}**{n}/{d}** Novus members · **{percent(n,d)}**\n-# Unique members with recorded encounters this week.',inline=False)
     coverage=f'Blert full recordings · {metrics["scanned"]}/{metrics["accounts"]} RSNs checked'
     if metrics["failed"]:coverage+=" · Partial coverage"
     marker="Preview" if preview else "Week "+end.astimezone(ET).date().isoformat()
@@ -206,7 +206,7 @@ class BlertWeeklyCog(commands.Cog):
                     return
         if existing:
             with closing(db()) as conn:
-                previous_ready=conn.execute("SELECT 1 FROM blert_report_revisions WHERE report_key=? AND revision='all-encounters-v5'",(key,)).fetchone()
+                previous_ready=conn.execute("SELECT 1 FROM blert_report_revisions WHERE report_key=? AND revision IN ('all-encounters-v5','supported-only-v6')",(key,)).fetchone()
             if previous_ready and all(k in prior for k in ("period_start","period_end","recorded_members","full_members","groups","totals","failed")):
                 council=self.bot.get_cog("CouncilAnalyticsCog")
                 if not council or council.council_channel(guild)!=channel:raise RuntimeError("Council privacy changed")
@@ -216,7 +216,7 @@ class BlertWeeklyCog(commands.Cog):
                     raise RuntimeError("Blert preview revision readback mismatch")
                 with closing(db()) as conn,conn:
                     conn.execute("INSERT OR IGNORE INTO blert_report_revisions VALUES (?,?)",(key,PREVIEW_REVISION))
-                logger.info("Blert supported-only preview revised in place message=%s",existing.id)
+                logger.info("Blert coverage preview revised in place message=%s",existing.id)
                 return
         eligible=full_member_ids(guild)
         names=roster_names(guild,eligible)
