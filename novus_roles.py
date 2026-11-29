@@ -24,6 +24,12 @@ ROLE_IDS = {
     "master": 1537939642366828574,
     "grandmaster": 1537939595977695315,
 }
+GUILD_ID = 1532817291048124466
+MOD_CHAT_ID = 1532835276567613531
+TRIAL_HUB_ID = 1544747251983843349
+APPLICATION_CATEGORY_ID = 1560643746188632205
+STAFF_IDS = frozenset(ROLE_IDS[name] for name in ("founder", "council", "moderator", "trial moderator"))
+
 TENURE_NAMES = ("squire", "duellist", "inquisitor", "expert", "knight", "paladin")
 TENURE_IDS = frozenset(ROLE_IDS[name] for name in TENURE_NAMES)
 ROLE_NAMES_BY_ID = {role_id: name for name, role_id in ROLE_IDS.items()}

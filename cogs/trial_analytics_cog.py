@@ -10,6 +10,7 @@ from urllib.parse import quote
 import discord
 from discord.ext import commands, tasks
 
+from novus_roles import ROLE_IDS, canonical_role_names
 from common import WOM_API_KEY, sanitize_rsn
 from cogs.application_cog import GUILD, primary_name
 
@@ -38,7 +39,7 @@ def init():
             ON trial_analytics_episodes(guild_id, discord_id) WHERE ended_at IS NULL""")
 
 def roles(member):
-    return {r.name.strip().casefold() for r in member.roles}
+    return canonical_role_names(member)
 
 def active(member_id):
     with closing(db()) as conn:
@@ -203,7 +204,7 @@ class TrialAnalyticsCog(commands.Cog):
         guild=self.bot.get_guild(GUILD)
         if not guild:
             return
-        trial_roles=[r for r in guild.roles if r.name.strip().casefold()=="trial member"]
+        trial_roles=[r for r in guild.roles if r.id == ROLE_IDS["trial member"]]
         if len(trial_roles)!=1:
             return
         members={m.id:m for m in trial_roles[0].members if not m.bot}

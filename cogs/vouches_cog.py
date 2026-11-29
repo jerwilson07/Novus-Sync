@@ -10,28 +10,29 @@ from novus_logging import check, notice
 from discord import app_commands
 from discord.ext import commands
 
+from novus_roles import ROLE_IDS, MOD_CHAT_ID, STAFF_IDS
 from common import has_non_clan_role, has_novus_member_role
 
 
 logger = logging.getLogger("WOMBot")
 
-COUNCIL_ROLE_ID = 1532830356875513906
-MODERATOR_ROLE_ID = 1532830960062693396
-TRIAL_MOD_ROLE_ID = 1533587986204069908
+COUNCIL_ROLE_ID = ROLE_IDS["council"]
+MODERATOR_ROLE_ID = ROLE_IDS["moderator"]
+TRIAL_MOD_ROLE_ID = ROLE_IDS["trial moderator"]
 STAFF_ROLE_IDS = (COUNCIL_ROLE_ID, MODERATOR_ROLE_ID, TRIAL_MOD_ROLE_ID)
-NOVUS_MOD_CHAT_CHANNEL_ID = 1532835276567613531
+NOVUS_MOD_CHAT_CHANNEL_ID = MOD_CHAT_ID
 DB_FILE = "wom_multi.db"
 REQUIRED_VOUCHES = 3
 
 
 def is_staff(member: discord.Member) -> bool:
-    return any(role.id in STAFF_ROLE_IDS or role.id == 1532829195657285843 for role in getattr(member, "roles", ()))
+    return any(role.id in STAFF_IDS for role in getattr(member, "roles", ()))
 
 
 def is_trial(member: discord.Member) -> bool:
     return (
         not member.bot
-        and any(role.name.strip().casefold() == "trial member" for role in member.roles)
+        and any(role.id == ROLE_IDS["trial member"] for role in member.roles)
     )
 
 

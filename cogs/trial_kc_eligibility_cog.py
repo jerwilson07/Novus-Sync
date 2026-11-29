@@ -15,6 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from novus_roles import ROLE_IDS, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress
 from novus_logging import check, notice
@@ -22,7 +23,7 @@ from cogs.application_cog import GUILD, CATEGORY, TEST_CHANNEL, RAIDS, EXTRAS, A
 from cogs.vouches_cog import is_trial
 
 logger = logging.getLogger("WOMBot")
-HUB = 1544747251983843349
+HUB = TRIAL_HUB_ID
 ET = ZoneInfo("America/New_York")
 TITLE = "✦ Novus Trial Member Eligibility"
 
@@ -300,7 +301,7 @@ class TrialKCEligibilityCog(commands.Cog):
                         after=dt.datetime.now(dt.timezone.utc)-dt.timedelta(days=45)):
                     target = getattr(event.target,"id",None)
                     added = getattr(event.after,"roles",())
-                    if target and any(r.name.strip().casefold()=="trial member" for r in added):
+                    if target and any(r.id == ROLE_IDS["trial member"] for r in added):
                         grants.setdefault(target,event.created_at)
             except discord.HTTPException:
                 return None
@@ -337,7 +338,7 @@ class TrialKCEligibilityCog(commands.Cog):
                 return None
             expected = row["wom_id"]
             rsn = rsn or primary_name(row["rsn"])
-        if not rsn and any(r.name.strip().casefold()=="verified" for r in member.roles):
+        if not rsn and any(r.id == ROLE_IDS["verified"] for r in member.roles):
             rsn = primary_name(cached[0]) if cached else None
             rsn = rsn or primary_name(member.nick)
         # Staff confirmed this specific current trial's exact in-game name.
@@ -392,7 +393,7 @@ class TrialKCEligibilityCog(commands.Cog):
         perms = hub.permissions_for(guild.me)
         if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
             return
-        roles = [r for r in guild.roles if r.name.strip().casefold()=="trial member"]
+        roles = [r for r in guild.roles if r.id == ROLE_IDS["trial member"]]
         if len(roles)!=1:
             return
         day=dt.datetime.now(ET).date().isoformat()
@@ -507,7 +508,7 @@ class TrialKCEligibilityCog(commands.Cog):
 
     async def preview_progress(self, guild):
         """Read-only staff-requested preview. No Discord messages or role changes."""
-        trial_roles = [r for r in guild.roles if r.name.strip().casefold() == "trial member"]
+        trial_roles = [r for r in guild.roles if r.id == ROLE_IDS["trial member"]]
         if len(trial_roles) != 1:
             logger.warning("Trial progress preview: trial role unavailable")
             return
@@ -578,7 +579,7 @@ class TrialKCEligibilityCog(commands.Cog):
         with closing(db()) as conn:
             if conn.execute("SELECT 1 FROM trial_kc_weeks WHERE week=?", (week,)).fetchone():
                 return
-        trial_roles = [r for r in guild.roles if r.name.strip().casefold() == "trial member"]
+        trial_roles = [r for r in guild.roles if r.id == ROLE_IDS["trial member"]]
         if len(trial_roles) != 1:
             return
         # Recover notices if Discord accepted the message before a DB commit.

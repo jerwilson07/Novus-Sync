@@ -15,15 +15,16 @@ import discord
 from novus_logging import check, notice
 from discord.ext import commands, tasks
 
+from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress
 from cogs.vouches_cog import get_vouches, add_vouch_feedback, REQUIRED_VOUCHES, is_trial
 
 logger = logging.getLogger("WOMBot")
-GUILD = 1532817291048124466
-CATEGORY = 1560643746188632205
+GUILD = GUILD_ID
+CATEGORY = APPLICATION_CATEGORY_ID
 TEST_CHANNEL = 1575015372502081546
-STAFF = {1532829195657285843, 1532830356875513906, 1532830960062693396, 1533587986204069908}
+STAFF = STAFF_IDS
 RAIDS = (
     ("CoX", "chambers_of_xeric"),
     ("CoX CM", "chambers_of_xeric_challenge_mode"),
@@ -777,7 +778,7 @@ class ApplicationCog(commands.Cog):
             member = await channel.guild.fetch_member(member.id)
         except discord.HTTPException:
             return None, None
-        if not any(r.name.strip().casefold() == "verified" for r in member.roles):
+        if not any(r.id == ROLE_IDS["verified"] for r in member.roles):
             return None, None
         with closing(db()) as conn:
             saved = conn.execute("SELECT rsn FROM links WHERE guild_id=? AND discord_id=?", (channel.guild.id, member.id)).fetchone()
@@ -1075,7 +1076,7 @@ class ApplicationCog(commands.Cog):
             if applicant_id and not test:
                 try:
                     member = await channel.guild.fetch_member(applicant_id)
-                    role_names = {role.name.strip().casefold() for role in member.roles}
+                    role_names = canonical_role_names(member)
                     origin = "existing" if "member" in role_names else ("trial" if "trial member" in role_names else "new")
                     with closing(db()) as conn, conn:
                         conn.execute("CREATE TABLE IF NOT EXISTS council_application_origins (channel_id INTEGER PRIMARY KEY, applicant_id INTEGER, origin TEXT NOT NULL, recorded_at TEXT NOT NULL)")

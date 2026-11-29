@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import discord
 from discord.ext import commands,tasks
+from novus_roles import ROLE_IDS
 from cogs.application_cog import GUILD,EXTRAS,RAIDS
 from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB
 from cogs.vouches_cog import is_trial,get_vouches
@@ -234,7 +235,7 @@ class TrialProgressCog(commands.Cog):
                 await guild.chunk(cache=True)
             if not guild.chunked:
                 return
-            trial_roles=[r for r in guild.roles if r.name.strip().casefold()=="trial member"]
+            trial_roles=[r for r in guild.roles if r.id == ROLE_IDS["trial member"]]
             if len(trial_roles)!=1:
                 return
             members=[m for m in trial_roles[0].members if not m.bot and is_trial(m)]
