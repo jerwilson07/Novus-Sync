@@ -1306,7 +1306,7 @@ class TasksCog(commands.Cog):
         """One requested extra Auto-Link + SyncAll, without changing noon scheduling."""
         if datetime.datetime.now(ZoneInfo("America/New_York")).date() != datetime.date(2026, 11, 29):
             return
-        key = f"novus_extra_staff_sync_20261129_rsn_chat:{guild.id}"
+        key = f"novus_extra_staff_sync_20261129_completed_ca:{guild.id}"
         with sqlite3.connect("wom_multi.db") as conn:
             cursor = conn.cursor()
             if self._one_time_delivery_sent(cursor, key):
@@ -1329,9 +1329,17 @@ class TasksCog(commands.Cog):
         self._last_staff_report_message_ids.pop(guild.id, None)
         logger.info("Novus requested extra staff sync started guild=%s", guild.id)
         try:
+            target = await channel.fetch_message(1576557350884475084)
+            if target.author.id != self.bot.user.id or not target.embeds:
+                return
+            old_embed = discord.Embed.from_dict(target.embeds[0].to_dict())
+            if old_embed.footer.text != "Novus Sync":
+                old_embed.set_footer(text="Novus Sync")
+                await target.edit(embed=old_embed,allowed_mentions=discord.AllowedMentions.none())
+                logger.info("Novus existing staff report footer standardized message=%s",target.id)
             await self.sync_guild(
                 guild, config[0], NOVUS_MOD_CHAT_CHANNEL_ID, config[1], config[2],
-                report_label="✦ Novus Sync • Requested Auto-Link + SyncAll",
+                report_message_id=target.id,
             )
             message_id = self._last_staff_report_message_ids.get(guild.id)
             if message_id:
@@ -5630,8 +5638,9 @@ class TasksCog(commands.Cog):
         nickname_enforcement,
         dm_notifications_on,
         *,
-        report_label="Novus Noon Staff Sync",
+        report_label="Novus Sync",
         reset_names=(),
+        report_message_id=None,
     ):
         log_channel = (
             self.bot.get_channel(
@@ -5640,6 +5649,22 @@ class TasksCog(commands.Cog):
             if log_channel_id
             else None
         )
+
+        if guild.id == NOVUS_GUILD_ID and log_channel_id == NOVUS_MOD_CHAT_CHANNEL_ID:
+            # Start RuneProfile before touching WOM sync or creating the report.
+            # Retry on incomplete passes; do not post partial reports.
+            day = datetime.datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+            while datetime.datetime.now(ZoneInfo("America/New_York")).date().isoformat() == day:
+                rp = self.bot.get_cog("RuneProfileCog")
+                try:
+                    if rp and await rp.ensure_daily_audit(guild, day):
+                        break
+                except Exception:
+                    logger.exception("RuneProfile pre-sync audit failed")
+                logger.info("Novus staff sync deferred pending completed RuneProfile audit")
+                await asyncio.sleep(900)
+            else:
+                return
 
         group_data, api_status = await self.get_wom_group(
             group_id
@@ -6136,11 +6161,12 @@ class TasksCog(commands.Cog):
                 if rp:
                     ca_result = rp.promotion_report(guild, group_data.get("memberships", []))
                     ca_lines, ca_status = ca_result[:2]
-                else:
-                    logger.warning("RuneProfile audit module unavailable for staff report")
+                if not ca_status or "tenure minimum applied" not in ca_status:
+                    logger.warning("Novus staff report withheld: CA report incomplete (%s)",ca_status)
+                    return
             except Exception:
-                logger.exception("RuneProfile noon promotion section failed")
-                ca_status = "RuneProfile promotion data unavailable."
+                logger.exception("RuneProfile noon promotion section failed; staff report withheld")
+                return
 
         actionable_items = any((
             ca_lines,
@@ -6178,7 +6204,7 @@ class TasksCog(commands.Cog):
                 f"**{len(group_data.get('memberships', []))}** WOM clan accounts"
             )
 
-            embed.set_footer(text=report_label)
+            embed.set_footer(text="Novus Sync")
 
             if reset_names:
                 embed.add_field(
@@ -6414,7 +6440,15 @@ class TasksCog(commands.Cog):
                         short = field.value[:max(0, budget - 1)].rsplit("\n", 1)[0]
                         embed.set_field_at(index, name=field.name, value=short + "…", inline=False)
             try:
-                sent_message = await log_channel.send(embed=embed)
+                if report_message_id:
+                    existing = await log_channel.fetch_message(report_message_id)
+                    if existing.author.id != self.bot.user.id or not existing.embeds:
+                        logger.warning("Novus report replacement target could not be verified")
+                        return
+                    embed.timestamp = existing.embeds[0].timestamp or existing.created_at
+                    sent_message = await existing.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    sent_message = await log_channel.send(embed=embed)
                 self._last_staff_report_message_ids[guild.id] = (
                     sent_message.id
                 )

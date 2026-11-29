@@ -152,6 +152,7 @@ class RuneProfileCog(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
         self.lock=asyncio.Lock()
+        self.daily_audit_lock=asyncio.Lock()
         self._report_revision_lock=asyncio.Lock()
         init()
         self.audit.start()
@@ -814,6 +815,23 @@ class RuneProfileCog(commands.Cog):
                         message_id,len(audit["due_today"]),len(audit["overdue"]),
                         sum(bool(e.get("ca_promotion")) for e in audit["due_today"]+audit["overdue"]))
 
+    async def ensure_daily_audit(self,guild,day):
+        """Serialize the audit and awards; never report a rate-limited partial pass."""
+        async with self.daily_audit_lock:
+            with closing(db()) as conn:
+                done=conn.execute("SELECT 1 FROM runeprofile_audit_days WHERE day=?",(day,)).fetchone()
+            if not done:
+                logger.info("RuneProfile daily audit started day=%s",day)
+                await self.audit_once(guild,day)
+            with closing(db()) as conn:
+                done=conn.execute("SELECT 1 FROM runeprofile_audit_days WHERE day=?",(day,)).fetchone()
+            if not done:
+                return False
+            await self.audit_initial_awards(guild,day)
+            await self.correct_initial_awards(guild,day)
+            await self.award_verified_roles(guild,day)
+            return True
+
     @tasks.loop(minutes=30)
     async def audit(self):
         await self.bot.wait_until_ready()
@@ -821,20 +839,12 @@ class RuneProfileCog(commands.Cog):
         if not guild:
             return
         now=dt.datetime.now(ET)
-        if now.hour<8:
+        # Start at 6 AM ET (or immediately when a staff sync requests it).
+        if now.hour<6:
             return
         day=now.date().isoformat()
         try:
-            with closing(db()) as conn:
-                done=conn.execute("SELECT 1 FROM runeprofile_audit_days WHERE day=?",(day,)).fetchone()
-            if not done:
-                await self.audit_once(guild,day)
-            with closing(db()) as conn:
-                done=conn.execute("SELECT 1 FROM runeprofile_audit_days WHERE day=?",(day,)).fetchone()
-            if done:
-                await self.audit_initial_awards(guild,day)
-                await self.correct_initial_awards(guild,day)
-                await self.award_verified_roles(guild,day)
+            if await self.ensure_daily_audit(guild,day):
                 await self.requested_staff_report(guild,day)
                 await self.revise_staff_report(guild,day)
             await self.merge_requested_noon_report(guild,day)

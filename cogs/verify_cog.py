@@ -113,7 +113,7 @@ class VerifyCog(commands.Cog):
             embed.add_field(name="Reviewed by" if reviewed else "Approved by", value=actor.mention+"\n\u200b", inline=False)
             status = "Existing member • No promotion required" if reviewed else (f"{check()} Trial Member → Member" if was_trial else f"{check()} Member access granted")
             embed.add_field(name="Status", value=status, inline=False)
-            embed.set_footer(text="Novus Membership")
+            embed.set_footer(text="Novus Sync")
             logo = guild.icon or self.bot.user.display_avatar
             embed.set_thumbnail(url=logo.url)
             await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
@@ -198,7 +198,7 @@ class VerifyCog(commands.Cog):
                 url=f"https://discord.com/channels/{guild.id}/1537889319220551753",
             ))
         embed = discord.Embed(title=title, description=description, color=discord.Color.green())
-        embed.set_footer(text="Novus Membership • Account Verification")
+        embed.set_footer(text="Novus Sync")
         logo = guild.icon or self.bot.user.display_avatar
         embed.set_thumbnail(url=logo.url)
         kwargs = {"view": view} if view.children else {}
