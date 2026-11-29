@@ -1,5 +1,5 @@
 import unittest
-from cogs.application_cog import applicant_ca_context, application_research_baseline, report_embed, report_has_no_raid_data, details_status, RAIDS, EXTRAS
+from cogs.application_cog import applicant_ca_context, application_research_baseline, report_embed, report_has_no_raid_data, details_status, restore_gear_image_references, RAIDS, EXTRAS
 from rpp_progress import RPP_CA, RPP_KC
 
 class ApplicantCAContextTests(unittest.TestCase):
@@ -35,6 +35,25 @@ class ApplicantCAContextTests(unittest.TestCase):
         self.assertIn("8/8 complete",ca)
         self.assertIn("**Suggested:** RPP",guide)
         self.assertIn("staff approval",guide)
+    def test_gear_images_use_attachment_references_after_status_edit(self):
+        import discord
+        from types import SimpleNamespace
+        attachments=[
+            SimpleNamespace(filename="gear-123-1.png",url="https://cdn.discordapp.com/attachments/12/34/gear-123-1.png?ex=abc"),
+            SimpleNamespace(filename="gear-123-2.png",url="https://cdn.discordapp.com/attachments/12/35/gear-123-2.png?ex=xyz"),
+        ]
+        embeds=[
+            discord.Embed().set_image(url="https://media.discordapp.net/attachments/12/34/gear-123-1.png?width=300"),
+            discord.Embed().set_image(url=attachments[1].url),
+            discord.Embed().set_image(url="https://example.com/external.png"),
+        ]
+        self.assertEqual(restore_gear_image_references(embeds,attachments),2)
+        self.assertEqual(embeds[0].image.url,"attachment://gear-123-1.png")
+        self.assertEqual(embeds[1].image.url,"attachment://gear-123-2.png")
+        self.assertEqual(embeds[2].image.url,"https://example.com/external.png")
+        self.assertEqual(restore_gear_image_references(embeds,attachments),2)
+        self.assertEqual(len(attachments),2)
+
     def test_details_status_tracks_gear_and_approval(self):
         from novus_logging import check
         first=f"{check()} **Application submitted**"

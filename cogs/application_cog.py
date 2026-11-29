@@ -8,7 +8,7 @@ import re
 import sqlite3
 import time
 from contextlib import closing
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 import discord
 from novus_logging import check, notice, bind_novus_ui
@@ -113,6 +113,26 @@ def set_gear_review(channel_id, message_id, reviewer_id):
 
 def gear_status(reviewer_id):
     return f"{check()} **Gear requirement met** (verified by <@{reviewer_id}>)" if reviewer_id else "▫️ Gear verification pending"
+
+def restore_gear_image_references(embeds, attachments):
+    """Keep uploaded images embedded after Discord converts attachment URLs to CDN URLs."""
+    paths = {unquote(urlsplit(a.url).path): a.filename for a in attachments if a.url}
+    filenames = {a.filename for a in attachments}
+    restored = 0
+    for embed in embeds:
+        url = embed.image.url
+        if not url:
+            continue
+        if url.startswith("attachment://"):
+            if url[len("attachment://"):] in filenames:
+                restored += 1
+            continue
+        filename = paths.get(unquote(urlsplit(url).path))
+        if filename:
+            embed.set_image(url=f"attachment://{filename}")
+            restored += 1
+    return restored
+
 
 def details_status(submission_line, reviewer_id, approval=None, test=False):
     """Keep the submitted/resubmitted marker and reflect the persisted staff review."""
@@ -1354,15 +1374,19 @@ class ApplicationCog(commands.Cog):
         first = current.partition("\n")[0]
         approval = final_approval(channel.id, report_id)
         updated = details_status(first, gear_reviewer(channel.id, report_id), approval, channel.id == TEST_CHANNEL)
-        if current == updated:
+        # A first reconciliation after startup also repairs previously edited cards
+        # whose resolved CDN URLs caused Discord to show attachments twice.
+        restored = restore_gear_image_references(embeds, message.attachments)
+        repair_images = restored and (channel.id, report_id) not in self.details_reconciled
+        if current == updated and not repair_images:
             return
         card.set_field_at(index, name="Application Status", value=updated, inline=False)
         if approval:
             card.set_footer(text="Novus Membership • Staff review complete")
             if channel.id != TEST_CHANNEL:
                 card.color = discord.Color.green()
-        await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
-        logger.info("Application details status synchronized channel=%s report=%s details=%s", channel.id, report_id, message.id)
+        await message.edit(embeds=embeds, attachments=list(message.attachments), allowed_mentions=discord.AllowedMentions.none())
+        logger.info("Application details status synchronized channel=%s report=%s details=%s gear_images=%s", channel.id, report_id, message.id, restored)
 
     async def reconcile_details_status(self, channel, report_id):
         try:
