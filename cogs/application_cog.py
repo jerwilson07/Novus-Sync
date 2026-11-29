@@ -1526,9 +1526,13 @@ class ApplicationCog(commands.Cog):
                     async with self.bot.http_session.get(url,timeout=30,allow_redirects=False) as response:
                         if response.status!=200 or not response.headers.get("Content-Type","").startswith("image/"):
                             raise RuntimeError("Legacy gear image download failed")
-                        data=await response.content.read(limit+1)
-                        if not data or len(data)>limit or not response.content.at_eof():
-                            raise RuntimeError("Legacy gear image exceeds migration limit")
+                        data=bytearray()
+                        async for chunk in response.content.iter_chunked(65536):
+                            data.extend(chunk)
+                            if len(data)>limit:
+                                raise RuntimeError("Legacy gear image exceeds migration limit")
+                        if not data:
+                            raise RuntimeError("Legacy gear image is empty")
                     total_size+=len(data)
                     if total_size>25*1024*1024:
                         raise RuntimeError("Legacy gear images exceed migration limit")

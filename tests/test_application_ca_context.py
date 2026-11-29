@@ -1,5 +1,5 @@
 import unittest
-from cogs.application_cog import applicant_ca_context, application_research_baseline, report_embed, report_has_no_raid_data, details_status, restore_gear_image_references, combined_application_embeds, RAIDS, EXTRAS
+from cogs.application_cog import applicant_ca_context, application_research_baseline, report_embed, report_has_no_raid_data, details_status, restore_gear_image_references, combined_application_embeds, discord_gear_url, RAIDS, EXTRAS
 from rpp_progress import RPP_CA, RPP_KC
 
 class ApplicantCAContextTests(unittest.TestCase):
@@ -54,6 +54,12 @@ class ApplicantCAContextTests(unittest.TestCase):
         self.assertIn("8/8 complete",ca)
         self.assertIn("**Suggested:** RPP",guide)
         self.assertIn("staff approval",guide)
+    def test_legacy_gear_url_is_restricted_to_discord_attachments(self):
+        import discord
+        url="https://cdn.discordapp.com/attachments/12/34/gear-123-1.png?ex=abc"
+        self.assertEqual(discord_gear_url(discord.Embed().set_image(url=url)),(url,"gear-123-1.png"))
+        self.assertEqual(discord_gear_url(discord.Embed().set_image(url="https://example.com/attachments/12/34/gear-123-1.png")),(None,None))
+
     def test_combined_card_has_one_checklist_and_retains_images(self):
         import discord
         from novus_logging import check
