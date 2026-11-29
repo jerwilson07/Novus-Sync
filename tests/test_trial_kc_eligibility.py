@@ -3,7 +3,7 @@ import unittest
 from zoneinfo import ZoneInfo
 
 from cogs.trial_kc_eligibility_cog import kc_qualification, trial_deadline
-from cogs.trial_progress_cog import due, kc_eligibility_text
+from cogs.trial_progress_cog import due, kc_eligibility_text, raidtrial_review_text, rpp_review_text, REVIEW_LINK
 
 class TrialKCEligibilityTests(unittest.TestCase):
     def test_standard_total_includes_supported_raid_modes_only(self):
@@ -48,6 +48,7 @@ class TrialKCEligibilityTests(unittest.TestCase):
         now=dt.datetime(2026,11,29,19,tzinfo=dt.timezone.utc)
         payload={"snapshot":now.isoformat(),"values":{"theatre_of_blood":200}}
         self.assertIn("KC requirements met",kc_eligibility_text("kc",payload,now))
+        self.assertIn(REVIEW_LINK,kc_eligibility_text("kc",payload,now))
         self.assertIn("RPP is not automatically complete",kc_eligibility_text("rpp",payload,now))
         self.assertIsNone(kc_eligibility_text("raidtrial",payload,now))
         self.assertIsNone(kc_eligibility_text(None,payload,now))
@@ -57,6 +58,20 @@ class TrialKCEligibilityTests(unittest.TestCase):
         self.assertIsNone(kc_eligibility_text("kc",payload,now))
         payload["values"]={"theatre_of_blood":100,"tzkal_zuk":1}
         self.assertIn("100+ raid KC",kc_eligibility_text("kc",payload,now))
+
+    def test_review_link_for_vouches_and_verified_rpp_benchmarks(self):
+        self.assertIsNone(raidtrial_review_text(2))
+        self.assertIn(REVIEW_LINK,raidtrial_review_text(3))
+        now=dt.datetime(2026,11,29,19,tzinfo=dt.timezone.utc)
+        payload={"snapshot":now.isoformat(),"values":{}}
+        progress={"ca_total":1,"ca":[{"status":"complete"}],"kc":[{"status":"baseline_met"}]}
+        self.assertIn(REVIEW_LINK,rpp_review_text(progress,payload,now))
+        self.assertIsNone(rpp_review_text(progress,payload,now+dt.timedelta(days=8)))
+        progress["kc"][0]["status"]="baseline_range_review"
+        self.assertIsNone(rpp_review_text(progress,payload,now))
+        progress["kc"][0]["status"]="baseline_met"
+        progress["ca"][0]["status"]="unverified"
+        self.assertIsNone(rpp_review_text(progress,payload,now))
 
 if __name__=="__main__":
     unittest.main()

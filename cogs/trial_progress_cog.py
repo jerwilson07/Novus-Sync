@@ -20,6 +20,7 @@ ET=ZoneInfo("America/New_York")
 logger=logging.getLogger("WOMBot")
 LINK="https://discord.com/channels/1532817291048124466/1537889319220551753/1565523333762785311"
 TITLE="✦ Novus Trial Member Progress"
+REVIEW_LINK=f"[**Apply for Staff Review**]({LINK})"
 
 def db():
     return sqlite3.connect("wom_multi.db",timeout=5)
@@ -63,8 +64,25 @@ def kc_eligibility_text(pathway,payload,now):
     if not qualification:
         return None
     if pathway=="rpp":
-        return f"Standard KC requirements met ({qualification}); staff can review an alternate pathway. RPP is not automatically complete."
-    return f"**KC requirements met** ({qualification}) • Apply below for staff approval."
+        return f"Standard KC requirements met ({qualification}); RPP is not automatically complete. {REVIEW_LINK} for alternate pathway consideration."
+    return f"**KC requirements met** ({qualification}) • {REVIEW_LINK}"
+
+def rpp_review_text(progress,payload,now):
+    """Automated benchmarks only; mentor evidence must still be reviewed."""
+    ca=progress.get("ca",[])
+    kc=progress.get("kc",[])
+    if not fresh(payload,now) or not ca or not kc:
+        return None
+    if len(ca)!=progress.get("ca_total") or not all(t["status"]=="complete" for t in ca):
+        return None
+    if not all(t["status"]=="baseline_met" for t in kc):
+        return None
+    return f"**Automated RPP benchmarks met** • {REVIEW_LINK} with mentor/recorded proof."
+
+def raidtrial_review_text(vouch_count):
+    if vouch_count>=3:
+        return f"**Vouch requirement met** • {REVIEW_LINK}"
+    return None
 
 class TrialProgressCog(commands.Cog):
     def __init__(self,bot):
@@ -95,8 +113,9 @@ class TrialProgressCog(commands.Cog):
                         continue
                 n=len(vouchers)
                 detail=f"{bar(n,3,3)} **{n}/3 vouches** • {max(0,3-n)} remaining"
-                if n>=3:
-                    detail+=f" {check()}"
+                review=raidtrial_review_text(n)
+                if review:
+                    detail+=f"\n{check()} {review}"
         elif pathway in ("kc","rpp"):
             payload=await tc.wom_payload(member)
             if not payload or not fresh(payload,now):
@@ -132,7 +151,8 @@ class TrialProgressCog(commands.Cog):
                         line+=f" • {sum(t['status']=='complete' for t in ca)}/{len(ca)} CAs"
                     detail+="\n"+line
                 detail+="\nMentor / recorded proof still required."
-            eligibility=kc_eligibility_text(pathway,payload,now)
+            review=rpp_review_text(progress,payload,now) if pathway=="rpp" else None
+            eligibility=review or kc_eligibility_text(pathway,payload,now)
             if eligibility:
                 detail+=f"\n{check()} {eligibility}"
         else:
@@ -262,6 +282,7 @@ class TrialProgressCog(commands.Cog):
             sections={k:[] for k in ("kc","rpp","raidtrial","unknown")}
             snapshots=[]
             verified_members=[]
+            review_members=[]
             for member in members:
                 try:
                     live=await guild.fetch_member(member.id)
@@ -270,6 +291,8 @@ class TrialProgressCog(commands.Cog):
                     pathway,line,eid,completed=await self.entry(tc,guild,live,now)
                     sections.get(pathway,sections["unknown"]).append(line)
                     verified_members.append(live)
+                    if REVIEW_LINK in line:
+                        review_members.append(live)
                     if completed is not None and eid:
                         snapshots.append((eid,json.dumps(sorted(completed))))
                 except Exception:
@@ -290,6 +313,10 @@ class TrialProgressCog(commands.Cog):
                 import io
                 mentions=" ".join(m.mention for m in verified_members)
                 header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+"\n"+mentions+f"\n-# {marker} • Full progress attached"
+                if review_members:
+                    ready_mentions=" ".join(m.mention for m in review_members)
+                    review_header=f"\n**Ready for staff review:** {ready_mentions}\n{REVIEW_LINK}"
+                    header+=review_header if len(header+review_header)<=2000 else f"\n{REVIEW_LINK}"
                 if len(header)>2000:
                     logger.warning("Trial progress report exceeds safe Discord mention limit")
                     return
