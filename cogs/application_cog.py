@@ -779,11 +779,75 @@ class ApplicationCog(commands.Cog):
         except discord.HTTPException:
             return None, None
         if not any(r.id == ROLE_IDS["verified"] for r in member.roles):
-            return None, None
+            rsn = await self.auto_verify_applicant(channel, member)
+            return (member.id, rsn) if rsn else (None, None)
         with closing(db()) as conn:
             saved = conn.execute("SELECT rsn FROM links WHERE guild_id=? AND discord_id=?", (channel.guild.id, member.id)).fetchone()
         rsn = primary_name(saved[0] if saved and saved[0] else member.nick)
         return member.id, rsn
+
+    async def auto_verify_applicant(self, channel, member):
+        # Only a genuine application ticket with one explicit human participant
+        # can reach this fallback. A WOM match is a name check, not proof of ownership.
+        opening = False
+        async for message in channel.history(limit=20, oldest_first=True):
+            if message.author.id != self.bot.user.id and (message.author.bot or message.webhook_id) and any(
+                "application created" in ((e.title or "") + "\n" + (e.description or "")).casefold()
+                for e in message.embeds
+            ):
+                opening = True
+                break
+        if not opening:
+            return None
+        name = member.display_name.strip()
+        if not re.fullmatch(r"[A-Za-z0-9 _-]{1,12}", name) or not name.strip(" _-"):
+            return None
+        rsn = sanitize_rsn(name)
+        key = rsn.casefold()
+        verify = self.bot.get_cog("VerifyCog")
+        verified = channel.guild.get_role(ROLE_IDS["verified"])
+        if not verify or not verified:
+            return None
+        # Look up an existing exact profile; never auto-link a fuzzy or renamed match.
+        url = "https://api.wiseoldman.net/v2/players/" + quote(rsn, safe="")
+        headers = {"User-Agent": "NovusRoleSync/1.0"}
+        if WOM_API_KEY:
+            headers["x-api-key"] = WOM_API_KEY
+        try:
+            async with self.bot.http_session.get(url, headers=headers, timeout=20) as response:
+                if response.status != 200:
+                    return None
+                data = await response.json()
+            canonical = data.get("displayName") or data.get("username")
+            if not isinstance(canonical, str) or not re.fullmatch(r"[A-Za-z0-9 _-]{1,12}", canonical) or sanitize_rsn(canonical).casefold() != key:
+                return None
+            async with verify.lock(member):
+                member = await channel.guild.fetch_member(member.id)
+                if verified in member.roles:
+                    with closing(db()) as conn:
+                        saved = conn.execute("SELECT rsn FROM links WHERE guild_id=? AND discord_id=?", (channel.guild.id, member.id)).fetchone()
+                    return primary_name(saved[0] if saved and saved[0] else member.nick)
+                if member.display_name.strip() != name:
+                    return None
+                with closing(db()) as conn:
+                    claimed = conn.execute(
+                        "SELECT rsn FROM links WHERE guild_id=? AND discord_id!=? "
+                        "UNION ALL SELECT rsn FROM alt_links WHERE guild_id=? AND discord_id!=?",
+                        (channel.guild.id, member.id, channel.guild.id, member.id),
+                    ).fetchall()
+                    own = conn.execute("SELECT rsn FROM links WHERE guild_id=? AND discord_id=?", (channel.guild.id, member.id)).fetchone()
+                if any(row[0] and sanitize_rsn(row[0]).casefold() == key for row in claimed):
+                    return None
+                if own and own[0] and sanitize_rsn(own[0]).casefold() != key:
+                    return None
+                if member.nick != canonical:
+                    await member.edit(nick=canonical, reason="Novus application exact WOM name match")
+                await member.add_roles(verified, reason="Novus application exact WOM name match")
+                logger.info("Application auto-verified member=%s channel=%s rsn=%s (name match only)", member.id, channel.id, canonical)
+                return sanitize_rsn(canonical)
+        except Exception:
+            logger.exception("Application automatic name verification failed channel=%s member=%s", channel.id, member.id)
+            return None
 
     async def trial_context(self, channel, applicant_id):
         if not applicant_id or channel.id == TEST_CHANNEL:
@@ -1174,6 +1238,23 @@ class ApplicationCog(commands.Cog):
         with closing(db()) as conn, conn:
             conn.execute("INSERT OR IGNORE INTO application_message_tests VALUES (?, ?)", (key, preview.id))
         logger.info("Application message test: welcome verified channel=%s message=%s; no roles changed", channel.id, preview.id)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before, after):
+        if after.guild.id != GUILD or after.bot:
+            return
+        role_id = ROLE_IDS["verified"]
+        if any(r.id == role_id for r in before.roles) or not any(r.id == role_id for r in after.roles):
+            return
+        for channel in after.guild.text_channels:
+            if channel.id == TEST_CHANNEL or channel.category_id != CATEGORY or get_report(channel.id):
+                continue
+            if channel.overwrites_for(after).view_channel is not True:
+                continue
+            try:
+                await self.publish(await self.bot.fetch_channel(channel.id))
+            except Exception:
+                logger.exception("Application verification retry failed channel=%s", channel.id)
 
     @commands.Cog.listener()
     async def on_guild_channel_create(self, channel):
