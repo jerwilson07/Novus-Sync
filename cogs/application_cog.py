@@ -178,7 +178,12 @@ def space_application_embeds(eligibility, details):
     # refresh is not a missing-data warning. Preserve genuinely unavailable data.
     for i in reversed(range(len(eligibility.fields))):
         field=eligibility.fields[i]
-        if field.name=="Data Status":
+        if field.name=="Raid KC" and field.value.startswith("```"):
+            # Render the monospace breakdown immediately below Total Raid KC.
+            if field.value not in (eligibility.description or ""):
+                eligibility.description=(eligibility.description or "").rstrip()+"\n"+field.value
+            eligibility.remove_field(i)
+        elif field.name=="Data Status":
             lines=[line for line in field.value.splitlines() if line.strip() and line.strip()!="Saved WOM snapshot • update unconfirmed."]
             if lines:
                 eligibility.set_field_at(i,name=field.name,value="\n".join(lines),inline=False)
@@ -542,7 +547,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         embed.set_thumbnail(url=logo_url)
     # Monospace rows retain their alignment on both mobile and desktop.
     rows = "\n".join(f"{label:<11} {fmt(key):>7}" for label, key in RAIDS)
-    embed.add_field(name="Raid KC", value=f"\x60\x60\x60\n{rows}\n\x60\x60\x60", inline=False)
+    embed.description += f"\n\x60\x60\x60\n{rows}\n\x60\x60\x60"
     solo_rows = "\n".join(
         f"**{label}:** {fmt(key)}" + (" KC" if values.get(key) is not None else "")
         for label, key in EXTRAS
@@ -608,10 +613,12 @@ def report_has_no_raid_data(message):
     for embed in message.embeds:
         if embed.title not in REPORT_TITLES:
             continue
-        for field in embed.fields:
-            if field.name == "Raid KC":
-                rows = [line for line in field.value.splitlines() if line.strip() and not line.startswith("```")]
-                return len(rows) == len(RAIDS) and all(line.rstrip().endswith("N/A") for line in rows)
+        blocks = [field.value for field in embed.fields if field.name == "Raid KC"]
+        blocks.extend(re.findall(r"```\n(.*?)\n```", embed.description or "", flags=re.DOTALL))
+        for block in blocks:
+            rows = [line for line in block.splitlines() if line.strip() and not line.startswith("```")]
+            if len(rows) == len(RAIDS):
+                return all(line.rstrip().endswith("N/A") for line in rows)
     return False
 
 
