@@ -6797,7 +6797,7 @@ class TasksCog(commands.Cog):
             return
         if datetime.datetime.now(ZoneInfo("America/New_York")).date().isoformat() != day:
             return
-        key = f"requested_primary_rsn_noon_report_20261130:{guild.id}"
+        key = f"requested_primary_rsn_noon_report_compact_20261130:{guild.id}"
         with closing(sqlite3.connect("wom_multi.db")) as conn:
             if self._one_time_delivery_sent(conn.cursor(), key):
                 return
@@ -6853,8 +6853,7 @@ class TasksCog(commands.Cog):
                 category = "Verified / no clan role"
             else:
                 category = "No clan role"
-            label = discord.utils.escape_markdown(str(rsn or "No saved RSN").replace("\n", " ").replace("\r", " "))
-            line = f"- <@{did}> ({label}) • {category}"
+            line = f"<@{did}>"
             if has_non_clan_role(member):
                 excluded_friends.append((category, line))
             elif guild.me.top_role <= member.top_role:
@@ -6866,11 +6865,24 @@ class TasksCog(commands.Cog):
         for index in reversed(range(len(embed.fields))):
             if embed.fields[index].name.startswith(heading):
                 embed.remove_field(index)
-        entries = [line for _, line in sorted(unmatched)]
-        if excluded_friends:
-            entries += ["**Clan Friends (normally excluded from sync)**"] + [line for _,line in sorted(excluded_friends)]
-        if protected:
-            entries += ["**Other hierarchy-protected accounts**"] + [line for _,line in sorted(protected)]
+        grouped = {}
+        for category, mention in unmatched + excluded_friends + protected:
+            grouped.setdefault(category, set()).add(mention)
+        entries = []
+        for category in ("Member", "Trial Member", "Guest", "Verified / no clan role",
+                         "No roles", "No clan role", "Clan Friend"):
+            if category in grouped:
+                mentions = sorted(grouped[category])
+                entries.append(f"**{category} ({len(mentions)})**")
+                line = ""
+                for mention in mentions:
+                    if line and len(line + ", " + mention) > 900:
+                        entries.append(line)
+                        line = mention
+                    else:
+                        line = f"{line}, {mention}" if line else mention
+                if line:
+                    entries.append(line)
         if not entries:
             entries = ["No unmatched linked primary RSNs in the requested categories."]
         chunks, current = [], []
@@ -6882,18 +6894,27 @@ class TasksCog(commands.Cog):
         if current:
             chunks.append("\n".join(current))
         for index, value in enumerate(chunks):
-            name = f"{heading} ({len(unmatched)})" if index == 0 else f"{heading} (continued)"
+            name = f"{heading} ({sum(len(v) for v in grouped.values())})" if index == 0 else f"{heading} (continued)"
             embed.add_field(name=name, value=value, inline=False)
         if len(embed) > 6000 or len(embed.fields) > 25:
             logger.warning("Requested primary RSN report edit exceeds Discord embed limits")
             return
         if embed.to_dict() != original.to_dict():
             await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-        confirmed = await channel.fetch_message(message.id)
-        expected = [(f.name, f.value) for f in embed.fields if f.name.startswith(heading)]
-        actual = [(f.name, f.value) for f in confirmed.embeds[0].fields if f.name.startswith(heading)] if confirmed.embeds else []
+        def normalized(fields):
+            return [(f.name.strip(), re.sub(r"\s+", " ", f.value.replace("<@!", "<@")).strip())
+                    for f in fields if f.name.startswith(heading)]
+        expected = normalized(embed.fields)
+        actual = []
+        for _ in range(4):
+            confirmed = await channel.fetch_message(message.id)
+            actual = normalized(confirmed.embeds[0].fields) if confirmed.embeds else []
+            if actual == expected:
+                break
+            await asyncio.sleep(2)
         if actual != expected:
-            raise RuntimeError("Requested primary RSN report edit readback mismatch")
+            logger.warning("Requested primary RSN report edit readback mismatch expected=%r actual=%r", expected, actual)
+            return
         self._mark_one_time_delivery(key, message.id)
         logger.info("Requested primary RSN audit verified message=%s unmatched=%s excluded_friends=%s protected=%s entries=%s",
                     message.id, len(unmatched), len(excluded_friends), len(protected), entries)
