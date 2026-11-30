@@ -112,8 +112,11 @@ class VerifyCog(commands.Cog):
             if not reviewed:
                 lines.append(f"**Pathway:** {pathway or 'Manual staff approval (/approve)'}")
             lines.append(f"**{'Reviewed by' if reviewed else 'Approved by'}:** {actor.mention}")
-            lines.append(status)
-            embed.description = "\n".join(lines)
+            # The approval title already confirms ordinary member access.
+            # Preserve distinct review and trial-graduation outcomes.
+            if reviewed or was_trial:
+                lines.append(status)
+            embed.description = "\n\n".join(lines)
             embed.set_footer(text="Novus Sync")
             logo = guild.icon or self.bot.user.display_avatar
             embed.set_thumbnail(url=logo.url)
@@ -214,38 +217,48 @@ class VerifyCog(commands.Cog):
                 logger.exception("Could not cache verified applicant KC")
 
     async def compact_recent_approval(self):
-        """Migrate today's requested approval card in place, without touching roles."""
+        """Update only the requested approval card, without touching roles."""
         guild = self.bot.get_guild(NOVUS_GUILD_ID)
         channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID) if guild else None
         if not isinstance(channel, discord.TextChannel) or channel.name != "mod-chat":
             return
-        async for message in channel.history(limit=200, after=datetime.datetime(2026, 11, 30, 18, 20, tzinfo=datetime.timezone.utc)):
-            if message.author.id != self.bot.user.id or len(message.embeds) != 1:
-                continue
-            old = message.embeds[0]
-            if not (old.title or "").endswith("Membership Approved") or old.footer.text != "Novus Sync":
-                continue
-            fields = {f.name: f.value.strip(" \n\u200b") for f in old.fields}
-            target = "<@754985408470712321>"
-            if fields.get("Member", "").replace("<@!", "<@") != target:
-                if (old.description or "").splitlines()[:1] == [target]:
-                    return
-                continue
-            if not all(fields.get(k) for k in ("Pathway", "Approved by", "Status")):
-                continue
-            embed = old.copy()
-            embed.clear_fields()
-            embed.description = "\n".join([target, f"**Pathway:** {fields['Pathway']}",
-                                           f"**Approved by:** {fields['Approved by']}", fields["Status"]])
-            await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-            for _ in range(4):
-                confirmed = await channel.fetch_message(message.id)
-                if confirmed.embeds and not confirmed.embeds[0].fields and confirmed.embeds[0].description == embed.description:
-                    logger.info("Compact membership approval card verified message=%s", message.id)
-                    return
-                await asyncio.sleep(2)
-            logger.warning("Compact membership approval card readback not confirmed message=%s", message.id)
+        message = await channel.fetch_message(1577027921749475585)
+        if message.author.id != self.bot.user.id or len(message.embeds) != 1:
             return
+        old = message.embeds[0]
+        if not (old.title or "").endswith("Membership Approved") or old.footer.text != "Novus Sync":
+            return
+        target = "<@754985408470712321>"
+        fields = {f.name: f.value.strip(" \n\u200b") for f in old.fields}
+        if fields:
+            if fields.get("Member", "").replace("<@!", "<@") != target:
+                return
+            if not all(fields.get(k) for k in ("Pathway", "Approved by")):
+                return
+            lines = [target, f"**Pathway:** {fields['Pathway']}",
+                     f"**Approved by:** {fields['Approved by']}"]
+        else:
+            parts = [line.strip() for line in (old.description or "").splitlines() if line.strip()]
+            if not parts or parts[0].replace("<@!", "<@") != target:
+                return
+            pathway = next((line for line in parts if line.startswith("**Pathway:** ")), None)
+            approver = next((line for line in parts if line.startswith("**Approved by:** ")), None)
+            if not pathway or not approver:
+                return
+            lines = [target, pathway, approver]
+        embed = old.copy()
+        embed.clear_fields()
+        embed.description = "\n\n".join(lines)
+        if not old.fields and old.description == embed.description:
+            return
+        await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        for _ in range(4):
+            confirmed = await channel.fetch_message(message.id)
+            if confirmed.embeds and not confirmed.embeds[0].fields and confirmed.embeds[0].description == embed.description:
+                logger.info("Spaced membership approval card verified message=%s", message.id)
+                return
+            await asyncio.sleep(2)
+        logger.warning("Spaced membership approval card readback not confirmed message=%s", message.id)
 
     @commands.Cog.listener()
     async def on_ready(self):
