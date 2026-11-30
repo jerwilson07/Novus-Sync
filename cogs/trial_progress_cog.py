@@ -366,6 +366,7 @@ class TrialProgressCog(commands.Cog):
             perms=hub.permissions_for(guild.me)
             if not (perms.send_messages and perms.read_message_history):
                 return
+            existing=None
             if delivered:
                 await self.simplify_existing_footer(hub,day,delivered[0])
                 await self.revise_progress_style(hub,day,delivered[0])
@@ -374,7 +375,11 @@ class TrialProgressCog(commands.Cog):
                 if guild.chunked:
                     await self.revise_sirgrotesque(guild,tc,hub,now)
                     await self.revise_membership_link(guild,hub,now)
-                return
+                existing=await hub.fetch_message(delivered[0])
+                if existing.author.id!=self.bot.user.id or not existing.content.startswith(f"## {TITLE}\n"):
+                    return
+                if not any(t in existing.content for t in ("Progress temporarily unavailable","Checks incomplete")):
+                    return
             roles=[guild.get_role(r) for r in (COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID)]
             if any(r is None for r in roles):
                 logger.warning("Trial progress staff role mapping unavailable")
@@ -394,7 +399,7 @@ class TrialProgressCog(commands.Cog):
                 return
             footer=report_footer(day)
             # Recover a successfully posted report after a restart.
-            async for msg in hub.history(limit=100):
+            async for msg in hub.history(limit=100 if existing is None else 0):
                 if (msg.author.id==self.bot.user.id and msg.content.startswith(f"## {TITLE}\n")
                     and msg.created_at.astimezone(ET).date().isoformat()==day
                     and any(line in (footer,footer+" • Full progress attached") or line.startswith("-# "+legacy_marker(day)) for line in msg.content.splitlines())):
@@ -405,6 +410,7 @@ class TrialProgressCog(commands.Cog):
             snapshots=[]
             verified_members=[]
             review_members=[]
+            failures=0
             for member in members:
                 try:
                     live=await guild.fetch_member(member.id)
@@ -419,8 +425,10 @@ class TrialProgressCog(commands.Cog):
                         snapshots.append((eid,json.dumps(sorted(completed))))
                 except Exception:
                     logger.exception("Trial progress member lookup failed discord=%s",member.id)
-                    sections["unknown"].append(f"**{member.mention}**\n⚠️ Progress temporarily unavailable")
-                    verified_members.append(member)
+                    failures+=1
+            if failures:
+                logger.warning("Trial progress report withheld: %s member checks failed; will retry",failures)
+                return
             if not verified_members:
                 return
             headings={"kc":"KC Requirements","rpp":"Raids Prep Program","raidtrial":"Raid Trial","unknown":"Pending Classification"}
@@ -443,9 +451,18 @@ class TrialProgressCog(commands.Cog):
                     logger.warning("Trial progress report exceeds safe Discord mention limit")
                     return
                 file=discord.File(io.BytesIO(content.encode()),filename="trial-progress.txt")
-                msg=await hub.send(header,file=file,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False))
+                if existing:
+                    msg=await existing.edit(content=header,attachments=[file],allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    msg=await hub.send(header,file=file,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False))
             else:
-                msg=await hub.send(content,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False))
+                if existing:
+                    msg=await existing.edit(content=content,attachments=[],allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    msg=await hub.send(content,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False))
+            confirmed=await hub.fetch_message(msg.id)
+            if confirmed.author.id!=self.bot.user.id or footer not in confirmed.content:
+                raise RuntimeError("Trial progress report readback mismatch")
             with closing(db()) as c,c:
                 c.execute("INSERT OR IGNORE INTO trial_progress_deliveries VALUES (?,?)",(day,msg.id))
                 c.executemany("INSERT OR REPLACE INTO trial_progress_ca VALUES (?,?)",snapshots)
