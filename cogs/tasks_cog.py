@@ -1461,11 +1461,19 @@ class TasksCog(commands.Cog):
             await asyncio.sleep(1)
 
     @staticmethod
-    async def _sync_nickname_only(member, council_role, rsn, wom_id, memberships, alts, *, spellings=None):
+    async def _sync_nickname_only(member, council_role, rsn, wom_id, memberships, alts, *, spellings=None, respect_actual_hierarchy=False):
         """Apply verified WOM spellings without roles, link edits, reports or DMs."""
         if member.bot or has_non_clan_role(member):
             return "excluded"
-        if member.id == member.guild.owner_id or member.top_role >= council_role:
+        if member.id == member.guild.owner_id:
+            return "guild_owner"
+        if respect_actual_hierarchy:
+            bot_member = member.guild.me
+            if bot_member is None or not bot_member.guild_permissions.manage_nicknames:
+                return "nickname_permission_missing"
+            if bot_member.top_role <= member.top_role:
+                return "hierarchy_protected"
+        elif member.top_role >= council_role:
             return "council_or_higher"
 
         primary = find_primary_wom_membership(rsn, wom_id, memberships)
@@ -6613,7 +6621,7 @@ class TasksCog(commands.Cog):
                             conn.cursor(), guild.id, did, player, name)
             outcome = await self._sync_nickname_only(
                 member, council_role, rsn, pid, memberships, alts.get(did, ()),
-                spellings=spellings)
+                spellings=spellings, respect_actual_hierarchy=True)
             counts[outcome] = counts.get(outcome, 0) + 1
         logger.info("Hourly Novus nickname-only pass guild=%s links=%s outcomes=%s",
                     guild.id, len(links), counts)
