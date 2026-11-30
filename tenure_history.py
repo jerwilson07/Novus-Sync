@@ -16,6 +16,7 @@ UTC = datetime.timezone.utc
 NOVUS_GUILD_ID = 1532817291048124466
 EASTERN = ZoneInfo("America/New_York")
 TENURE_GRACE_PERIOD = datetime.timedelta(days=10)
+TENURE_POLICY_EFFECTIVE = datetime.datetime(2026, 11, 16, tzinfo=EASTERN).astimezone(UTC)
 
 
 def parse_timestamp(value):
@@ -288,14 +289,17 @@ def get_tenure_reset(cursor, guild_id, group_id, player_id):
     if guild_id != NOVUS_GUILD_ID or group_id is None or player_id is None:
         return None
     row = cursor.execute("""
-        SELECT reset_at FROM tenure_gap_resets
+        SELECT reset_at, departure_at FROM tenure_gap_resets
         WHERE guild_id=? AND group_id=? AND player_id=?
     """, (guild_id, group_id, player_id)).fetchone()
-    return parse_timestamp(row[0]) if row else None
+    if not row:
+        return None
+    reset, departure = map(parse_timestamp, row)
+    return reset if departure and departure >= TENURE_POLICY_EFFECTIVE else None
 
 
 def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
-    """Apply one rule to all accounts and all verified dates: absence > 10 days.
+    """Apply the 10-day grace rule to verified departures from November 16, 2026.
 
     A WOM departure and a fresh in-game join (current or previously observed)
     are required. A roster omission, manual credit, or WOM-only re-add is not
@@ -349,7 +353,7 @@ def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
                    and at.astimezone(EASTERN).date() != joined.astimezone(EASTERN).date()
                    for kind, at in preceding):
                 continue
-            if joined - left > TENURE_GRACE_PERIOD:
+            if left >= TENURE_POLICY_EFFECTIVE and joined - left > TENURE_GRACE_PERIOD:
                 latest = (joined, left)
         if latest:
             joined, left = latest
