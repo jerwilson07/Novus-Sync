@@ -23,8 +23,9 @@ ET = ZoneInfo("America/New_York")
 MOD_CHAT = 1532835276567613531
 MASTER = ROLE_IDS["master"]
 GRANDMASTER = ROLE_IDS["grandmaster"]
-# Anonymous API limit is 30/minute. Keep the entire audit below 24/minute.
-REQUEST_INTERVAL = 2.6
+# Published limits: anonymous 30/min; standard authenticated 120/min.
+ANONYMOUS_REQUEST_INTERVAL = 2.6
+AUTHENTICATED_REQUEST_INTERVAL = 0.6
 TITLE = "✦ Novus Combat Achievement Promotions"
 
 def db():
@@ -153,6 +154,8 @@ class RuneProfileCog(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
         self.lock=asyncio.Lock()
+        self._rate_limit_until=0.0
+        self._auth_confirmed=False
         self.daily_audit_lock=asyncio.Lock()
         self._report_revision_lock=asyncio.Lock()
         init()
@@ -272,15 +275,32 @@ class RuneProfileCog(commands.Cog):
         if key:
             headers["X-API-Key"]=key
         async with self.lock:
+            loop=asyncio.get_running_loop()
+            delay=self._rate_limit_until-loop.time()
+            if delay>0:
+                await asyncio.sleep(delay)
             try:
                 async with self.bot.http_session.get(BASE+"/accounts/"+quote(rsn,safe="")+suffix,headers=headers,timeout=20) as response:
+                    if key and response.status in (200,404) and not self._auth_confirmed:
+                        self._auth_confirmed=True
+                        logger.info("RuneProfile authenticated API response verified; pacing up to 100 requests/minute")
+                    if response.status==429:
+                        try:
+                            retry=max(60.0,float(response.headers.get("Retry-After","60")))
+                        except (TypeError,ValueError):
+                            retry=60.0
+                        self._rate_limit_until=max(self._rate_limit_until,loop.time()+retry)
+                        logger.warning("RuneProfile rate limit reached; shared cooldown active")
+                    if response.status in (401,403):
+                        self._auth_confirmed=False
+                        logger.warning("RuneProfile API authentication/permission rejected status=%s",response.status)
                     if response.status==200:
                         return await response.json(),200
                     return None,response.status
             except (asyncio.TimeoutError, OSError):
                 return None,0
             finally:
-                await asyncio.sleep(REQUEST_INTERVAL)
+                await asyncio.sleep(AUTHENTICATED_REQUEST_INTERVAL if key and self._auth_confirmed else ANONYMOUS_REQUEST_INTERVAL)
 
     async def audit_request(self,rsn,suffix=""):
         """Retry transient account lookup failures; 404 is a valid missing profile."""
@@ -339,6 +359,9 @@ class RuneProfileCog(commands.Cog):
                 continue
             try:
                 summary,status=await self.audit_request(name)
+                if status in (401,403):
+                    logger.error("RuneProfile audit halted: authentication or permission failure")
+                    return
                 if status==429:
                     logger.warning("RuneProfile audit paused by provider rate limit")
                     return
@@ -357,6 +380,9 @@ class RuneProfileCog(commands.Cog):
                 # Positive tier evidence comes from the provider's account-
                 # adjusted points-based tierReached, not per-tier task counts.
                 tasks_payload,status=await self.audit_request(name,"/combat-achievements/tasks")
+                if status in (401,403):
+                    logger.error("RuneProfile audit halted: authentication or permission failure")
+                    return
                 if status==429:
                     return
                 if status!=200:

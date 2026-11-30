@@ -15,7 +15,7 @@ import discord
 from novus_logging import check, notice
 from discord.ext import commands, tasks
 
-from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS
+from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress
 from cogs.vouches_cog import get_vouches, add_vouch_feedback, REQUIRED_VOUCHES, is_trial
@@ -48,7 +48,7 @@ APPLICATION_INTRO = """## Thanks for applying to Novus!
 Click **Complete Application** to provide your account type, membership option, gear screenshots and how you found us.
 
 -# Your raid KC is retrieved automatically through Wise Old Man."""
-APPLICATION_SUBMITTED = "**Application details submitted.** Staff will review your application and gear screenshots. Add any further information in this ticket."
+APPLICATION_SUBMITTED = "**Reviewing application…**\n-# Your details and gear screenshots have been submitted for staff review."
 
 
 def db():
@@ -71,6 +71,8 @@ def initialize():
         conn.execute("CREATE TABLE IF NOT EXISTS application_form_prompts (channel_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_welcome_delivery (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, welcome_id INTEGER, PRIMARY KEY(channel_id, report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_inactivity_reminders (channel_id INTEGER PRIMARY KEY, report_id INTEGER NOT NULL, message_id INTEGER NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS application_staff_notices (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY(channel_id,report_id))")
+        conn.execute("INSERT OR IGNORE INTO bot_stats (key,value) VALUES (?,?)",("application_staff_notices_enabled_at",datetime.datetime.now(datetime.timezone.utc).isoformat()))
 
 def form_submission(channel_id, report_id):
     with closing(db()) as conn:
@@ -1551,6 +1553,7 @@ class ApplicationCog(commands.Cog):
                         await self.update_form_prompt(channel, APPLICATION_SUBMITTED)
                     except discord.HTTPException:
                         logger.exception("Form saved but application prompt update failed")
+                await self.notify_application_staff(channel,report_id)
                 logger.info("Application form submitted channel=%s report=%s response=%s attachments=%s", channel.id, report_id, report_id, len(attachments))
                 await notice(interaction, True, "Application submitted. Staff will review your details and gear.", ephemeral=True)
             except Exception:
@@ -1849,6 +1852,12 @@ class ApplicationCog(commands.Cog):
                 row = get_report(channel_id)
                 if row and row[2] == report_id:
                     await self.reconcile_details_status(channel, report_id)
+        # Retry undelivered staff notices independently of layout migration.
+        for channel_id, report_id in submitted_reports:
+            channel=guild.get_channel(channel_id)
+            if isinstance(channel,discord.TextChannel) and channel.category_id==CATEGORY:
+                async with self.locks.setdefault(channel_id,asyncio.Lock()):
+                    await self.notify_application_staff(channel,report_id)
         # Apply cosmetic migration once per open report, without touching roles,
         # component controls, message text or existing approval records.
         for channel_id, report_id in submitted_reports:
@@ -1939,6 +1948,64 @@ class ApplicationCog(commands.Cog):
                     await self.publish(await self.bot.fetch_channel(channel.id))
             except Exception:
                 logger.exception("Application ticket recovery failed channel=%s", channel.id)
+
+    async def notify_application_staff(self,channel,report_id):
+        """One notice per new application, after gear evidence and submission are saved."""
+        try:
+            if channel.id==TEST_CHANNEL or final_approval(channel.id,report_id):
+                return
+            row=get_report(channel.id)
+            if not row or row[2]!=report_id or not row[0]:
+                return
+            with closing(db()) as conn:
+                enabled=conn.execute("SELECT value FROM bot_stats WHERE key=?",("application_staff_notices_enabled_at",)).fetchone()
+                submission=conn.execute("SELECT submitted_at FROM application_form_submissions WHERE channel_id=? AND report_id=?",(channel.id,report_id)).fetchone()
+                sent=conn.execute("SELECT 1 FROM application_staff_notices WHERE channel_id=? AND report_id=?",(channel.id,report_id)).fetchone()
+            if sent or not submission or not enabled:
+                return
+            submitted_at=datetime.datetime.fromisoformat(submission[0])
+            if submitted_at<datetime.datetime.fromisoformat(enabled[0]):
+                return
+            report=await channel.fetch_message(report_id)
+            if report.author.id!=self.bot.user.id or len(report.embeds)<2 or report.embeds[1].title not in DETAILS_TITLES or not report.embeds[1].image.url:
+                return
+            roles=[channel.guild.get_role(ROLE_IDS[name]) for name in ("moderator","trial moderator")]
+            if not channel.guild.me or any(role is None for role in roles):
+                logger.warning("Application staff notice deferred: role mapping unavailable")
+                return
+            def can_notify(target):
+                perms=target.permissions_for(channel.guild.me)
+                return perms.send_messages and perms.read_message_history and all(target.permissions_for(role).view_channel and (role.mentionable or perms.mention_everyone) for role in roles)
+            destinations=[channel]
+            fallback=channel.guild.get_channel(MOD_CHAT_ID)
+            if isinstance(fallback,discord.TextChannel) and fallback.id!=channel.id:
+                destinations.append(fallback)
+            local_text=f"**Reviewing application…**\n{roles[0].mention} {roles[1].mention}\n-# Application and gear screenshots are ready for review."
+            fallback_text=f"{local_text}\n{report.jump_url}"
+            message=None
+            for dest in destinations:
+                if not dest.permissions_for(channel.guild.me).read_message_history:
+                    continue
+                expected=local_text if dest.id==channel.id else fallback_text
+                async for candidate in dest.history(limit=None,after=submitted_at):
+                    if candidate.author.id==self.bot.user.id and candidate.content==expected:
+                        message=candidate
+                        break
+                if message:
+                    break
+            if message is None:
+                dest=next((d for d in destinations if can_notify(d)),None)
+                if not dest:
+                    logger.warning("Application staff notice deferred: cannot ping both staff roles channel=%s",channel.id)
+                    return
+                if final_approval(channel.id,report_id):
+                    return
+                message=await dest.send(local_text if dest.id==channel.id else fallback_text,allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False,replied_user=False))
+            with closing(db()) as conn,conn:
+                conn.execute("INSERT OR IGNORE INTO application_staff_notices VALUES (?,?,?)",(channel.id,report_id,message.id))
+            logger.info("Application staff notice confirmed channel=%s report=%s notice=%s destination=%s",channel.id,report_id,message.id,message.channel.id)
+        except Exception:
+            logger.exception("Application staff notice pending retry channel=%s report=%s",channel.id,report_id)
 
     async def remind_incomplete_application(self,channel,report,applicant_id):
         """One private-ticket nudge after 48 hours; never remind a submitted applicant."""
