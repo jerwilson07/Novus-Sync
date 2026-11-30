@@ -2008,10 +2008,11 @@ class ApplicationCog(commands.Cog):
             logger.exception("Application staff notice pending retry channel=%s report=%s",channel.id,report_id)
 
     async def remind_incomplete_application(self,channel,report,applicant_id):
-        """One private-ticket nudge after 48 hours; never remind a submitted applicant."""
+        """One private-ticket nudge after 24 hours of inactivity; never remind a submitted applicant."""
         if channel.id==TEST_CHANNEL or not applicant_id or len(report.embeds)!=1:
             return
-        if datetime.datetime.now(datetime.timezone.utc)-report.created_at<datetime.timedelta(hours=48):
+        cutoff=datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(hours=24)
+        if report.created_at>cutoff:
             return
         if form_submission(channel.id,report.id) or final_approval(channel.id,report.id):
             return
@@ -2019,7 +2020,10 @@ class ApplicationCog(commands.Cog):
             if conn.execute("SELECT 1 FROM application_inactivity_reminders WHERE channel_id=?",(channel.id,)).fetchone():
                 return
         member=channel.guild.get_member(applicant_id)
-        if not member or member.bot or not channel.permissions_for(member).view_channel:
+        if not member or member.bot or channel.permissions_for(channel.guild.default_role).view_channel:
+            return
+        perms=channel.permissions_for(member)
+        if not (perms.view_channel and perms.send_messages):
             return
         text=(f"<@{applicant_id}> Just a reminder to complete your Novus application when you have a chance. "
               "Use **Complete Application** above to submit your details and gear screenshots. "
@@ -2031,12 +2035,15 @@ class ApplicationCog(commands.Cog):
                 sent=old
                 break
         if sent is None:
+            async for recent in channel.history(limit=None,after=cutoff):
+                if not recent.author.bot and not recent.webhook_id:
+                    return
             if form_submission(channel.id,report.id) or final_approval(channel.id,report.id):
                 return
             sent=await channel.send(text,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False))
         with closing(db()) as conn,conn:
             conn.execute("INSERT OR IGNORE INTO application_inactivity_reminders VALUES (?,?,?)",(channel.id,report.id,sent.id))
-        logger.info("Application 48-hour reminder recorded channel=%s report=%s message=%s",channel.id,report.id,sent.id)
+        logger.info("Application 24-hour reminder recorded channel=%s report=%s message=%s",channel.id,report.id,sent.id)
 
     @recovery_loop.before_loop
     async def before_recovery(self):

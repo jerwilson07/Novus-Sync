@@ -1,11 +1,15 @@
 """Manage participants in existing MEE6 tickets without replacing MEE6."""
 import logging
+import datetime as dt
+import re
+import sqlite3
+from contextlib import closing
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
-from novus_roles import ROLE_IDS
+from novus_roles import ROLE_IDS, APPLICATION_CATEGORY_ID
 from novus_logging import check
 
 logger = logging.getLogger("WOMBot")
@@ -20,6 +24,32 @@ TICKET_CATEGORY_IDS = frozenset((
     1560643971623944203,  # PVM-Diary-tickets
     1532957347507601419,  # Misc-tickets (MEE6 reports)
 ))
+MEE6_ID = 159985870458322944
+OTHER_TICKET_CATEGORIES = TICKET_CATEGORY_IDS - {APPLICATION_CATEGORY_ID}
+TICKET_IDLE_PERIOD = dt.timedelta(hours=48)
+TICKET_IDLE_TEXT = "Just checking in on your Novus ticket. If you still need assistance, please reply here when you have a chance. If everything is resolved, let staff know."
+
+
+def reminder_db():
+    return sqlite3.connect("wom_multi.db", timeout=0.1)
+
+
+def initialize_reminders():
+    with closing(reminder_db()) as conn, conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS ticket_verified_creators (channel_id INTEGER PRIMARY KEY, creator_id INTEGER NOT NULL, opening_message_id INTEGER NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS ticket_idle_reminders (channel_id INTEGER PRIMARY KEY, creator_id INTEGER NOT NULL, message_id INTEGER NOT NULL)")
+
+
+def opening_user_ids(message):
+    """Extract explicit user mentions only, never role mentions or guessed usernames."""
+    parts=[message.content or ""]
+    for embed in message.embeds:
+        parts.extend([embed.title or "",embed.description or ""])
+        for field in embed.fields:
+            parts.extend([field.name or "",field.value or ""])
+    return {int(value) for value in re.findall(r"<@!?(\d+)>","\n".join(parts))}
+
+
 PARTICIPANT_ALLOW = (
     "view_channel", "read_message_history", "send_messages", "attach_files",
     "embed_links", "add_reactions", "use_external_emojis",
@@ -58,6 +88,128 @@ class TicketAccessCog(commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
+        initialize_reminders()
+        self._unresolved_creators = set()
+        self.idle_ticket_loop.start()
+
+    def cog_unload(self):
+        self.idle_ticket_loop.cancel()
+
+    @staticmethod
+    def eligible_ticket(channel):
+        return (isinstance(channel,discord.TextChannel) and channel.guild.id==GUILD_ID
+                and channel.category_id in OTHER_TICKET_CATEGORIES
+                and not channel.permissions_for(channel.guild.default_role).view_channel)
+
+    async def resolve_ticket_creator(self,channel):
+        """Prefer a recorded opener or explicit mention in the original MEE6 message."""
+        with closing(reminder_db()) as conn:
+            row=conn.execute("SELECT creator_id,opening_message_id FROM ticket_verified_creators WHERE channel_id=?",(channel.id,)).fetchone()
+        if row:
+            return row[0],row[1]
+        # Only consider messages from the actual ticket bot near channel creation.
+        # A staff invitation or a later human reply is not evidence of ownership.
+        async for message in channel.history(limit=20,oldest_first=True):
+            if message.created_at-channel.created_at>dt.timedelta(minutes=10):
+                break
+            if message.author.id!=MEE6_ID or not message.author.bot:
+                continue
+            ids=opening_user_ids(message)
+            if len(ids)!=1:
+                # No unambiguous opening mention: do not guess an owner.
+                continue
+            did=next(iter(ids))
+            try:
+                member=channel.guild.get_member(did) or await channel.guild.fetch_member(did)
+            except discord.NotFound:
+                return None,None
+            if member.bot or not channel.permissions_for(member).view_channel:
+                return None,None
+            with closing(reminder_db()) as conn,conn:
+                conn.execute("INSERT OR IGNORE INTO ticket_verified_creators VALUES (?,?,?)",(channel.id,did,message.id))
+            logger.info("Ticket creator verified channel=%s creator=%s opening=%s",channel.id,did,message.id)
+            return did,message.id
+        return None,None
+
+    async def remind_idle_ticket(self,channel):
+        if not self.eligible_ticket(channel):
+            return
+        cutoff=dt.datetime.now(dt.timezone.utc)-TICKET_IDLE_PERIOD
+        if channel.created_at>cutoff:
+            return
+        with closing(reminder_db()) as conn:
+            if conn.execute("SELECT 1 FROM ticket_idle_reminders WHERE channel_id=?",(channel.id,)).fetchone():
+                return
+        if not channel.guild.me:
+            return
+        perms=channel.permissions_for(channel.guild.me)
+        if not (perms.view_channel and perms.read_message_history and perms.send_messages):
+            return
+        did,opening_id=await self.resolve_ticket_creator(channel)
+        if not did:
+            if channel.id not in self._unresolved_creators:
+                self._unresolved_creators.add(channel.id)
+                logger.warning("Idle ticket reminder withheld: creator not verified channel=%s",channel.id)
+            return
+        try:
+            member=channel.guild.get_member(did) or await channel.guild.fetch_member(did)
+        except discord.NotFound:
+            return
+        if member.bot:
+            return
+        creator_perms=channel.permissions_for(member)
+        if not (creator_perms.view_channel and creator_perms.send_messages):
+            return
+        content=f"<@{did}> {TICKET_IDLE_TEXT}"
+        # Recover an already-posted reminder if a restart interrupted its DB commit.
+        previous=None
+        async for message in channel.history(limit=None,after=discord.Object(id=opening_id)):
+            if message.author.id==self.bot.user.id and message.content==content:
+                previous=message
+                break
+            if message.created_at>cutoff and not message.author.bot and not message.webhook_id:
+                # A real conversation happened in the past 48 hours.
+                return
+            if message.created_at<=cutoff:
+                break
+        if previous is None:
+            # Read older history too, to avoid duplicate pings even after another
+            # 48 hours has passed following a lost database acknowledgement.
+            async for message in channel.history(limit=None,after=discord.Object(id=opening_id)):
+                if message.author.id==self.bot.user.id and message.content==content:
+                    previous=message
+                    break
+        if previous is None:
+            # Refresh permissions/category before delivering a private reminder.
+            live=await channel.guild.fetch_channel(channel.id)
+            if not self.eligible_ticket(live) or not live.permissions_for(member).send_messages or not live.permissions_for(member).view_channel:
+                return
+            async for recent in live.history(limit=None,after=cutoff):
+                if not recent.author.bot and not recent.webhook_id:
+                    return
+            previous=await live.send(content,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
+        with closing(reminder_db()) as conn,conn:
+            conn.execute("INSERT OR IGNORE INTO ticket_idle_reminders VALUES (?,?,?)",(channel.id,did,previous.id))
+        logger.info("Ticket 48-hour inactivity reminder recorded channel=%s creator=%s message=%s",channel.id,did,previous.id)
+
+    @tasks.loop(minutes=15)
+    async def idle_ticket_loop(self):
+        guild=self.bot.get_guild(GUILD_ID)
+        if not guild:
+            return
+        for channel in guild.text_channels:
+            if not self.eligible_ticket(channel):
+                continue
+            try:
+                await self.remind_idle_ticket(channel)
+            except discord.NotFound:
+                continue
+            except Exception:
+                logger.exception("Idle ticket reminder check failed channel=%s",channel.id)
+
+    @idle_ticket_loop.before_loop
+    async def before_idle_ticket_loop(self):
+        await self.bot.wait_until_ready()
 
     async def change_access(self, interaction, member, add):
         guild = interaction.guild
