@@ -859,8 +859,8 @@ class RuneProfileCog(commands.Cog):
         if not guild:
             return
         now=dt.datetime.now(ET)
-        # Start at 6 AM ET (or immediately when a staff sync requests it).
-        if now.hour<6:
+        # Start at noon ET; the staff sync awaits this same locked audit.
+        if now.hour<12:
             return
         day=now.date().isoformat()
         try:
