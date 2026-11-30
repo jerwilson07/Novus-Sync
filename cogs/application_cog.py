@@ -1964,7 +1964,9 @@ class ApplicationCog(commands.Cog):
             if sent or not submission or not enabled:
                 return
             submitted_at=datetime.datetime.fromisoformat(submission[0])
-            if submitted_at<datetime.datetime.fromisoformat(enabled[0]):
+            # Staff explicitly requested a notice for this already-submitted, still-open ticket.
+            requested_backfill=(channel.id,report_id)==(1577004224448036864,1577004263383769214)
+            if submitted_at<datetime.datetime.fromisoformat(enabled[0]) and not requested_backfill:
                 return
             report=await channel.fetch_message(report_id)
             if report.author.id!=self.bot.user.id or len(report.embeds)<2 or report.embeds[1].title not in DETAILS_TITLES or not report.embeds[1].image.url:
