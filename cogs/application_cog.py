@@ -243,10 +243,10 @@ Grab PvM roles and pings in {assign_roles}, or start your own group in {create_l
 Learn a raid, sharpen your mechanics, or apply to become a Raid Elder in {raid_academy_info}.
 ⠀
 **{paragon}PvM Diary**
-Check the requirements in {info_and_apply} and submit your diary in {make_a_ticket}.
+Use \x60/diary\x60 to track your progress toward Challenger, Vanguard and Paragon. View requirements in {info_and_apply} and request your diary rank in {make_a_ticket}.
 ⠀
 **{pb1}PB Leaderboard**
-See clan records in {pb_leaderboard} and submit your own with \x60/pbsubmit\x60.
+View clan records in {pb_leaderboard} and use the **Submit PB** button to submit your times. Approved qualifying PBs automatically count toward your PvM Diary, so there’s no need to submit proof twice.
 ⠀
 **Raid Resources**
 {tob_guide} • {toa_guide} • {tfa_guide}
