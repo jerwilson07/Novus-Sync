@@ -12,7 +12,7 @@ from contextlib import closing
 from urllib.parse import quote, unquote, urlsplit
 
 import discord
-from novus_logging import check, notice
+from novus_logging import check, notice, LoggedView
 from discord.ext import commands, tasks
 
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID
@@ -74,6 +74,7 @@ def initialize():
         conn.execute("CREATE TABLE IF NOT EXISTS application_kc_reports (channel_id INTEGER PRIMARY KEY, applicant_id INTEGER, rsn TEXT NOT NULL, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_gear_reviews (channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL, verified_at TEXT NOT NULL, PRIMARY KEY(channel_id, message_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_final_approvals (channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL, pathway TEXT NOT NULL, approved_at TEXT NOT NULL, PRIMARY KEY(channel_id, message_id))")
+        conn.execute("CREATE TABLE IF NOT EXISTS application_trial_offers (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, applicant_id INTEGER NOT NULL, staff_id INTEGER NOT NULL, pathway TEXT NOT NULL, requested_at TEXT NOT NULL, episode_id INTEGER, notice_id INTEGER, PRIMARY KEY(channel_id,report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_trial_graduations (episode_id INTEGER PRIMARY KEY, applicant_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, pathway TEXT NOT NULL, approved_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_message_tests (test_key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_form_submissions (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, applicant_id INTEGER NOT NULL, response_id INTEGER NOT NULL, submitted_at TEXT NOT NULL, PRIMARY KEY(channel_id, report_id))")
@@ -267,6 +268,12 @@ PATHWAYS = {
     "rpp": "Raids Prep Program completed",
     "raidtrial": "Raid Trial completed (3 member vouches)",
 }
+
+TRIAL_OFFER_PATHWAYS = {"kc":"KC Requirements","rpp":"Raids Prep Program","raidtrial":"Raid Trial (3 member vouches)"}
+
+def trial_offer(channel_id,report_id):
+    with closing(db()) as conn:
+        return conn.execute("SELECT applicant_id,staff_id,pathway,requested_at,episode_id,notice_id FROM application_trial_offers WHERE channel_id=? AND report_id=?",(channel_id,report_id)).fetchone()
 
 def final_approval(channel_id, message_id):
     with closing(db()) as conn:
@@ -718,7 +725,7 @@ class ApplicationPromptView(discord.ui.View):
     async def complete_application(self, interaction, button):
         await self.cog.open_application_form(interaction)
 
-class ApplicationView(discord.ui.View):
+class ApplicationView(LoggedView):
     def __init__(self, cog, rsn=None, verified=False, approved=False, submitted=False, separate_prompt=False, trial=False):
         super().__init__(timeout=None)
         self.cog = cog
@@ -731,6 +738,8 @@ class ApplicationView(discord.ui.View):
             self.remove_item(self.complete_application)
         if not submitted or approved:
             self.remove_item(self.resubmit)
+        if not submitted or approved or trial:
+            self.remove_item(self.offer_trial)
         if not verified or not submitted or approved:
             self.remove_item(self.final_approve)
         if approved:
@@ -763,9 +772,43 @@ class ApplicationView(discord.ui.View):
     async def view_vouches(self, interaction, button):
         await self.cog.show_trial_vouches(interaction)
 
+    @discord.ui.button(label="Offer Trial Membership", style=discord.ButtonStyle.primary, custom_id="novus:application:trial:offer:v1", row=2)
+    async def offer_trial(self, interaction, button):
+        await self.cog.open_trial_offer(interaction)
+
     @discord.ui.button(label="Approve Applicant", style=discord.ButtonStyle.success, custom_id="novus:application:approve:v1", row=1)
     async def final_approve(self, interaction, button):
         await self.cog.confirm_approval(interaction)
+
+class TrialOfferChoice(LoggedView):
+    def __init__(self,cog,actor_id,report_id,origin):
+        super().__init__(timeout=120)
+        self.cog=cog
+        self.actor_id=actor_id
+        self.report_id=report_id
+        self.origin=origin
+
+    @discord.ui.select(placeholder="Select trial pathway (grants Trial Member)",options=[
+        discord.SelectOption(label="KC Requirements",value="kc",description="1 month to meet requirements"),
+        discord.SelectOption(label="Raids Prep Program",value="rpp",description="1 month to complete RPP"),
+        discord.SelectOption(label="Raid Trial",value="raidtrial",description="2 weeks to obtain 3 member vouches"),
+    ])
+    async def choose(self,interaction,select):
+        if interaction.user.id!=self.actor_id:
+            return await notice(interaction,False,"Only the initiating staff member may confirm.",ephemeral=True)
+        if await self.cog.complete_trial_offer(interaction,self.report_id,select.values[0]):
+            try:
+                await self.origin.delete_original_response()
+            except discord.HTTPException:
+                pass
+            self.stop()
+
+    async def on_timeout(self):
+        try:
+            await self.origin.delete_original_response()
+        except discord.HTTPException:
+            pass
+
 
 class ApprovalChoice(discord.ui.View):
     def __init__(self, cog, actor_id, message_id, origin):
@@ -1145,6 +1188,14 @@ class ApplicationCog(commands.Cog):
             if details:
                 submission_line = submission_line or application_submission_line(*message.embeds, *details)
             embeds = combined_application_embeds(eligibility, details, submission_line)
+            offer=trial_offer(message.channel.id,message.id)
+            if offer and offer[4] is not None and not final_approval(message.channel.id,message.id):
+                for i,field in enumerate(embeds[0].fields):
+                    if field.name=="Application Status":
+                        lines=[line for line in field.value.splitlines() if "**Trial membership granted**" not in line and not line.startswith("**Trial pathway:**")]
+                        lines.extend([f"{check()} **Trial membership granted** (by <@{offer[1]}>)",f"**Trial pathway:** {TRIAL_OFFER_PATHWAYS[offer[2]]}"])
+                        embeds[0].set_field_at(i,name=field.name,value="\n".join(lines),inline=False)
+                        break
             if attachments is not None:
                 kwargs["attachments"] = attachments
             return await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
@@ -1610,6 +1661,122 @@ class ApplicationCog(commands.Cog):
                 for file in files:
                     file.close()
 
+    async def open_trial_offer(self,interaction):
+        channel=interaction.channel
+        if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.category_id!=CATEGORY or not is_staff(interaction.user):
+            return await notice(interaction,False,"Only staff may offer trial membership.",ephemeral=True)
+        row=get_report(channel.id)
+        if not row or not interaction.message or row[2]!=interaction.message.id or not form_submission(channel.id,row[2]) or final_approval(channel.id,row[2]) or row[0]==interaction.user.id:
+            return await notice(interaction,False,"A submitted, unapproved application and another staff reviewer are required.",ephemeral=True)
+        await notice(interaction,False,"Select a pathway to grant Trial Member access now. This starts the trial, not full membership. Gear verification stays unchanged.",view=TrialOfferChoice(self,interaction.user.id,row[2],interaction),ephemeral=True)
+
+    async def complete_trial_offer(self,interaction,report_id,pathway):
+        channel=interaction.channel
+        if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.category_id!=CATEGORY or not is_staff(interaction.user) or pathway not in TRIAL_OFFER_PATHWAYS:
+            await notice(interaction,False,"Only authorized staff may offer a trial.",ephemeral=True)
+            return False
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        async with self.locks.setdefault(channel.id,asyncio.Lock()):
+            try:
+                row=get_report(channel.id)
+                if channel.id==TEST_CHANNEL or not row or row[2]!=report_id or not row[0] or row[0]==interaction.user.id or not form_submission(channel.id,report_id) or final_approval(channel.id,report_id):
+                    raise ValueError("This application is no longer eligible for a trial offer.")
+                if channel.permissions_for(channel.guild.default_role).view_channel:
+                    raise ValueError("This ticket must be private.")
+                report=await channel.fetch_message(report_id)
+                if report.author.id!=self.bot.user.id or len(report.embeds)<2 or report.embeds[0].title not in REPORT_TITLES or report.embeds[1].title not in DETAILS_TITLES or not report.embeds[1].image.url:
+                    raise ValueError("The submitted application and gear evidence could not be verified.")
+                member=await channel.guild.fetch_member(row[0])
+                verify=self.bot.get_cog("VerifyCog")
+                analytics=self.bot.get_cog("TrialAnalyticsCog")
+                progress=self.bot.get_cog("TrialKCEligibilityCog")
+                role=channel.guild.get_role(ROLE_IDS["trial member"])
+                if not verify or not analytics or not progress or not role or not channel.guild.me or not channel.guild.me.guild_permissions.manage_roles or role>=channel.guild.me.top_role or role.managed:
+                    raise ValueError("Trial role or tracking is unavailable; no roles changed.")
+                async with verify.lock(member):
+                    member=await channel.guild.fetch_member(member.id)
+                    names=canonical_role_names(member)
+                    if member.bot or is_staff(member) or "member" in names or "verified" not in names or not channel.permissions_for(member).view_channel:
+                        raise ValueError("Only a verified non-member applicant may receive a trial.")
+                    offer=trial_offer(channel.id,report_id)
+                    if is_trial(member) and not offer:
+                        raise ValueError("Already a Trial Member. Use /trialpathway for an existing trial.")
+                    if offer and (offer[0]!=member.id or offer[2]!=pathway):
+                        raise ValueError("An existing trial decision is recorded. Staff must review it rather than start a different trial.")
+                    if offer and offer[4] is not None and not is_trial(member):
+                        raise ValueError("This trial was already granted and subsequently removed. Staff must review manually.")
+                    if not offer:
+                        with closing(db()) as conn,conn:
+                            conn.execute("INSERT INTO application_trial_offers VALUES (?,?,?,?,?,?,NULL,NULL)",(channel.id,report_id,member.id,interaction.user.id,pathway,datetime.datetime.now(datetime.timezone.utc).isoformat()))
+                    if not is_trial(member):
+                        await member.add_roles(role,reason=f"Novus application trial authorized by {interaction.user.id}: {pathway}")
+                    member=await channel.guild.fetch_member(member.id)
+                    if not is_trial(member):
+                        raise RuntimeError("Trial role grant could not be confirmed")
+                await self.finish_trial_offer(channel,report_id)
+                await notice(interaction,True,"Trial membership granted. Gear verification remains unchanged; full approval remains separate.",ephemeral=True)
+                return True
+            except ValueError as exc:
+                await notice(interaction,True,str(exc),ephemeral=True)
+            except Exception:
+                logger.exception("Application trial offer failed or delivery pending channel=%s report=%s",channel.id,report_id)
+                await notice(interaction,True,"Unable to finish the trial offer. Check the ticket and member role before retrying; confirmed grants will be reconciled.",ephemeral=True)
+            return False
+
+    async def finish_trial_offer(self,channel,report_id):
+        # Recovery never grants a role. Only reconcile a staff-authorized,
+        # read-back confirmed role, and never restart an old trial.
+        from cogs.trial_analytics_cog import active,begin
+        from cogs.trial_kc_eligibility_cog import trial_deadline
+        offer=trial_offer(channel.id,report_id)
+        row=get_report(channel.id)
+        if not offer or not row or row[2]!=report_id or row[0]!=offer[0] or final_approval(channel.id,report_id):
+            return
+        did,staff,pathway,requested,episode_id,notice_id=offer
+        member=await channel.guild.fetch_member(did)
+        if not is_trial(member) or "member" in canonical_role_names(member):
+            return
+        analytics=self.bot.get_cog("TrialAnalyticsCog")
+        if not analytics:
+            raise RuntimeError("Trial analytics unavailable")
+        async with analytics.lock(did):
+            episode=active(did)
+            if episode_id is not None and (not episode or episode["episode_id"]!=episode_id):
+                return
+            if not episode:
+                rsn,wid=analytics.account(member)
+                episode=begin(did,rsn or row[1],wid,"role_event")
+            if not episode or datetime.datetime.fromisoformat(episode["started_at"])<datetime.datetime.fromisoformat(requested):
+                raise RuntimeError("Trial episode predates the authorized offer")
+            if episode_id is None:
+                episode_id=episode["episode_id"]
+                # Start once, with the observed episode entry; a later retry cannot extend it.
+                with closing(db()) as conn,conn:
+                    conn.execute("INSERT OR REPLACE INTO trial_kc_pathways VALUES (?,?,?)",(episode_id,pathway,staff))
+                    conn.execute("INSERT OR IGNORE INTO trial_kc_start_dates VALUES (?,?,?)",(episode_id,episode["started_at"],staff))
+                    conn.execute("UPDATE application_trial_offers SET episode_id=? WHERE channel_id=? AND report_id=?",(episode_id,channel.id,report_id))
+        report=await channel.fetch_message(report_id)
+        if report.author.id!=self.bot.user.id or len(report.embeds)<2 or not report.embeds[1].image.url:
+            raise RuntimeError("Application evidence unavailable")
+        card=report.embeds[0].copy()
+        reviewer=gear_reviewer(channel.id,report_id)
+        await self.edit_application_report(report,card,view=ApplicationView(self,row[1],verified=bool(reviewer),submitted=True,separate_prompt=bool(get_form_prompt(channel.id)),trial=True))
+        if notice_id:
+            return
+        deadline=trial_deadline(datetime.datetime.fromisoformat(episode["started_at"]),pathway)
+        requirements={"kc":"Meet the direct-entry KC requirements within 1 month.","rpp":"Complete the Raids Prep Program within 1 month.","raidtrial":"Obtain 3 unique member vouches by raiding with Novus members within 2 weeks."}
+        text=f"<@{did}>\n**Trial membership granted**\n**Pathway:** {TRIAL_OFFER_PATHWAYS[pathway]}\n**Deadline:** <t:{int(deadline.timestamp())}:D>\n{requirements[pathway]}\nVisit <#1544747251983843349> for trial progress and next steps. Gear requirements still need to be verified before full membership."
+        sent=None
+        async for candidate in channel.history(limit=None,after=report):
+            if candidate.author.id==self.bot.user.id and candidate.content==text:
+                sent=candidate
+                break
+        if not sent:
+            sent=await channel.send(text,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False))
+        with closing(db()) as conn,conn:
+            conn.execute("UPDATE application_trial_offers SET notice_id=? WHERE channel_id=? AND report_id=?",(sent.id,channel.id,report_id))
+        logger.info("Application trial granted channel=%s report=%s applicant=%s episode=%s pathway=%s notice=%s",channel.id,report_id,did,episode_id,pathway,sent.id)
+
     async def confirm_approval(self, interaction):
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user):
@@ -1899,6 +2066,16 @@ class ApplicationCog(commands.Cog):
                 row = get_report(channel_id)
                 if row and row[2] == report_id:
                     await self.reconcile_details_status(channel, report_id)
+        # Reconcile authorized trial grants after a restart, without re-granting roles.
+        for channel_id,report_id in submitted_reports:
+            offer=trial_offer(channel_id,report_id)
+            channel=guild.get_channel(channel_id)
+            if offer and not offer[5] and isinstance(channel,discord.TextChannel) and channel.category_id==CATEGORY:
+                try:
+                    async with self.locks.setdefault(channel_id,asyncio.Lock()):
+                        await self.finish_trial_offer(channel,report_id)
+                except Exception:
+                    logger.exception("Application trial delivery retry failed channel=%s",channel_id)
         # Retry undelivered staff notices independently of layout migration.
         for channel_id, report_id in submitted_reports:
             channel=guild.get_channel(channel_id)
@@ -1932,9 +2109,11 @@ class ApplicationCog(commands.Cog):
                     approved=bool(final_approval(channel_id,report_id))
                     current=await channel.fetch_message(report_id)
                     children=[child for action_row in current.components for child in action_row.children]
-                    needs_view=(approved and any(getattr(child,"custom_id",None) for child in children)) or (not approved and not any(getattr(child,"custom_id",None)=="novus:application:resubmit:v1" and getattr(child,"label",None)=="Revise Application" for child in children))
+                    trial=bool(await self.trial_context(channel,row[0]))
+                    has_offer=any(getattr(child,"custom_id",None)=="novus:application:trial:offer:v1" for child in children)
+                    needs_view=(approved and any(getattr(child,"custom_id",None) for child in children)) or (not approved and (has_offer==trial or not any(getattr(child,"custom_id",None)=="novus:application:resubmit:v1" and getattr(child,"label",None)=="Revise Application" for child in children)))
                     if needs_view:
-                        await current.edit(view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel_id,report_id)),approved=approved,submitted=True,separate_prompt=bool(get_form_prompt(channel_id)),trial=any(f.name=="Trial Member Graduation" for f in current.embeds[0].fields)),allowed_mentions=discord.AllowedMentions.none())
+                        await current.edit(view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel_id,report_id)),approved=approved,submitted=True,separate_prompt=bool(get_form_prompt(channel_id)),trial=trial),allowed_mentions=discord.AllowedMentions.none())
                         logger.info("Application controls revised channel=%s report=%s approved=%s",channel_id,report_id,approved)
                     self.layout_reconciled.add((channel_id,report_id))
             except Exception:
