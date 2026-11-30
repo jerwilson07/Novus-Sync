@@ -826,6 +826,9 @@ class TasksCog(commands.Cog):
         self._requested_staff_update_task = None
         self._one_time_case_sync_task = None
         self._last_staff_report_message_ids = {}
+        self._nickname_pass_lock = asyncio.Lock()
+        self._nickname_catchup_task = start_logged_task(
+            self._run_requested_nickname_catchup(), name="novus-nickname-catchup-20261130")
 
         self.sync_roles_loop.start()
         self.history_backfill_loop.start()
@@ -839,6 +842,8 @@ class TasksCog(commands.Cog):
         self.sync_roles_loop.cancel()
         self.history_backfill_loop.cancel()
         self.nickname_only_loop.cancel()
+        if self._nickname_catchup_task and not self._nickname_catchup_task.done():
+            self._nickname_catchup_task.cancel()
         if self._requested_reset_sync_task:
             self._requested_reset_sync_task.cancel()
         if self._requested_staff_update_task:
@@ -6522,14 +6527,48 @@ class TasksCog(commands.Cog):
     # AUTOMATIC HISTORICAL TENURE BACKFILL
     # ========================================================
 
-    @tasks.loop(hours=1)
+    @tasks.loop(time=[datetime.time(hour=h, minute=0, tzinfo=datetime.timezone.utc) for h in range(24)])
     async def nickname_only_loop(self):
-        """One WOM roster request per hour; no role edits, DMs or staff posts."""
+        """Run on the hour, including Eastern time across DST changes."""
+        async with self._nickname_pass_lock:
+            try:
+                await self.run_hourly_nickname_pass()
+            except Exception:
+                logger.exception("Hourly Novus nickname-only pass failed")
+
+    @nickname_only_loop.before_loop
+    async def before_nickname_only_loop(self):
         await self.bot.wait_until_ready()
-        try:
-            await self.run_hourly_nickname_pass()
-        except Exception:
-            logger.exception("Hourly Novus nickname-only pass failed")
+
+    async def _run_requested_nickname_catchup(self):
+        """One-time ten-minute burst; persisted deadline survives redeploys."""
+        await self.bot.wait_until_ready()
+        key = f"nickname_catchup_20261130_v1:{NOVUS_GUILD_ID}"
+        now = datetime.datetime.now(datetime.timezone.utc)
+        with closing(sqlite3.connect("wom_multi.db")) as conn, conn:
+            conn.execute("INSERT OR IGNORE INTO bot_stats (key,value) VALUES (?,?)",
+                         (key, (now + datetime.timedelta(minutes=10)).isoformat()))
+            deadline = datetime.datetime.fromisoformat(conn.execute(
+                "SELECT value FROM bot_stats WHERE key=?", (key,)).fetchone()[0])
+        if now >= deadline:
+            return
+        logger.info("Novus nickname catch-up started/resumed deadline=%s", deadline.isoformat())
+        while datetime.datetime.now(datetime.timezone.utc) < deadline:
+            started = asyncio.get_running_loop().time()
+            # If an hourly pass is already active, it satisfies this iteration.
+            if not self._nickname_pass_lock.locked():
+                async with self._nickname_pass_lock:
+                    if datetime.datetime.now(datetime.timezone.utc) >= deadline:
+                        break
+                    try:
+                        await self.run_hourly_nickname_pass()
+                    except Exception:
+                        logger.exception("Novus nickname catch-up pass failed")
+            remaining = (deadline - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(remaining, max(1, 60 - (asyncio.get_running_loop().time() - started))))
+        logger.info("Novus nickname catch-up finished; hourly schedule remains active")
 
     async def run_hourly_nickname_pass(self):
         guild = self.bot.get_guild(NOVUS_GUILD_ID)
