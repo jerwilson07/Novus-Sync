@@ -6791,6 +6791,113 @@ class TasksCog(commands.Cog):
     # DAILY SYNC LOOP
     # ========================================================
 
+    async def _append_requested_primary_rsn_audit(self, guild, group_id, day):
+        """Read-only primary RSN diagnostic; edit only the requested Nov 30 report."""
+        if guild.id != NOVUS_GUILD_ID or group_id != 25802 or day != "2026-11-30":
+            return
+        if datetime.datetime.now(ZoneInfo("America/New_York")).date().isoformat() != day:
+            return
+        key = f"requested_primary_rsn_noon_report_20261130:{guild.id}"
+        with closing(sqlite3.connect("wom_multi.db")) as conn:
+            if self._one_time_delivery_sent(conn.cursor(), key):
+                return
+            links = conn.execute(
+                "SELECT discord_id,rsn,wom_id FROM links WHERE guild_id=?",
+                (guild.id,),
+            ).fetchall()
+        channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.name != "mod-chat":
+            return
+        message = await channel.fetch_message(1577010550171373681)
+        if (message.author.id != self.bot.user.id or len(message.embeds) != 1
+                or message.created_at.astimezone(ZoneInfo("America/New_York")).date().isoformat() != day):
+            return
+        original = message.embeds[0]
+        if (original.footer.text != "Novus Sync" or not original.title.startswith("Sync Complete")
+                or f"Daily audit • {day}" not in (original.description or "")):
+            return
+        group, status = await self.get_wom_group(group_id)
+        if status != 200 or not has_verifiable_wom_roster(group) or group.get("id") != group_id:
+            return
+        if not guild.chunked:
+            await guild.chunk()
+        if not guild.chunked or not guild.me or not guild.me.guild_permissions.manage_nicknames:
+            return
+        from novus_roles import ROLE_IDS
+        memberships = group["memberships"]
+        unmatched, excluded_friends, protected = [], [], []
+        for did, rsn, pid in links:
+            member = guild.get_member(did)
+            if member is None or member.bot or member.id == guild.owner_id:
+                continue
+            role_ids = {role.id for role in member.roles if role.id != guild.id}
+            if role_ids.intersection({ROLE_IDS["council"], ROLE_IDS["founder"]}):
+                continue
+            primary = find_primary_wom_membership(rsn, pid, memberships)
+            if primary is not None:
+                with closing(sqlite3.connect("wom_multi.db")) as conn:
+                    spelling = resolve_rsn_spelling(conn.cursor(), guild.id, did, primary["player"], rsn)
+                if spelling or wom_display_rsn(primary["player"], rsn):
+                    continue
+            if ROLE_IDS["clan friend"] in role_ids:
+                category = "Clan Friend"
+            elif ROLE_IDS["trial member"] in role_ids:
+                category = "Trial Member"
+            elif ROLE_IDS["member"] in role_ids:
+                category = "Member"
+            elif not role_ids:
+                category = "No roles"
+            elif any(role.name.casefold() == "guest" for role in member.roles):
+                category = "Guest"
+            elif ROLE_IDS["verified"] in role_ids:
+                category = "Verified / no clan role"
+            else:
+                category = "No clan role"
+            label = discord.utils.escape_markdown(str(rsn or "No saved RSN").replace("\n", " ").replace("\r", " "))
+            line = f"- <@{did}> ({label}) • {category}"
+            if has_non_clan_role(member):
+                excluded_friends.append((category, line))
+            elif guild.me.top_role <= member.top_role:
+                protected.append((category, line))
+            else:
+                unmatched.append((category, line))
+        heading = "Primary RSN Not Confirmed in Clan Roster"
+        embed = original.copy()
+        for index in reversed(range(len(embed.fields))):
+            if embed.fields[index].name.startswith(heading):
+                embed.remove_field(index)
+        entries = [line for _, line in sorted(unmatched)]
+        if excluded_friends:
+            entries += ["**Clan Friends (normally excluded from sync)**"] + [line for _,line in sorted(excluded_friends)]
+        if protected:
+            entries += ["**Other hierarchy-protected accounts**"] + [line for _,line in sorted(protected)]
+        if not entries:
+            entries = ["No unmatched linked primary RSNs in the requested categories."]
+        chunks, current = [], []
+        for line in entries:
+            if current and len("\n".join(current + [line])) > 1000:
+                chunks.append("\n".join(current))
+                current = []
+            current.append(line)
+        if current:
+            chunks.append("\n".join(current))
+        for index, value in enumerate(chunks):
+            name = f"{heading} ({len(unmatched)})" if index == 0 else f"{heading} (continued)"
+            embed.add_field(name=name, value=value, inline=False)
+        if len(embed) > 6000 or len(embed.fields) > 25:
+            logger.warning("Requested primary RSN report edit exceeds Discord embed limits")
+            return
+        if embed.to_dict() != original.to_dict():
+            await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        confirmed = await channel.fetch_message(message.id)
+        expected = [(f.name, f.value) for f in embed.fields if f.name.startswith(heading)]
+        actual = [(f.name, f.value) for f in confirmed.embeds[0].fields if f.name.startswith(heading)] if confirmed.embeds else []
+        if actual != expected:
+            raise RuntimeError("Requested primary RSN report edit readback mismatch")
+        self._mark_one_time_delivery(key, message.id)
+        logger.info("Requested primary RSN audit verified message=%s unmatched=%s excluded_friends=%s protected=%s entries=%s",
+                    message.id, len(unmatched), len(excluded_friends), len(protected), entries)
+
     @tasks.loop(minutes=15)
     async def sync_roles_loop(self):
         """Daily noon report, retried until confirmed; never duplicate a report."""
@@ -6811,9 +6918,12 @@ class TasksCog(commands.Cog):
             msg_key = f"daily_sync_message:{guild_id}:{day}"
             try:
                 with closing(sqlite3.connect("wom_multi.db")) as conn:
-                    if self._one_time_delivery_sent(conn.cursor(), key):
-                        continue
+                    completed = self._one_time_delivery_sent(conn.cursor(), key)
                     row = conn.execute("SELECT value FROM bot_stats WHERE key=?", (msg_key,)).fetchone()
+                if completed:
+                    if guild_id == NOVUS_GUILD_ID and day == "2026-11-30":
+                        await self._append_requested_primary_rsn_audit(guild, group_id, day)
+                    continue
                 message_id = int(row[0]) if row else None
                 channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
                 if not channel:
