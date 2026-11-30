@@ -70,6 +70,7 @@ def initialize():
         conn.execute("CREATE TABLE IF NOT EXISTS application_form_submissions (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, applicant_id INTEGER NOT NULL, response_id INTEGER NOT NULL, submitted_at TEXT NOT NULL, PRIMARY KEY(channel_id, report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_form_prompts (channel_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_welcome_delivery (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, welcome_id INTEGER, PRIMARY KEY(channel_id, report_id))")
+        conn.execute("CREATE TABLE IF NOT EXISTS application_inactivity_reminders (channel_id INTEGER PRIMARY KEY, report_id INTEGER NOT NULL, message_id INTEGER NOT NULL)")
 
 def form_submission(channel_id, report_id):
     with closing(db()) as conn:
@@ -179,7 +180,12 @@ def space_application_embeds(eligibility, details):
                 prior_value=prior.value.removesuffix(spacer).removesuffix("\n\u2800")
                 if len(prior_value)+2<=1024:
                     eligibility.set_field_at(i-1,name=prior.name,value=prior_value+"\n\u2800",inline=prior.inline)
-            value=re.sub(r"\n+(?=\*\*Pathway:\*\*)","\n\n",field.value)
+            value=field.value.replace("**KC requirement met** (200+ raid KC)","**KC requirement met** • 200+ KC").replace("**KC requirement met** (100+ raid KC + Inferno/Colosseum)","**KC requirement met** • 100+ KC + Inferno/Colosseum")
+            lines=value.splitlines()
+            if not details and not any("**Application submitted**" in line or "**Application resubmitted**" in line or "Application pending" in line or "approval** complete" in line or "approval complete**" in line for line in lines):
+                lines.insert(1,"▫️ Application pending")
+            value="\n".join(lines)
+            value=re.sub(r"\n(?:[\n\u200b\u2800]*)(?=\*\*Pathway:\*\*)","\n\u2800\n",value)
             eligibility.set_field_at(i,name=field.name,value=value,inline=False)
             break
     if details:
@@ -192,8 +198,9 @@ def space_application_embeds(eligibility, details):
             detail.description="\n".join(lines[1:]).strip() or None
         detail.set_footer(text="Novus Membership")
         for i, field in enumerate(detail.fields):
-            if i<len(detail.fields)-1 and len(field.value)+len(spacer)<=1024 and not field.value.endswith(spacer):
-                detail.set_field_at(i,name=field.name,value=field.value+spacer,inline=field.inline)
+            base=field.value.removesuffix(spacer).removesuffix("\n\u2800")
+            if len(base)+2<=1024:
+                detail.set_field_at(i,name=field.name,value=base+"\n\u2800",inline=field.inline)
     return [eligibility,*details]
 
 
@@ -207,7 +214,7 @@ def combined_application_embeds(eligibility, details, submission_line=None):
     line = submission_line or application_submission_line(eligibility, details[0])
     for i, field in enumerate(eligibility.fields):
         if field.name == "Application Status":
-            lines = [x for x in field.value.splitlines() if "**Application submitted**" not in x and "**Application resubmitted**" not in x]
+            lines = [x for x in field.value.splitlines() if "**Application submitted**" not in x and "**Application resubmitted**" not in x and "Application pending" not in x]
             lines.insert(1, line)
             eligibility.set_field_at(i, name=field.name, value="\n".join(lines), inline=False)
             break
@@ -491,8 +498,8 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     total_indicator = f"{check()} " if qualified else ("" if uncertain else "✖️ ")
     vouch_ready = trial is not None and trial["count"] is not None and trial["count"] >= REQUIRED_VOUCHES
     if standard or alternative:
-        pathway = "200+ raid KC" if standard else "100+ raid KC + Inferno/Colosseum"
-        result = f"{check()} **KC requirement met** ({pathway})"
+        pathway = "200+ KC" if standard else "100+ KC + Inferno/Colosseum"
+        result = f"{check()} **KC requirement met** • {pathway}"
         color = discord.Color.green()
     elif uncertain:
         result = "**KC assessment incomplete**"
@@ -687,7 +694,7 @@ class ApplicationView(discord.ui.View):
     async def complete_application(self, interaction, button):
         await self.cog.open_application_form(interaction)
 
-    @discord.ui.button(label="Resubmit Application", style=discord.ButtonStyle.secondary, custom_id="novus:application:resubmit:v1", row=2)
+    @discord.ui.button(label="Revise Application", style=discord.ButtonStyle.secondary, custom_id="novus:application:resubmit:v1", row=2)
     async def resubmit(self, interaction, button):
         await self.cog.open_resubmit_form(interaction)
 
@@ -1399,7 +1406,7 @@ class ApplicationCog(commands.Cog):
                 original = report
                 embed = report.embeds[1].copy()
                 embed.title = DETAILS_TITLE
-                values = {f.name: f.value.removesuffix("\n\u200b") for f in embed.fields}
+                values = {f.name: f.value.removesuffix("\n\u200b").removesuffix("\n\u2800") for f in embed.fields}
                 updates = {}
                 if account_type: updates["Account Type"] = account_type
                 if pathway: updates["Membership Pathway"] = APPLICATION_OPTIONS[pathway]
@@ -1866,6 +1873,13 @@ class ApplicationCog(commands.Cog):
                         if len(confirmed.embeds)!=len(message.embeds) or confirmed.embeds[1].footer.text!="Novus Membership" or not confirmed.embeds[1].image.url or (confirmed.embeds[1].description or "").startswith("**Applicant:**"):
                             raise RuntimeError("Application layout readback mismatch")
                         logger.info("Application layout revised in place channel=%s report=%s",channel_id,report_id)
+                    approved=bool(final_approval(channel_id,report_id))
+                    current=await channel.fetch_message(report_id)
+                    children=[child for action_row in current.components for child in action_row.children]
+                    needs_view=(approved and any(getattr(child,"custom_id",None) for child in children)) or (not approved and not any(getattr(child,"custom_id",None)=="novus:application:resubmit:v1" and getattr(child,"label",None)=="Revise Application" for child in children))
+                    if needs_view:
+                        await current.edit(view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel_id,report_id)),approved=approved,submitted=True,separate_prompt=bool(get_form_prompt(channel_id)),trial=any(f.name=="Trial Member Graduation" for f in current.embeds[0].fields)),allowed_mentions=discord.AllowedMentions.none())
+                        logger.info("Application controls revised channel=%s report=%s approved=%s",channel_id,report_id,approved)
                     self.layout_reconciled.add((channel_id,report_id))
             except Exception:
                 logger.exception("Application layout revision failed channel=%s",channel_id)
@@ -1905,6 +1919,7 @@ class ApplicationCog(commands.Cog):
                     if (gear is not None and not gear.disabled) or "novus:application:approve:v1" in buttons:
                         await report.edit(view=ApplicationView(self, row[1], verified=bool(gear_reviewer(channel_id, report_id)), separate_prompt=bool(get_form_prompt(channel_id)), trial=any(f.name == "Trial Member Graduation" for f in report.embeds[0].fields)))
                         logger.info("Application gear gate reconciled channel=%s report=%s", channel_id, report_id)
+                    await self.remind_incomplete_application(channel,report,row[0])
             except discord.NotFound:
                 continue
             except Exception:
@@ -1924,6 +1939,37 @@ class ApplicationCog(commands.Cog):
                     await self.publish(await self.bot.fetch_channel(channel.id))
             except Exception:
                 logger.exception("Application ticket recovery failed channel=%s", channel.id)
+
+    async def remind_incomplete_application(self,channel,report,applicant_id):
+        """One private-ticket nudge after 48 hours; never remind a submitted applicant."""
+        if channel.id==TEST_CHANNEL or not applicant_id or len(report.embeds)!=1:
+            return
+        if datetime.datetime.now(datetime.timezone.utc)-report.created_at<datetime.timedelta(hours=48):
+            return
+        if form_submission(channel.id,report.id) or final_approval(channel.id,report.id):
+            return
+        with closing(db()) as conn:
+            if conn.execute("SELECT 1 FROM application_inactivity_reminders WHERE channel_id=?",(channel.id,)).fetchone():
+                return
+        member=channel.guild.get_member(applicant_id)
+        if not member or member.bot or not channel.permissions_for(member).view_channel:
+            return
+        text=(f"<@{applicant_id}> Just a reminder to complete your Novus application when you have a chance. "
+              "Use **Complete Application** above to submit your details and gear screenshots. "
+              "If you need help, let staff know here.")
+        # Recover a previous send if a restart interrupted the database write.
+        sent=None
+        async for old in channel.history(limit=None,after=report):
+            if old.author.id==self.bot.user.id and old.content==text:
+                sent=old
+                break
+        if sent is None:
+            if form_submission(channel.id,report.id) or final_approval(channel.id,report.id):
+                return
+            sent=await channel.send(text,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False))
+        with closing(db()) as conn,conn:
+            conn.execute("INSERT OR IGNORE INTO application_inactivity_reminders VALUES (?,?,?)",(channel.id,report.id,sent.id))
+        logger.info("Application 48-hour reminder recorded channel=%s report=%s message=%s",channel.id,report.id,sent.id)
 
     @recovery_loop.before_loop
     async def before_recovery(self):
