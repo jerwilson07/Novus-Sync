@@ -742,6 +742,12 @@ class ApplicationView(LoggedView):
             self.remove_item(self.offer_trial)
         if not verified or not submitted or approved:
             self.remove_item(self.final_approve)
+        elif trial:
+            # No trial offer is available for a current trial; keep both staff actions together.
+            self.final_approve.row = 1
+            # Rebuild the item weights when moving a registered button.
+            self.remove_item(self.final_approve)
+            self.add_item(self.final_approve)
         if approved:
             self.remove_item(self.refresh)
             self.remove_item(self.undo_gear if verified else self.verify_gear)
@@ -752,7 +758,7 @@ class ApplicationView(LoggedView):
     async def complete_application(self, interaction, button):
         await self.cog.open_application_form(interaction)
 
-    @discord.ui.button(label="Revise Application", style=discord.ButtonStyle.secondary, custom_id="novus:application:resubmit:v1", row=2)
+    @discord.ui.button(label="Revise Application", style=discord.ButtonStyle.secondary, custom_id="novus:application:resubmit:v1", row=3)
     async def resubmit(self, interaction, button):
         await self.cog.open_resubmit_form(interaction)
 
@@ -768,17 +774,23 @@ class ApplicationView(LoggedView):
     async def undo_gear(self, interaction, button):
         await self.cog.review_gear(interaction, False)
 
-    @discord.ui.button(label="View Vouches", style=discord.ButtonStyle.secondary, custom_id="novus:application:vouches:v1", row=2)
+    @discord.ui.button(label="View Vouches", style=discord.ButtonStyle.secondary, custom_id="novus:application:vouches:v1", row=3)
     async def view_vouches(self, interaction, button):
         await self.cog.show_trial_vouches(interaction)
 
-    @discord.ui.button(label="Offer Trial Membership", style=discord.ButtonStyle.primary, custom_id="novus:application:trial:offer:v1", row=2)
+    @discord.ui.button(label="Offer Trial Membership", style=discord.ButtonStyle.primary, custom_id="novus:application:trial:offer:v1", row=1)
     async def offer_trial(self, interaction, button):
         await self.cog.open_trial_offer(interaction)
 
-    @discord.ui.button(label="Approve Applicant", style=discord.ButtonStyle.success, custom_id="novus:application:approve:v1", row=1)
+    @discord.ui.button(label="Approve Applicant", style=discord.ButtonStyle.success, custom_id="novus:application:approve:v1", row=2)
     async def final_approve(self, interaction, button):
         await self.cog.confirm_approval(interaction)
+
+def application_button_layout(rows):
+    """Compare visible row grouping, ordering and state, ignoring Discord component IDs."""
+    return [tuple((c.get("custom_id"),c.get("url"),c.get("label"),bool(c.get("disabled",False)),c.get("style"))
+                  for c in row.get("components",[])) for row in rows]
+
 
 class TrialOfferChoice(LoggedView):
     def __init__(self,cog,actor_id,report_id,origin):
@@ -2108,12 +2120,10 @@ class ApplicationCog(commands.Cog):
                         logger.info("Application layout revised in place channel=%s report=%s",channel_id,report_id)
                     approved=bool(final_approval(channel_id,report_id))
                     current=await channel.fetch_message(report_id)
-                    children=[child for action_row in current.components for child in action_row.children]
-                    trial=bool(await self.trial_context(channel,row[0]))
-                    has_offer=any(getattr(child,"custom_id",None)=="novus:application:trial:offer:v1" for child in children)
-                    needs_view=(approved and any(getattr(child,"custom_id",None) for child in children)) or (not approved and (has_offer==trial or not any(getattr(child,"custom_id",None)=="novus:application:resubmit:v1" and getattr(child,"label",None)=="Revise Application" for child in children)))
-                    if needs_view:
-                        await current.edit(view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel_id,report_id)),approved=approved,submitted=True,separate_prompt=bool(get_form_prompt(channel_id)),trial=trial),allowed_mentions=discord.AllowedMentions.none())
+                    trial=not approved and bool(await self.trial_context(channel,row[0]))
+                    desired_view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel_id,report_id)),approved=approved,submitted=True,separate_prompt=bool(get_form_prompt(channel_id)),trial=trial)
+                    if application_button_layout([action_row.to_dict() for action_row in current.components])!=application_button_layout(desired_view.to_components()):
+                        await current.edit(view=desired_view,allowed_mentions=discord.AllowedMentions.none())
                         logger.info("Application controls revised channel=%s report=%s approved=%s",channel_id,report_id,approved)
                     self.layout_reconciled.add((channel_id,report_id))
             except Exception:
