@@ -61,6 +61,15 @@ def initialize():
             captured_at TEXT NOT NULL, wom_snapshot TEXT, runeprofile_updated TEXT,
             ca_status TEXT NOT NULL, ca_tier TEXT, ca_points INTEGER, ca_tasks INTEGER,
             metrics_json TEXT NOT NULL)""")
+        # Derive categories from existing frozen observations, never current stats.
+        for channel_id, raw in conn.execute("SELECT channel_id,metrics_json FROM council_application_ca_baselines").fetchall():
+            try:
+                metrics=json.loads(raw)
+                if isinstance(metrics,dict) and "cape_experience" not in metrics:
+                    metrics["cape_experience"]=cape_experience(metrics.get("cape_kc") or {})
+                    conn.execute("UPDATE council_application_ca_baselines SET metrics_json=? WHERE channel_id=?",(json.dumps(metrics),channel_id))
+            except (ValueError,TypeError,AttributeError):
+                logger.warning("Cape category backfill skipped invalid baseline channel=%s",channel_id)
         conn.execute("CREATE TABLE IF NOT EXISTS application_kc_cache (guild_id INTEGER, discord_id INTEGER, rsn TEXT, payload TEXT, PRIMARY KEY(guild_id, discord_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_kc_reports (channel_id INTEGER PRIMARY KEY, applicant_id INTEGER, rsn TEXT NOT NULL, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_gear_reviews (channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL, verified_at TEXT NOT NULL, PRIMARY KEY(channel_id, message_id))")
@@ -388,6 +397,27 @@ def trial_vouch_records(applicant_id):
     return current, False
 
 
+def cape_experience_tier(kc):
+    """Provisional per-encounter experience category; never a membership criterion."""
+    if type(kc) is not int or kc < 0:
+        return "unverified"
+    if kc == 0:
+        return "no_recorded_clears"
+    if kc == 1:
+        return "beginner"
+    if kc <= 4:
+        return "intermediate"
+    if kc <= 9:
+        return "advanced"
+    return "proficient"
+
+
+def cape_experience(values):
+    return {key: {"kc": values.get(key) if type(values.get(key)) is int and values[key] >= 0 else None,
+                  "tier": cape_experience_tier(values.get(key))}
+            for _, key in EXTRAS}
+
+
 def application_research_baseline(payload):
     """Freeze only observed metrics, not raw API responses or guesses."""
     payload=payload or {}
@@ -405,7 +435,7 @@ def application_research_baseline(payload):
             "ca_points":evidence.get("points") if verified else None,
             "ca_tasks":evidence.get("completed_tasks") if verified else None,
             "metrics":{"raid_kc":raid_kc,"raid_total_observed":total if any(type(v) is int and v>=0 for v in raid_kc.values()) else None,
-                       "raid_total_complete":complete,"cape_kc":cape_kc,"rpp_kc":progress["kc"],
+                       "raid_total_complete":complete,"cape_kc":cape_kc,"cape_experience":cape_experience(cape_kc),"rpp_kc":progress["kc"],
                        "rpp_ca":progress["ca"],"rpp_ca_completed":progress["ca_completed"] if verified else None}}
 
 def save_application_research_baseline(channel_id,applicant_id,rsn,payload):

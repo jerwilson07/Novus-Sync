@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import logging
 import sqlite3
+import statistics
 from contextlib import closing
 from urllib.parse import quote
 
@@ -12,7 +13,7 @@ from discord.ext import commands, tasks
 
 from novus_roles import ROLE_IDS, canonical_role_names
 from common import WOM_API_KEY, sanitize_rsn
-from cogs.application_cog import GUILD, primary_name
+from cogs.application_cog import GUILD, primary_name, cape_experience, EXTRAS
 
 logger = logging.getLogger("WOMBot")
 DB = "wom_multi.db"
@@ -37,6 +38,69 @@ def init():
         )""")
         conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS trial_analytics_one_active
             ON trial_analytics_episodes(guild_id, discord_id) WHERE ended_at IS NULL""")
+
+def cape_trial_summary(rows):
+    """Descriptive associations only, separated by encounter and baseline quality."""
+    tiers=("no_recorded_clears","beginner","intermediate","advanced","proficient","unverified")
+    result={}
+    for _, key in EXTRAS:
+        groups={}
+        for source in ("prospective","late"):
+            groups[source]={tier:{"n":0,"active":0,"three_vouches":0,"confirmed_raidtrial_graduations":0,
+                                  "other_graduations":0,"closed_unclassified":0,"days_to_three_vouches":[]} for tier in tiers}
+        for baseline,source,started,ended,third,graduation in rows:
+            try:
+                values=json.loads(baseline) if baseline else {}
+                if not isinstance(values,dict):
+                    values={}
+            except (TypeError,ValueError):
+                values={}
+            tier=cape_experience(values)[key]["tier"]
+            bucket=groups["prospective" if source=="role_event" else "late"][tier]
+            bucket["n"]+=1
+            if not ended:
+                bucket["active"]+=1
+            elif graduation=="raidtrial":
+                bucket["confirmed_raidtrial_graduations"]+=1
+            elif graduation:
+                bucket["other_graduations"]+=1
+            else:
+                bucket["closed_unclassified"]+=1
+            if third:
+                try:
+                    elapsed=(dt.datetime.fromisoformat(third)-dt.datetime.fromisoformat(started)).total_seconds()/86400
+                    if elapsed>=0:
+                        bucket["three_vouches"]+=1
+                        bucket["days_to_three_vouches"].append(elapsed)
+                except (TypeError,ValueError):
+                    pass
+        for source in groups.values():
+            for bucket in source.values():
+                durations=bucket.pop("days_to_three_vouches")
+                bucket["median_days_to_three_vouches"]=round(statistics.median(durations),2) if durations else None
+        result[key]=groups
+    return result
+
+
+def refresh_cape_trial_research():
+    """Use saved Raid Trial classifications and outcomes; no API calls or role changes."""
+    with closing(db()) as conn,conn:
+        required={"trial_kc_pathways","application_trial_graduations"}
+        found={r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not required.issubset(found):
+            return
+        rows=conn.execute("""SELECT e.baseline_json,e.entry_source,e.started_at,e.ended_at,e.first_three_at,g.pathway
+            FROM trial_analytics_episodes e
+            LEFT JOIN trial_kc_pathways p ON p.episode_id=e.episode_id
+            LEFT JOIN application_trial_graduations g ON g.episode_id=e.episode_id
+            WHERE e.guild_id=? AND (p.pathway='raidtrial' OR g.pathway='raidtrial')""",(GUILD,)).fetchall()
+        payload=json.dumps(cape_trial_summary(rows),sort_keys=True)
+        conn.execute("CREATE TABLE IF NOT EXISTS trial_cape_experience_research (guild_id INTEGER PRIMARY KEY, updated_at TEXT NOT NULL, metrics_json TEXT NOT NULL)")
+        old=conn.execute("SELECT metrics_json FROM trial_cape_experience_research WHERE guild_id=?",(GUILD,)).fetchone()
+        if not old or old[0]!=payload:
+            conn.execute("INSERT OR REPLACE INTO trial_cape_experience_research VALUES (?,?,?)",(GUILD,now(),payload))
+            logger.info("Cape experience research updated raidtrial_episodes=%s",len(rows))
+
 
 def roles(member):
     return canonical_role_names(member)
@@ -239,6 +303,10 @@ class TrialAnalyticsCog(commands.Cog):
         if counts != self.last_summary:
             self.last_summary=counts
             logger.info("Trial analytics totals episodes=%s baselines=%s active=%s passed=%s late=%s",*counts)
+        try:
+            refresh_cape_trial_research()
+        except Exception:
+            logger.exception("Cape experience research refresh failed; trial tracking continues")
 
 
 

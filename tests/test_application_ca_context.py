@@ -3,6 +3,16 @@ from cogs.application_cog import applicant_ca_context, application_research_base
 from rpp_progress import RPP_CA, RPP_KC
 
 class ApplicantCAContextTests(unittest.TestCase):
+    def test_cape_experience_categories_and_independence(self):
+        from cogs.application_cog import cape_experience_tier, cape_experience
+        for kc,expected in [(None,"unverified"),(-1,"unverified"),(True,"unverified"),(0,"no_recorded_clears"),(1,"beginner"),(2,"intermediate"),(4,"intermediate"),(5,"advanced"),(9,"advanced"),(10,"proficient"),(100,"proficient")]:
+            self.assertEqual(cape_experience_tier(kc),expected)
+        self.assertEqual(cape_experience({"tzkal_zuk":4,"sol_heredit":10}),
+                         {"tzkal_zuk":{"kc":4,"tier":"intermediate"},"sol_heredit":{"kc":10,"tier":"proficient"}})
+        row=application_research_baseline({"values":{"tzkal_zuk":5}})
+        self.assertEqual(row["metrics"]["cape_experience"]["tzkal_zuk"]["tier"],"advanced")
+        self.assertEqual(row["metrics"]["cape_experience"]["sol_heredit"]["tier"],"unverified")
+
     def test_unavailable_not_treated_as_incomplete(self):
         ca,guide=applicant_ca_context({},{"status":"not_found"})
         self.assertIn("Profile not found",ca)
