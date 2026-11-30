@@ -828,7 +828,7 @@ class TasksCog(commands.Cog):
         self._last_staff_report_message_ids = {}
         self._nickname_pass_lock = asyncio.Lock()
         self._nickname_catchup_task = start_logged_task(
-            self._run_requested_nickname_catchup(), name="novus-nickname-catchup-20261130")
+            self._run_requested_nickname_catchup(), name="novus-nickname-catchup-until-verified")
 
         self.sync_roles_loop.start()
         self.history_backfill_loop.start()
@@ -1500,6 +1500,10 @@ class TasksCog(commands.Cog):
             return "missing_alt_deferred"
         try:
             await member.edit(nick=desired, reason="Novus WOM nickname-only sync")
+            live = await member.guild.fetch_member(member.id)
+            if live.nick != desired:
+                logger.warning("Novus nickname edit not confirmed discord=%s", member.id)
+                return "discord_error"
         except discord.Forbidden:
             logger.warning(
                 "Novus nickname-only edit denied for %s (%s): %r -> %r",
@@ -5655,6 +5659,7 @@ class TasksCog(commands.Cog):
         report_label="Novus Sync",
         reset_names=(),
         report_message_id=None,
+        scheduled_day=None,
     ):
         log_channel = (
             self.bot.get_channel(
@@ -5692,7 +5697,7 @@ class TasksCog(commands.Cog):
                 conn.commit()
             finally:
                 conn.close()
-            if log_channel and not reset_names:
+            if log_channel and not reset_names and not scheduled_day:
                 try:
                     await log_channel.send(
                         "WOM sync failed because the Wise Old Man API could not be reached."
@@ -6213,7 +6218,7 @@ class TasksCog(commands.Cog):
         # or automatic changes, it explicitly reports that no action is needed.
         if log_channel:
             embed = discord.Embed(
-                title=f"Sync Complete for {guild.name}",
+                title=f"Sync {'Incomplete' if scheduled_day and failed_members else 'Complete'} for {guild.name}",
                 color=discord.Color.blue(),
                 timestamp=datetime.datetime.now()
             )
@@ -6224,6 +6229,10 @@ class TasksCog(commands.Cog):
             )
 
             embed.set_footer(text="Novus Sync")
+            if scheduled_day:
+                embed.description += f"\n-# Daily audit • {scheduled_day}"
+                if failed_members:
+                    embed.description += "\n-# Incomplete: retrying failed checks; this report will be updated."
 
             if reset_names:
                 embed.add_field(
@@ -6465,6 +6474,28 @@ class TasksCog(commands.Cog):
                         logger.warning("Novus report replacement target could not be verified")
                         return
                     embed.timestamp = existing.embeds[0].timestamp or existing.created_at
+                    if scheduled_day:
+                        # Preserve confirmed changes from earlier attempts, not stale failures.
+                        prefixes = ("Account Link and Name Updates (", "Inactive Members Cleaned (",
+                                    "Inactive Trials Cleaned (", "Automatic Discord Tenure Promotions (",
+                                    "Discord Tenure Roles Adjusted After Reset (", "Duplicate Tenure Roles Cleaned (",
+                                    "Staff Role Updates (", "Automatic Discord CA Promotions (")
+                        for field in existing.embeds[0].fields:
+                            prefix = next((p for p in prefixes if field.name.startswith(p)), None)
+                            if not prefix:
+                                continue
+                            index = next((i for i,f in enumerate(embed.fields) if f.name.startswith(prefix)), None)
+                            if index is None:
+                                embed.add_field(name=field.name,value=field.value,inline=False)
+                            else:
+                                lines = list(dict.fromkeys(field.value.splitlines()+embed.fields[index].value.splitlines()))
+                                embed.set_field_at(index,name=f"{prefix}{len(lines)})",value="\n".join(lines)[:1024],inline=False)
+                        if any(f.name != "No Action Needed" for f in embed.fields):
+                            for i in reversed(range(len(embed.fields))):
+                                if embed.fields[i].name == "No Action Needed":
+                                    embed.remove_field(i)
+                        if len(embed)>6000 or len(embed.fields)>25:
+                            raise RuntimeError("Merged staff report exceeds Discord limits")
                     sent_message = await existing.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
                 else:
                     sent_message = await log_channel.send(embed=embed)
@@ -6475,6 +6506,10 @@ class TasksCog(commands.Cog):
                     "Sent Novus staff sync report to channel=%s message=%s",
                     log_channel_id, sent_message.id,
                 )
+                if scheduled_day:
+                    self._mark_one_time_delivery(f"daily_sync_message:{guild.id}:{scheduled_day}", sent_message.id)
+                    if failed_members:
+                        return None
                 try:
                     visible_lines = [line for field in embed.fields
                                      if field.name.startswith(("Linked Members With No Active RSN", "Skipped ("))
@@ -6520,6 +6555,8 @@ class TasksCog(commands.Cog):
                     log_channel_id,
                 )
 
+        if scheduled_day and (not log_channel or not self._last_staff_report_message_ids.get(guild.id)):
+            return None
         logger.info(
             f"Synced roles for guild {guild.name} ({guild.id}). "
             f"{len(links)} linked members checked."
@@ -6535,9 +6572,9 @@ class TasksCog(commands.Cog):
     # AUTOMATIC HISTORICAL TENURE BACKFILL
     # ========================================================
 
-    @tasks.loop(time=[datetime.time(hour=h, minute=0, tzinfo=datetime.timezone.utc) for h in range(24)])
+    @tasks.loop(time=[datetime.time(hour=h, minute=0, tzinfo=ZoneInfo("America/New_York")) for h in (0, 12)])
     async def nickname_only_loop(self):
-        """Run on the hour, including Eastern time across DST changes."""
+        """Run at midnight and noon Eastern, including DST changes."""
         async with self._nickname_pass_lock:
             try:
                 await self.run_hourly_nickname_pass()
@@ -6549,34 +6586,24 @@ class TasksCog(commands.Cog):
         await self.bot.wait_until_ready()
 
     async def _run_requested_nickname_catchup(self):
-        """One-time ten-minute burst; persisted deadline survives redeploys."""
+        """Run until all eligible, verifiable nicknames pass a clean readback."""
         await self.bot.wait_until_ready()
-        key = f"nickname_catchup_20261130_v1:{NOVUS_GUILD_ID}"
-        now = datetime.datetime.now(datetime.timezone.utc)
-        with closing(sqlite3.connect("wom_multi.db")) as conn, conn:
-            conn.execute("INSERT OR IGNORE INTO bot_stats (key,value) VALUES (?,?)",
-                         (key, (now + datetime.timedelta(minutes=10)).isoformat()))
-            deadline = datetime.datetime.fromisoformat(conn.execute(
-                "SELECT value FROM bot_stats WHERE key=?", (key,)).fetchone()[0])
-        if now >= deadline:
-            return
-        logger.info("Novus nickname catch-up started/resumed deadline=%s", deadline.isoformat())
-        while datetime.datetime.now(datetime.timezone.utc) < deadline:
-            started = asyncio.get_running_loop().time()
-            # If an hourly pass is already active, it satisfies this iteration.
-            if not self._nickname_pass_lock.locked():
+        key = f"nickname_catchup_20261130_verified_v2:{NOVUS_GUILD_ID}"
+        with closing(sqlite3.connect("wom_multi.db")) as conn:
+            if self._one_time_delivery_sent(conn.cursor(), key):
+                return
+        while not self.bot.is_closed():
+            try:
                 async with self._nickname_pass_lock:
-                    if datetime.datetime.now(datetime.timezone.utc) >= deadline:
-                        break
-                    try:
-                        await self.run_hourly_nickname_pass()
-                    except Exception:
-                        logger.exception("Novus nickname catch-up pass failed")
-            remaining = (deadline - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
-            if remaining <= 0:
-                break
-            await asyncio.sleep(min(remaining, max(1, 60 - (asyncio.get_running_loop().time() - started))))
-        logger.info("Novus nickname catch-up finished; hourly schedule remains active")
+                    outcomes = await self.run_hourly_nickname_pass()
+                if outcomes is not None and not any(outcomes.get(k, 0) for k in
+                        ("updated", "discord_error", "discord_denied", "nickname_permission_missing")):
+                    self._mark_one_time_delivery(key, datetime.datetime.now(datetime.timezone.utc).isoformat())
+                    logger.info("Novus nickname catch-up verified complete outcomes=%s; 12-hour schedule active", outcomes)
+                    return
+            except Exception:
+                logger.exception("Novus nickname catch-up pass failed; retrying")
+            await asyncio.sleep(60)
 
     async def run_hourly_nickname_pass(self):
         guild = self.bot.get_guild(NOVUS_GUILD_ID)
@@ -6589,8 +6616,10 @@ class TasksCog(commands.Cog):
             for did, rsn, pid in conn.execute(
                 "SELECT discord_id,rsn,wom_id FROM alt_links WHERE guild_id=? ORDER BY rowid", (guild.id,)):
                 alts.setdefault(did, []).append((rsn, pid))
-        if not config or not config[0] or not links:
+        if not config or not config[0]:
             return
+        if not links:
+            return {}
         group, status = await self.get_wom_group(config[0])
         if not has_verifiable_wom_roster(group) or group.get("id") != config[0]:
             logger.warning("Hourly nickname pass skipped: WOM roster unavailable (%s)", status)
@@ -6601,6 +6630,8 @@ class TasksCog(commands.Cog):
             return
         if not guild.chunked:
             await guild.chunk()
+        if not guild.chunked:
+            return
         linked_ids = {pid for _,_,pid in links if type(pid) is int}
         linked_ids.update(pid for rows in alts.values() for _,pid in rows if type(pid) is int)
         await self.refresh_clan_chat_spelling(guild, memberships, linked_ids)
@@ -6625,6 +6656,7 @@ class TasksCog(commands.Cog):
             counts[outcome] = counts.get(outcome, 0) + 1
         logger.info("Hourly Novus nickname-only pass guild=%s links=%s outcomes=%s",
                     guild.id, len(links), counts)
+        return counts
 
     async def refresh_clan_chat_spelling(self, guild, memberships, linked_ids):
         """Read bounded webhook history; persist names only, never chat content."""
@@ -6663,7 +6695,7 @@ class TasksCog(commands.Cog):
         logger.info("Novus clan-chat spelling webhook=%s matched=%s saved=%s",
                     webhook_id,len(observations),changed)
 
-    @tasks.loop(hours=2)
+    @tasks.loop(hours=6)
     async def history_backfill_loop(self):
         """Recover older WOM membership periods without staff commands.
 
@@ -6718,98 +6750,63 @@ class TasksCog(commands.Cog):
     # DAILY SYNC LOOP
     # ========================================================
 
-    @tasks.loop(
-        time=datetime.time(
-            hour=12,
-            minute=0,
-            tzinfo=ZoneInfo("America/New_York")
-        )
-    )
+    @tasks.loop(minutes=15)
     async def sync_roles_loop(self):
+        """Daily noon report, retried until confirmed; never duplicate a report."""
         await self.bot.wait_until_ready()
-
-        logger.info(
-            "Daily noon Eastern sync started."
-        )
-
-        conn = sqlite3.connect(
-            "wom_multi.db"
-        )
-        c = conn.cursor()
-
-        c.execute(
-            """
-            SELECT
-                guild_id,
-                group_id,
-                log_channel_id,
-                nickname_enforcement,
-                dm_notifications_on
-            FROM guild_configs
-            WHERE group_id IS NOT NULL
-            """
-        )
-
-        configs = c.fetchall()
-
-        conn.close()
-
-        for (
-            guild_id,
-            group_id,
-            log_channel_id,
-            nickname_enforcement,
-            dm_notifications_on
-        ) in configs:
-
-            guild = self.bot.get_guild(
-                guild_id
-            )
-
+        local = datetime.datetime.now(ZoneInfo("America/New_York"))
+        if local.hour < 12:
+            return
+        day = local.date().isoformat()
+        with closing(sqlite3.connect("wom_multi.db")) as conn:
+            configs = conn.execute("""SELECT guild_id, group_id, log_channel_id,
+                nickname_enforcement, dm_notifications_on FROM guild_configs
+                WHERE group_id IS NOT NULL""").fetchall()
+        for guild_id, group_id, log_channel_id, nickname_enforcement, dm_notifications_on in configs:
+            guild = self.bot.get_guild(guild_id)
             if not guild:
                 continue
-
-            # The scheduled noon staff report always goes to #mod-chat.
-            # Other/manual logging can continue using the saved log channel.
-            await self.sync_guild(
-                guild,
-                group_id,
-                NOVUS_MOD_CHAT_CHANNEL_ID,
-                nickname_enforcement,
-                dm_notifications_on
-            )
-
-            await asyncio.sleep(2)
-
-        current_time_iso = (
-            datetime.datetime.now().isoformat()
-        )
-
-        conn = sqlite3.connect(
-            "wom_multi.db"
-        )
-        c = conn.cursor()
-
-        c.execute(
-            """
-            INSERT OR REPLACE INTO bot_stats
-            (key, value)
-            VALUES (?, ?)
-            """,
-            (
-                "last_global_sync",
-                current_time_iso
-            )
-        )
-
-        conn.commit()
-        conn.close()
-
-        logger.info(
-            "Daily noon Eastern sync finished. "
-            f"Global sync time updated to "
-            f"{current_time_iso}."
-        )
+            key = f"daily_sync_complete:{guild_id}:{day}"
+            msg_key = f"daily_sync_message:{guild_id}:{day}"
+            try:
+                with closing(sqlite3.connect("wom_multi.db")) as conn:
+                    if self._one_time_delivery_sent(conn.cursor(), key):
+                        continue
+                    row = conn.execute("SELECT value FROM bot_stats WHERE key=?", (msg_key,)).fetchone()
+                message_id = int(row[0]) if row else None
+                channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
+                if not channel:
+                    continue
+                if message_id is None:
+                    async for message in channel.history(limit=100):
+                        if message.author.id == self.bot.user.id and any(
+                            f"Daily audit • {day}" in (e.description or "") and e.footer.text == "Novus Sync"
+                            for e in message.embeds):
+                            message_id = message.id
+                            break
+                self._last_staff_report_message_ids.pop(guild_id, None)
+                result = await self.sync_guild(
+                    guild, group_id, NOVUS_MOD_CHAT_CHANNEL_ID,
+                    nickname_enforcement, dm_notifications_on,
+                    report_message_id=message_id, scheduled_day=day)
+                if result is None:
+                    logger.warning("Daily staff sync pending; retry scheduled day=%s", day)
+                    continue
+                confirmed_id = self._last_staff_report_message_ids.get(guild_id)
+                if not confirmed_id:
+                    continue
+                confirmed = await channel.fetch_message(confirmed_id)
+                if (confirmed.author.id != self.bot.user.id or not confirmed.embeds
+                        or not confirmed.embeds[0].title.startswith("Sync Complete")
+                        or f"Daily audit • {day}" not in (confirmed.embeds[0].description or "")):
+                    raise RuntimeError("Daily staff report readback mismatch")
+                with closing(sqlite3.connect("wom_multi.db")) as conn, conn:
+                    conn.execute("INSERT OR REPLACE INTO bot_stats VALUES (?,?)", (key, str(confirmed_id)))
+                    conn.execute("INSERT OR REPLACE INTO bot_stats VALUES (?,?)",
+                                 ("last_global_sync", datetime.datetime.now().isoformat()))
+                logger.info("Daily staff sync verified complete day=%s message=%s", day, confirmed_id)
+            except Exception:
+                logger.exception("Daily staff sync incomplete; will retry day=%s", day)
 
     # ========================================================
     # STATS
