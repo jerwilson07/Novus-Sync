@@ -107,12 +107,13 @@ class VerifyCog(commands.Cog):
                 color=discord.Color.blurple() if reviewed else discord.Color.green(),
                 timestamp=datetime.datetime.now(datetime.timezone.utc),
             )
-            embed.add_field(name="Member", value=member.mention+"\n\u200b", inline=False)
-            if not reviewed:
-                embed.add_field(name="Pathway", value=(pathway or "Manual staff approval (/approve)")+"\n\u200b", inline=False)
-            embed.add_field(name="Reviewed by" if reviewed else "Approved by", value=actor.mention+"\n\u200b", inline=False)
             status = "Existing member • No promotion required" if reviewed else (f"{check()} Trial Member → Member" if was_trial else f"{check()} Member access granted")
-            embed.add_field(name="Status", value=status, inline=False)
+            lines = [member.mention]
+            if not reviewed:
+                lines.append(f"**Pathway:** {pathway or 'Manual staff approval (/approve)'}")
+            lines.append(f"**{'Reviewed by' if reviewed else 'Approved by'}:** {actor.mention}")
+            lines.append(status)
+            embed.description = "\n".join(lines)
             embed.set_footer(text="Novus Sync")
             logo = guild.icon or self.bot.user.display_avatar
             embed.set_thumbnail(url=logo.url)
@@ -212,9 +213,47 @@ class VerifyCog(commands.Cog):
             except Exception:
                 logger.exception("Could not cache verified applicant KC")
 
+    async def compact_recent_approval(self):
+        """Migrate today's requested approval card in place, without touching roles."""
+        guild = self.bot.get_guild(NOVUS_GUILD_ID)
+        channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID) if guild else None
+        if not isinstance(channel, discord.TextChannel) or channel.name != "mod-chat":
+            return
+        async for message in channel.history(limit=200, after=datetime.datetime(2026, 11, 30, 18, 20, tzinfo=datetime.timezone.utc)):
+            if message.author.id != self.bot.user.id or len(message.embeds) != 1:
+                continue
+            old = message.embeds[0]
+            if not (old.title or "").endswith("Membership Approved") or old.footer.text != "Novus Sync":
+                continue
+            fields = {f.name: f.value.strip(" \n\u200b") for f in old.fields}
+            target = "<@754985408470712321>"
+            if fields.get("Member", "").replace("<@!", "<@") != target:
+                if (old.description or "").splitlines()[:1] == [target]:
+                    return
+                continue
+            if not all(fields.get(k) for k in ("Pathway", "Approved by", "Status")):
+                continue
+            embed = old.copy()
+            embed.clear_fields()
+            embed.description = "\n".join([target, f"**Pathway:** {fields['Pathway']}",
+                                           f"**Approved by:** {fields['Approved by']}", fields["Status"]])
+            await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            for _ in range(4):
+                confirmed = await channel.fetch_message(message.id)
+                if confirmed.embeds and not confirmed.embeds[0].fields and confirmed.embeds[0].description == embed.description:
+                    logger.info("Compact membership approval card verified message=%s", message.id)
+                    return
+                await asyncio.sleep(2)
+            logger.warning("Compact membership approval card readback not confirmed message=%s", message.id)
+            return
+
     @commands.Cog.listener()
     async def on_ready(self):
         await self.ensure_panel(force=True)
+        try:
+            await self.compact_recent_approval()
+        except Exception:
+            logger.exception("Could not compact requested membership approval card")
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload):
