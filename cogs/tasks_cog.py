@@ -452,6 +452,7 @@ async def notify_unresolved_nickname(cursor, guild, member, proposed):
            DO UPDATE SET proposed_key=excluded.proposed_key""",
         (guild.id, member.id, key),
     )
+    cursor.connection.commit()  # Release writer before Discord I/O.
     channels = [c for c in guild.text_channels if c.name == "welcome-and-verify"]
     channel = channels[0] if len(channels) == 1 else None
     link = channel.jump_url if channel else None
@@ -1712,12 +1713,14 @@ class TasksCog(commands.Cog):
         if not isinstance(group_id, int):
             return
         memberships = group_data.get("memberships", [])
+        cursor.connection.commit()
         await refresh_activity_history(
             self.bot.http_session, build_wom_headers(),
             cursor, guild.id, group_id
         )
         apply_tenure_resets(cursor, guild.id, group_id, memberships)
         record_roster(cursor, guild.id, group_id, memberships)
+        cursor.connection.commit()
 
     # ========================================================
     # ALT ACCOUNT VERIFICATION
@@ -2472,6 +2475,7 @@ class TasksCog(commands.Cog):
                 "roles_removed": [],
             }
 
+        cursor.connection.commit()
         try:
             await member.remove_roles(
                 *roles_to_remove,
@@ -2728,6 +2732,7 @@ class TasksCog(commands.Cog):
                     desired_nickname,
                 )
             ):
+                cursor.connection.commit()
                 try:
                     await member.edit(
                         nick=desired_nickname,
@@ -2768,6 +2773,7 @@ class TasksCog(commands.Cog):
                 and wom_id is not None
                 and current_wom_id == wom_id
             ):
+                cursor.connection.commit()
                 try:
                     await notify_unresolved_nickname(cursor, guild, member, desired_nickname)
                 except Exception:
@@ -3128,6 +3134,7 @@ class TasksCog(commands.Cog):
         # APPLY DISCORD CHANGES
         # ----------------------------------------------------
 
+        cursor.connection.commit()
         try:
             if roles_to_add:
                 await member.add_roles(
@@ -4677,6 +4684,7 @@ class TasksCog(commands.Cog):
             inactive_trial_cleanups
         )
         for discord_id, rsn, wom_id in linked_primaries:
+            conn.commit()
             member = guild.get_member(discord_id)
 
             if member is not None and has_non_clan_role(member):
@@ -5272,6 +5280,7 @@ class TasksCog(commands.Cog):
 
         cleaned = []
         failed = []
+        cursor.connection.commit()
         for member in list(trial_role.members):
             if has_non_clan_role(member):
                 continue
@@ -6027,6 +6036,7 @@ class TasksCog(commands.Cog):
                     or result.get("roles_removed")
                 )
             ):
+                conn.commit()
                 try:
                     await member.send(
                         "Your Novus roles have been updated."
