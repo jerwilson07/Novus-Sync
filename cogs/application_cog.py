@@ -1980,7 +1980,7 @@ class ApplicationCog(commands.Cog):
             fallback=channel.guild.get_channel(MOD_CHAT_ID)
             if isinstance(fallback,discord.TextChannel) and fallback.id!=channel.id:
                 destinations.append(fallback)
-            local_text=f"**Reviewing application…**\n{roles[0].mention} {roles[1].mention}\n-# Application and gear screenshots are ready for review."
+            local_text=f"{roles[0].mention} {roles[1].mention}\n**Reviewing application…**\n-# Application and gear screenshots are ready for review."
             fallback_text=f"{local_text}\n{report.jump_url}"
             message=None
             for dest in destinations:
@@ -1988,7 +1988,7 @@ class ApplicationCog(commands.Cog):
                     continue
                 expected=local_text if dest.id==channel.id else fallback_text
                 async for candidate in dest.history(limit=None,after=submitted_at):
-                    if candidate.author.id==self.bot.user.id and candidate.content==expected:
+                    if candidate.author.id==self.bot.user.id and candidate.content in (expected, expected.replace(f"{roles[0].mention} {roles[1].mention}\n**Reviewing application…**",f"**Reviewing application…**\n{roles[0].mention} {roles[1].mention}",1)):
                         message=candidate
                         break
                 if message:
