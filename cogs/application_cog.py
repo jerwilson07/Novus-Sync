@@ -175,8 +175,10 @@ def space_application_embeds(eligibility, details):
         if field.name=="Application Status":
             if i>0:
                 prior=eligibility.fields[i-1]
-                if len(prior.value)+len(spacer)<=1024 and not prior.value.endswith(spacer):
-                    eligibility.set_field_at(i-1,name=prior.name,value=prior.value+spacer,inline=prior.inline)
+                # A braille blank is a non-trimmable visual spacer on Discord mobile.
+                prior_value=prior.value.removesuffix(spacer).removesuffix("\n\u2800")
+                if len(prior_value)+2<=1024:
+                    eligibility.set_field_at(i-1,name=prior.name,value=prior_value+"\n\u2800",inline=prior.inline)
             value=re.sub(r"\n+(?=\*\*Pathway:\*\*)","\n\n",field.value)
             eligibility.set_field_at(i,name=field.name,value=value,inline=False)
             break
@@ -577,7 +579,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     if data_status:
         embed.add_field(name="Data Status", value="\n".join(data_status), inline=False)
     embed.set_footer(text=footer)
-    return embed
+    return space_application_embeds(embed, [])[0]
 
 def report_has_no_raid_data(message):
     """Allow restyling unavailable reports without overwriting observed KC."""
@@ -1886,6 +1888,16 @@ class ApplicationCog(commands.Cog):
                     report = await channel.fetch_message(report_id)
                     if report.author.id != self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:
                         continue
+                    if (channel_id,report_id) not in self.layout_reconciled:
+                        desired=space_application_embeds(report.embeds[0].copy(),[])[0]
+                        if desired.to_dict()!=report.embeds[0].to_dict() and len(report.embeds)==1:
+                            await report.edit(embed=desired,allowed_mentions=discord.AllowedMentions.none())
+                            confirmed=await channel.fetch_message(report_id)
+                            status_index=next(i for i,f in enumerate(confirmed.embeds[0].fields) if f.name=="Application Status")
+                            if status_index==0 or not confirmed.embeds[0].fields[status_index-1].value.endswith("\u2800"):
+                                raise RuntimeError("Application spacing readback mismatch")
+                            logger.info("Application eligibility spacing revised in place channel=%s report=%s",channel_id,report_id)
+                        self.layout_reconciled.add((channel_id,report_id))
                     buttons = {getattr(child, "custom_id", None): child for action_row in report.components for child in action_row.children}
                     gear = buttons.get("novus:application:gear:verify:v1")
                     if (gear is not None and not gear.disabled) or "novus:application:approve:v1" in buttons:
