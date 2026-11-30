@@ -235,7 +235,8 @@ class BlertWeeklyCog(commands.Cog):
             saved=conn.execute("SELECT message_id,created_at,metrics_json FROM blert_reports WHERE report_key=?",(key,)).fetchone()
             revised=conn.execute("SELECT 1 FROM blert_report_revisions WHERE report_key=? AND revision=?",(key,PREVIEW_REVISION)).fetchone()
         if saved:
-            if not preview or revised:return
+            prior=json.loads(saved[2])
+            if (not preview or revised) and prior.get("failed")==0:return
             existing=await channel.fetch_message(saved[0])
             if not report_matches(existing,self.bot,key):raise RuntimeError("Blert preview identity mismatch")
             prior=json.loads(saved[2])
@@ -249,7 +250,7 @@ class BlertWeeklyCog(commands.Cog):
         if existing:
             with closing(db()) as conn:
                 previous_ready=conn.execute("SELECT 1 FROM blert_report_revisions WHERE report_key=? AND revision IN ('all-encounters-v5','supported-only-v6')",(key,)).fetchone()
-            if previous_ready and all(k in prior for k in ("period_start","period_end","recorded_members","full_members","groups","totals","failed")):
+            if preview and previous_ready and prior.get("failed")==0 and all(k in prior for k in ("period_start","period_end","recorded_members","full_members","groups","totals","failed")):
                 council=self.bot.get_cog("CouncilAnalyticsCog")
                 if not council or council.council_channel(guild)!=channel:raise RuntimeError("Council privacy changed")
                 await existing.edit(embed=report_embed(guild,self.bot,prior,start,end,preview,key),allowed_mentions=discord.AllowedMentions.none())
@@ -263,6 +264,9 @@ class BlertWeeklyCog(commands.Cog):
         metrics=await self.collect_metrics(guild,start,end)
         scanned=metrics["scanned"]
         accounts=metrics["accounts"]
+        if metrics["failed"] or scanned!=accounts:
+            logger.warning("Blert report withheld: incomplete scan key=%s scanned=%s/%s",key,scanned,accounts)
+            return
         council=self.bot.get_cog("CouncilAnalyticsCog")
         if preview:
             if not council or council.council_channel(guild)!=channel:raise RuntimeError("Council privacy changed")
