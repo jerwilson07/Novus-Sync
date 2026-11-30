@@ -168,11 +168,35 @@ def application_submission_line(*embeds):
     return f"{check()} **Application submitted**"
 
 
+def space_application_embeds(eligibility, details):
+    """Idempotent layout-only polish; keep data, colors and image references."""
+    spacer="\n\u200b"
+    for i, field in enumerate(eligibility.fields):
+        if field.name=="Application Status":
+            if i>0:
+                prior=eligibility.fields[i-1]
+                if len(prior.value)+len(spacer)<=1024 and not prior.value.endswith(spacer):
+                    eligibility.set_field_at(i-1,name=prior.name,value=prior.value+spacer,inline=prior.inline)
+            value=re.sub(r"\n+(?=\*\*Pathway:\*\*)","\n\n",field.value)
+            eligibility.set_field_at(i,name=field.name,value=value,inline=False)
+            break
+    if details:
+        detail=details[0]
+        first=(eligibility.description or "").split("\n",1)[0]
+        if re.fullmatch(r"\*\*Applicant:\*\* <@!?\d+>",first):
+            detail.description=first
+        detail.set_footer(text="Novus Membership")
+        for i, field in enumerate(detail.fields):
+            if i<len(detail.fields)-1 and len(field.value)+len(spacer)<=1024 and not field.value.endswith(spacer):
+                detail.set_field_at(i,name=field.name,value=field.value+spacer,inline=field.inline)
+    return [eligibility,*details]
+
+
 def combined_application_embeds(eligibility, details, submission_line=None):
     eligibility = eligibility.copy()
     details = [e.copy() for e in details]
     if not details:
-        return [eligibility]
+        return space_application_embeds(eligibility, [])
     if details[0].title not in DETAILS_TITLES:
         raise RuntimeError("Application details embed missing")
     line = submission_line or application_submission_line(eligibility, details[0])
@@ -187,8 +211,7 @@ def combined_application_embeds(eligibility, details, submission_line=None):
     for i in reversed(range(len(details[0].fields))):
         if details[0].fields[i].name == "Application Status":
             details[0].remove_field(i)
-    details[0].remove_footer()
-    return [eligibility, *details]
+    return space_application_embeds(eligibility, details)
 
 
 def details_status(submission_line, reviewer_id, approval=None, test=False):
@@ -725,6 +748,7 @@ class ApplicationCog(commands.Cog):
         self.test_checked = False
         self.details_reconciled = set()
         self.welcome_revision_checked = False
+        self.layout_reconciled = set()
         self.recovery_loop.start()
 
     def cog_unload(self):
@@ -1370,7 +1394,7 @@ class ApplicationCog(commands.Cog):
                 original = report
                 embed = report.embeds[1].copy()
                 embed.title = DETAILS_TITLE
-                values = {f.name: f.value for f in embed.fields}
+                values = {f.name: f.value.removesuffix("\n\u200b") for f in embed.fields}
                 updates = {}
                 if account_type: updates["Account Type"] = account_type
                 if pathway: updates["Membership Pathway"] = APPLICATION_OPTIONS[pathway]
@@ -1484,7 +1508,7 @@ class ApplicationCog(commands.Cog):
                 rsn = row[1]
                 escape = discord.utils.escape_markdown
                 response = discord.Embed(title=DETAILS_TITLE, color=discord.Color.blurple())
-                response.description = f"**Applicant:** {escape(rsn)}"
+                response.description = f"**Applicant:** <@{row[0]}>" if row[0] else f"**Applicant:** {escape(rsn)}"
                 logo = channel.guild.icon or self.bot.user.display_avatar
                 response.set_thumbnail(url=logo.url)
                 response.add_field(name="Account Type", value=account_type, inline=False)
@@ -1814,6 +1838,33 @@ class ApplicationCog(commands.Cog):
                 row = get_report(channel_id)
                 if row and row[2] == report_id:
                     await self.reconcile_details_status(channel, report_id)
+        # Apply cosmetic migration once per open report, without touching roles,
+        # component controls, message text or existing approval records.
+        for channel_id, report_id in submitted_reports:
+            if (channel_id,report_id) in self.layout_reconciled:
+                continue
+            channel=guild.get_channel(channel_id)
+            if not isinstance(channel,discord.TextChannel) or channel.category_id!=CATEGORY:
+                continue
+            try:
+                async with self.locks.setdefault(channel_id,asyncio.Lock()):
+                    row=get_report(channel_id)
+                    if not row or row[2]!=report_id:
+                        continue
+                    message=await channel.fetch_message(report_id)
+                    if message.author.id!=self.bot.user.id or len(message.embeds)<2 or message.embeds[0].title not in REPORT_TITLES or message.embeds[1].title not in DETAILS_TITLES:
+                        continue
+                    desired=space_application_embeds(message.embeds[0].copy(),[e.copy() for e in message.embeds[1:]])
+                    if [e.to_dict() for e in desired]!=[e.to_dict() for e in message.embeds]:
+                        # Use the existing evidence-preserving edit path.
+                        await self.edit_application_report(message,desired[0])
+                        confirmed=await channel.fetch_message(report_id)
+                        if len(confirmed.embeds)!=len(message.embeds) or confirmed.embeds[1].footer.text!="Novus Membership" or not confirmed.embeds[1].image.url:
+                            raise RuntimeError("Application layout readback mismatch")
+                        logger.info("Application layout revised in place channel=%s report=%s",channel_id,report_id)
+                    self.layout_reconciled.add((channel_id,report_id))
+            except Exception:
+                logger.exception("Application layout revision failed channel=%s",channel_id)
         # Update existing unsubmitted reports in place; preserve screenshots and
         # leave legacy premature gear reviews reversible by staff.
         with closing(db()) as conn:
