@@ -174,6 +174,16 @@ def application_submission_line(*embeds):
 def space_application_embeds(eligibility, details):
     """Idempotent layout-only polish; keep data, colors and image references."""
     spacer="\n\u200b"
+    # A successful WOM GET already supplies a dated snapshot; a failed POST
+    # refresh is not a missing-data warning. Preserve genuinely unavailable data.
+    for i in reversed(range(len(eligibility.fields))):
+        field=eligibility.fields[i]
+        if field.name=="Data Status":
+            lines=[line for line in field.value.splitlines() if line.strip() and line.strip()!="Saved WOM snapshot • update unconfirmed."]
+            if lines:
+                eligibility.set_field_at(i,name=field.name,value="\n".join(lines),inline=False)
+            else:
+                eligibility.remove_field(i)
     for i, field in enumerate(eligibility.fields):
         if field.name=="Application Status":
             if i>0:
@@ -584,7 +594,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     if test:
         footer += " • Staff test"
     data_status = []
-    if note:
+    if note and note!="Saved WOM snapshot • update unconfirmed.":
         data_status.append(note)
     if incomplete or special_unknown:
         data_status.append("N/A = unranked or unavailable.")
