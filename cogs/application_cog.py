@@ -223,7 +223,7 @@ def space_application_embeds(eligibility, details):
         lines=description.splitlines()
         if lines and lines[0].startswith("**Applicant:**"):
             detail.description="\n".join(lines[1:]).strip() or None
-        detail.set_footer(text="Novus Membership")
+        detail.set_footer(text="Novus Sync - Application")
         for i, field in enumerate(detail.fields):
             base=field.value.removesuffix(spacer).removesuffix("\n\u2800")
             if len(base)+2<=1024:
@@ -632,10 +632,10 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
             timestamp = "Unknown"
     else:
         timestamp = "Unavailable"
-    footer = f"Novus Membership • WOM: {timestamp}"
+    footer = "Novus Sync - Eligibility Review"
+    data_status = [f"WOM: {timestamp}"]
     if test:
-        footer += " • Staff test"
-    data_status = []
+        data_status.append("Staff test")
     if note and note!="Saved WOM snapshot • update unconfirmed.":
         data_status.append(note)
     if incomplete or special_unknown:
@@ -1039,7 +1039,7 @@ class ApplicationCog(commands.Cog):
             embed = discord.Embed(title="✦ Novus Trial Vouches", description=f"**Trial Member:** {member.mention}", color=discord.Color.green() if len(rows)>=REQUIRED_VOUCHES else discord.Color.blurple())
             embed.add_field(name="Vouch Progress", value=f"**{len(rows)}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
             add_vouch_feedback(embed, rows)
-            embed.set_footer(text="Novus Membership • Private staff review")
+            embed.set_footer(text="Novus Sync - Trial Vouches")
             embed.set_thumbnail(url=(channel.guild.icon or self.bot.user.display_avatar).url)
             if legacy:
                 embed.add_field(name="Staff review", value="Existing vouch records may predate tracking. Confirm these apply to the current trial.", inline=False)
@@ -1545,7 +1545,7 @@ class ApplicationCog(commands.Cog):
                     index = next((i for i,f in enumerate(embed.fields) if f.name == name), None)
                     if index is None: embed.add_field(name=name, value=value, inline=False)
                     else: embed.set_field_at(index, name=name, value=value, inline=False)
-                embed.set_footer(text="Novus Membership • Staff review pending")
+                embed.set_footer(text="Novus Sync - Application")
                 embed.set_image(url=f"attachment://{images[0].filename}")
                 embeds = [embed]
                 for i, attachment in enumerate(images[1:], 2):
@@ -2115,7 +2115,7 @@ class ApplicationCog(commands.Cog):
                         # Use the existing evidence-preserving edit path.
                         await self.edit_application_report(message,desired[0])
                         confirmed=await channel.fetch_message(report_id)
-                        if len(confirmed.embeds)!=len(message.embeds) or confirmed.embeds[1].footer.text!="Novus Membership" or not confirmed.embeds[1].image.url or (confirmed.embeds[1].description or "").startswith("**Applicant:**"):
+                        if len(confirmed.embeds)!=len(message.embeds) or confirmed.embeds[1].footer.text not in ("Novus Membership","Novus Sync - Application") or not confirmed.embeds[1].image.url or (confirmed.embeds[1].description or "").startswith("**Applicant:**"):
                             raise RuntimeError("Application layout readback mismatch")
                         logger.info("Application layout revised in place channel=%s report=%s",channel_id,report_id)
                     approved=bool(final_approval(channel_id,report_id))

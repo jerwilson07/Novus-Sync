@@ -117,7 +117,7 @@ class VerifyCog(commands.Cog):
             if reviewed or was_trial:
                 lines.append(status)
             embed.description = "\n\n".join(lines)
-            embed.set_footer(text="Novus Sync")
+            embed.set_footer(text="Novus Sync - Membership Approval")
             logo = guild.icon or self.bot.user.display_avatar
             embed.set_thumbnail(url=logo.url)
             await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
@@ -202,7 +202,7 @@ class VerifyCog(commands.Cog):
                 url=f"https://discord.com/channels/{guild.id}/1537889319220551753",
             ))
         embed = discord.Embed(title=title, description=description, color=discord.Color.green())
-        embed.set_footer(text="Novus Sync")
+        embed.set_footer(text="Novus Sync - Verification")
         logo = guild.icon or self.bot.user.display_avatar
         embed.set_thumbnail(url=logo.url)
         kwargs = {"view": view} if view.children else {}
@@ -226,7 +226,7 @@ class VerifyCog(commands.Cog):
         if message.author.id != self.bot.user.id or len(message.embeds) != 1:
             return
         old = message.embeds[0]
-        if not (old.title or "").endswith("Membership Approved") or old.footer.text != "Novus Sync":
+        if not (old.title or "").endswith("Membership Approved") or old.footer.text not in ("Novus Sync","Novus Sync - Membership Approval"):
             return
         target = "<@754985408470712321>"
         fields = {f.name: f.value.strip(" \n\u200b") for f in old.fields}

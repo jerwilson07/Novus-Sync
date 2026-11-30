@@ -399,6 +399,75 @@ class WOMBot(
             exc_info=(type(error), error, error.__traceback__),
         )
 
+    async def standardize_report_footers(self):
+        """One-time presentation migration; never alter controls, content or roles."""
+        guild=self.get_guild(1532817291048124466)
+        if not guild or not guild.me:return
+        key="report_footer_standard_20261130_v1"
+        with sqlite3.connect(DB_PATH) as conn:
+            if conn.execute("SELECT 1 FROM bot_stats WHERE key=?",(key,)).fetchone():return
+        edited=verified=failed=0
+        # Recent active text channels; archived ticket threads are not reopened.
+        for channel in guild.text_channels:
+            perms=channel.permissions_for(guild.me)
+            if not (perms.view_channel and perms.read_message_history):continue
+            try:
+                async for message in channel.history(limit=100):
+                    if message.author.id!=self.user.id or not message.embeds:continue
+                    revised=[];changed=False
+                    for old in message.embeds:
+                        e=old.copy()
+                        ft=e.footer.text or "";title=e.title or "";target=None
+                        if ft=="Novus Sync":
+                            if title.startswith("Sync Complete"):target="Novus Sync - Staff Sync"
+                            elif title.endswith("Membership Approved") or title=="Membership Reviewed":target="Novus Sync - Membership Approval"
+                            elif title in ("RSN Updated","Verification Successful!"):target="Novus Sync - Verification"
+                        elif ft=="NOVUS • Old School RuneScape":target="Novus Sync - Announcement"
+                        elif ft=="NOVUS • Personal Bests":target="Novus Sync - Personal Bests"
+                        elif ft=="Novus Membership • Raid Trial":target="Novus Sync - Raid Trial"
+                        elif ft=="Novus Membership • Private staff review":target="Novus Sync - Trial Vouches"
+                        elif ft=="Novus Membership • Staff review pending":target="Novus Sync - Application"
+                        elif ft=="Novus Membership":
+                            if title.endswith("Membership Approved") or title=="Membership Reviewed":target="Novus Sync - Membership Approval"
+                            elif "Application" in title:target="Novus Sync - Application"
+                        elif ft.startswith("Novus Membership • WOM: ") or ft.startswith("Wise Old Man • Last updated: "):
+                            freshness=ft.split(" • ",1)[1]
+                            if len(e.fields)<25 and len(e)+len(freshness)<5900:
+                                idx=next((i for i,f in enumerate(e.fields) if f.name=="Data Status"),None)
+                                if idx is None:e.add_field(name="Data Status",value=freshness,inline=False)
+                                elif freshness not in e.fields[idx].value:
+                                    field=e.fields[idx]
+                                    if len(field.value)+len(freshness)+1>1024:revised.append(e);continue
+                                    e.set_field_at(idx,name=field.name,value=freshness+"\n"+field.value,inline=field.inline)
+                                target="Novus Sync - Eligibility Review"
+                        elif ft.startswith("Novus Analytics • Council only • "):
+                            # Only known monthly reports; legacy key recovery is
+                            # replaced by the exact period title in analytics cog.
+                            if title.startswith("✦ Monthly Novus Report |") or (" Council Report | " in title and title.startswith("✦ ")):
+                                target="Novus Sync - Council Report"
+                        elif ft.startswith("Missing history ≠ zero • Roster tracking began") and title=="Key context":
+                            if len(e.fields)<25 and len(e)+len(ft)<5900:
+                                e.add_field(name="Data coverage",value=ft,inline=False);target="Novus Sync - Council Report"
+                        if target and target!=ft:
+                            e.set_footer(text=target);changed=True
+                        revised.append(e)
+                    if not changed or sum(map(len,revised))>6000:continue
+                    try:
+                        response=await message.edit(embeds=revised,allowed_mentions=discord.AllowedMentions.none())
+                        edited+=1
+                        if [e.footer.text for e in response.embeds]==[e.footer.text for e in revised]:verified+=1
+                        else:
+                            current=await channel.fetch_message(message.id)
+                            if [e.footer.text for e in current.embeds]==[e.footer.text for e in revised]:verified+=1
+                            else:failed+=1
+                    except discord.HTTPException:failed+=1
+                    await asyncio.sleep(.25)
+            except discord.HTTPException:failed+=1
+        if not failed:
+            with sqlite3.connect(DB_PATH) as conn:
+                conn.execute("INSERT OR REPLACE INTO bot_stats(key,value) VALUES (?,?)",(key,"complete"))
+        logger.info("Novus Sync report footer migration edited=%s verified=%s failed=%s",edited,verified,failed)
+
     async def on_ready(
         self
     ):
@@ -412,6 +481,10 @@ class WOMBot(
             "Bot is online and ready!"
         )
         start_check_migration(self)
+
+        if not getattr(self,"_footer_standard_started",False):
+            self._footer_standard_started=True
+            start_logged_task(self.standardize_report_footers(),name="novus-report-footer-standard")
 
         # One-time Novus announcements requested on 2026-11-08.
         # Persistent bot_stats flags prevent reposting on later restarts.

@@ -249,7 +249,7 @@ class VouchesCog(commands.Cog):
             embed.add_field(name="Trial Member", value=trial.mention, inline=False)
             embed.add_field(name="Vouched by", value=voucher.mention, inline=False)
             embed.add_field(name="Vouch Progress", value=f"**{total}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
-            embed.set_footer(text="Novus Membership • Raid Trial")
+            embed.set_footer(text="Novus Sync - Raid Trial")
             embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
             await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
@@ -284,7 +284,7 @@ class VouchesCog(commands.Cog):
             )
             embed.add_field(name="Vouch Progress", value=f"{check()} **{len(rows)}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
             embed.add_field(name="Application Status", value="Vouch requirement met\nStaff approval pending", inline=False)
-            embed.set_footer(text="Novus Membership • Raid Trial")
+            embed.set_footer(text="Novus Sync - Raid Trial")
             embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
             embed.add_field(
                 name="Member Feedback",
@@ -435,7 +435,7 @@ class VouchesCog(commands.Cog):
             inline=False,
         )
         add_vouch_feedback(embed, rows)
-        embed.set_footer(text="Novus Membership • Private staff review")
+        embed.set_footer(text="Novus Sync - Trial Vouches")
         embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
         if len(rows) >= REQUIRED_VOUCHES:
             embed.add_field(

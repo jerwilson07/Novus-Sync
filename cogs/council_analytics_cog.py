@@ -625,7 +625,7 @@ class CouncilAnalyticsCog(commands.Cog):
         else:
             field("Month-over-Month Comparison","Baseline report. Regular monthly comparisons begin once two complete comparable reports exist.")
         field("Data Coverage",f"Prospective roster tracking began {label(started())}. Historical member events and trial outcomes are incomplete. WOM gains cover current linked full-member accounts only; departed accounts and unranked metrics are not reconstructed. Current headcounts/ranks are as of report generation.")
-        embed.set_footer(text=f"Novus Analytics • Council only • {key}")
+        embed.set_footer(text="Novus Sync - Council Report")
         if len(embed)>5900:
             raise RuntimeError("Council report exceeds embed budget")
         chart_data={
@@ -647,6 +647,12 @@ class CouncilAnalyticsCog(commands.Cog):
         }
         return embed,metrics,chart_data
 
+    @staticmethod
+    def report_matches(message,key,title):
+        return any(e.footer.text==f"Novus Analytics • Council only • {key}" or
+                   (e.footer.text=="Novus Sync - Council Report" and e.title==title)
+                   for e in message.embeds)
+
     async def deliver(self,guild,channel,start,end,key,lifetime=False,preview=False):
         saved=query("SELECT message_id,sent_at FROM council_monthly_reports WHERE report_key=?",(key,))
         if saved:
@@ -659,9 +665,12 @@ class CouncilAnalyticsCog(commands.Cog):
                 return
         # Durable recovery: a successful Discord send before a DB commit is
         # recognized by the exact bot-owned footer, never sent twice.
-        marker=f"Novus Analytics • Council only • {key}"
+        report_date=end.astimezone(ET)
+        title=("✦ Monthly Novus Report | Lifetime Edition" if lifetime else
+               f"✦ Monthly Novus Report | {start.astimezone(ET):%B %Y} | Preview" if preview else
+               f"✦ {report_date:%B} {report_date.day} Council Report | {start.astimezone(ET):%B %Y} Review")
         async for message in channel.history(limit=500):
-            if message.author.id==self.bot.user.id and any(e.footer.text==marker for e in message.embeds):
+            if message.author.id==self.bot.user.id and self.report_matches(message,key,title):
                 with closing(db()) as conn,conn:
                     conn.execute("INSERT OR IGNORE INTO council_monthly_reports VALUES (?,?,?,?)",(key,message.id,"{}",stamp(message.created_at)))
                 logger.info("Council report recovered key=%s message=%s",key,message.id)
@@ -684,8 +693,8 @@ class CouncilAnalyticsCog(commands.Cog):
         if not saved:
             return
         message=await channel.fetch_message(saved[0][0])
-        marker=f"Novus Analytics • Council only • {key}"
-        if message.author.id!=self.bot.user.id or not any(e.footer.text==marker for e in message.embeds):
+        title="✦ Monthly Novus Report | November 2026 | Preview"
+        if message.author.id!=self.bot.user.id or not self.report_matches(message,key,title):
             raise RuntimeError("Council preview identity mismatch")
         end=now()
         embed,metrics,data=await self.build(guild,month_start(end),end,key,preview=True)
@@ -696,7 +705,7 @@ class CouncilAnalyticsCog(commands.Cog):
         try:
             await message.edit(embeds=[embed]+cards,attachments=files,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(message.id)
-            if not any(e.footer.text==marker for e in confirmed.embeds) or len(confirmed.embeds)!=len(cards)+1 or sum(bool(e.image.url) for e in confirmed.embeds)!=len(files):
+            if not self.report_matches(confirmed,key,title) or len(confirmed.embeds)!=len(cards)+1 or sum(bool(e.image.url) for e in confirmed.embeds)!=len(files):
                 raise RuntimeError("Council preview readback mismatch")
             with closing(db()) as conn,conn:
                 conn.execute("UPDATE council_monthly_reports SET metrics_json=? WHERE report_key=?",(json.dumps(metrics),key))
@@ -893,7 +902,8 @@ def dashboard_message(embed,images,d):
     comparison=next((f.value for f in embed.fields if f.name=="Month-over-Month Comparison"),"")
     comparison="\n".join(line for line in comparison.splitlines() if "not comparable" not in line and "reflect each report" not in line)
     if d["prior"] and comparison:notes.add_field(name="Monthly comparison",value=comparison[:1024],inline=False)
-    notes.set_footer(text="Missing history ≠ zero • Roster tracking began late Nov 2026 • RuneProfile uses recent verified mains and partial observed changes • PBs not integrated")
+    notes.add_field(name="Data coverage",value="Missing history ≠ zero • Roster tracking began late Nov 2026 • RuneProfile uses recent verified mains and partial observed changes • PBs not integrated",inline=False)
+    notes.set_footer(text="Novus Sync - Council Report")
     embed.clear_fields()
     embed.description=f'**{d["period"]}**\nCurrent snapshot: **{d["full"]}** full members • **{d["trial"]}** trial members • **{d["wom"]}** WOM accounts\n'+("Month-to-date preview (not final)" if d.get("preview") else "Lifetime baseline" if d["lifetime"] else "Previous calendar month")+" • Council only"
     if m.get("raid_kc") is not None:embed.add_field(name="Raid KC gained",value=f'{m["raid_kc"]:,}',inline=True)

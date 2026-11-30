@@ -1107,7 +1107,7 @@ class TasksCog(commands.Cog):
                                         color=0xE79A2D
                                     )
                                     embed.set_footer(
-                                        text="NOVUS • Old School RuneScape"
+                                        text="Novus Sync - Announcement"
                                     )
                                     await general_channel.send(
                                         embed=embed
@@ -1200,7 +1200,7 @@ class TasksCog(commands.Cog):
                                         color=0xEAC17B
                                     )
                                     embed.set_footer(
-                                        text="NOVUS • Personal Bests"
+                                        text="Novus Sync - Personal Bests"
                                     )
                                     await general_channel.send(
                                         embed=embed
@@ -1340,8 +1340,8 @@ class TasksCog(commands.Cog):
             if target.author.id != self.bot.user.id or not target.embeds:
                 return
             old_embed = discord.Embed.from_dict(target.embeds[0].to_dict())
-            if old_embed.footer.text != "Novus Sync":
-                old_embed.set_footer(text="Novus Sync")
+            if old_embed.footer.text != "Novus Sync - Staff Sync":
+                old_embed.set_footer(text="Novus Sync - Staff Sync")
                 await target.edit(embed=old_embed,allowed_mentions=discord.AllowedMentions.none())
                 logger.info("Novus existing staff report footer standardized message=%s",target.id)
             await self.sync_guild(
@@ -6269,7 +6269,7 @@ class TasksCog(commands.Cog):
                 f"**{len(group_data.get('memberships', []))}** WOM clan accounts"
             )
 
-            embed.set_footer(text="Novus Sync")
+            embed.set_footer(text="Novus Sync - Staff Sync")
             if scheduled_day:
                 embed.description += f"\n-# Daily audit • {scheduled_day}"
                 if failed_members:
@@ -6813,7 +6813,7 @@ class TasksCog(commands.Cog):
                 or message.created_at.astimezone(ZoneInfo("America/New_York")).date().isoformat() != day):
             return
         original = message.embeds[0]
-        if (original.footer.text != "Novus Sync" or not original.title.startswith("Sync Complete")
+        if (original.footer.text not in ("Novus Sync","Novus Sync - Staff Sync") or not original.title.startswith("Sync Complete")
                 or f"Daily audit • {day}" not in (original.description or "")):
             return
         group, status = await self.get_wom_group(group_id)
@@ -6952,7 +6952,7 @@ class TasksCog(commands.Cog):
                 if message_id is None:
                     async for message in channel.history(limit=100):
                         if message.author.id == self.bot.user.id and any(
-                            f"Daily audit • {day}" in (e.description or "") and e.footer.text == "Novus Sync"
+                            f"Daily audit • {day}" in (e.description or "") and e.footer.text in ("Novus Sync","Novus Sync - Staff Sync")
                             for e in message.embeds):
                             message_id = message.id
                             break

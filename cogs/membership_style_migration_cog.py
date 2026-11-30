@@ -57,7 +57,7 @@ def migrate_details(message, logo):
     if len(referral) > 1024 or any(len(x)>1024 for x in (account,pathway)):
         return None
     revised = discord.Embed(title=DETAILS_TITLE, description=f"**Applicant:** {applicant}", color=discord.Color.blurple())
-    brand(revised, logo, "Novus Membership • Staff review pending")
+    brand(revised, logo, "Novus Sync - Application")
     for name, value in (("Account Type",account),("Membership Pathway",pathway),("How They Found Us",referral)):
         revised.add_field(name=name,value=value,inline=False)
     for field in old.fields:
@@ -101,7 +101,7 @@ def migrate_staff(message, logo):
             if f.name in ("Member","Reviewed by","Approved by","Pathway"):
                 embed.set_field_at(i,name=f.name,value=f.value.rstrip("\n\u200b")+"\n\u200b",inline=False)
         embed.add_field(name="Status",value="Existing member • No promotion required" if status.startswith("Existing Member") else f"{check()} "+status,inline=False)
-        brand(embed,logo,"Novus Membership")
+        brand(embed,logo,"Novus Sync - Membership Approval")
         return content,embed
     if not message.embeds:
         # Only transform the bot's exact old approval format. Historical
@@ -116,7 +116,7 @@ def migrate_staff(message, logo):
                 embed.add_field(name="Pathway",value="Not recorded in original log\n\u200b",inline=False)
             embed.add_field(name="Reviewed by" if reviewed else "Approved by",value=actor+"\n\u200b",inline=False)
             embed.add_field(name="Status",value="Existing member • No promotion required" if reviewed else f"{check()} Member access granted",inline=False)
-            brand(embed,logo,"Novus Membership")
+            brand(embed,logo,"Novus Sync - Membership Approval")
             return "",embed
         match=re.fullmatch(r"\*\*New Trial Vouch\*\*\n(<@!?\d+>) vouched for (<@!?\d+>) \(\*\*(\d+)/(\d+) vouches\*\*\)\.",content)
         if match:
@@ -125,11 +125,11 @@ def migrate_staff(message, logo):
             embed.add_field(name="Trial Member",value=trial,inline=False)
             embed.add_field(name="Vouched by",value=voucher,inline=False)
             embed.add_field(name="Vouch Progress",value=f"{check() if int(total)>=int(required) else '▫️'} **{total}/{required}** unique vouches",inline=False)
-            brand(embed,logo,"Novus Membership • Raid Trial")
+            brand(embed,logo,"Novus Sync - Raid Trial")
             return "",embed
     elif len(message.embeds)==1 and message.embeds[0].title=="Trial Member Ready for Staff Review":
         old=message.embeds[0]
-        if old.footer.text=="Novus Membership • Raid Trial":
+        if old.footer.text in ("Novus Membership • Raid Trial","Novus Sync - Raid Trial"):
             return None
         embed=old.copy()
         match=re.match(r"(<@!?\d+>) has received \*\*(\d+) unique vouches\*\*",old.description or "")
@@ -138,7 +138,7 @@ def migrate_staff(message, logo):
             embed.description=f"**Trial Member:** {member}"
             embed.insert_field_at(0,name="Vouch Progress",value=f"{check()} **{count}/3** unique vouches",inline=False)
             embed.insert_field_at(1,name="Application Status",value=f"{check()} Vouch requirement met\n▫️ Staff approval pending",inline=False)
-        brand(embed,logo,"Novus Membership • Raid Trial")
+        brand(embed,logo,"Novus Sync - Raid Trial")
         return content,embed
     return None
 
