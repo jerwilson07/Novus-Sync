@@ -15,13 +15,14 @@ from common import has_novus_member_role, find_primary_wom_membership, sanitize_
 from cogs.tasks_cog import has_verifiable_wom_roster, NOVUS_TRIAL_WOM_RANKS, add_calendar_months
 from cogs.application_cog import GUILD, primary_name
 from novus_logging import check
+from novus_roles import ROLE_IDS
 
 logger = logging.getLogger("WOMBot")
 BASE = "https://api.runeprofile.com/v1"
 ET = ZoneInfo("America/New_York")
 MOD_CHAT = 1532835276567613531
-MASTER = 1537939642366828574
-GRANDMASTER = 1537939595977695315
+MASTER = ROLE_IDS["master"]
+GRANDMASTER = ROLE_IDS["grandmaster"]
 # Anonymous API limit is 30/minute. Keep the entire audit below 24/minute.
 REQUEST_INTERVAL = 2.6
 TITLE = "✦ Novus Combat Achievement Promotions"
@@ -157,10 +158,54 @@ class RuneProfileCog(commands.Cog):
         init()
         self.audit.start()
         self._staff_recap_task=asyncio.create_task(self.post_requested_staff_recap())
+        self._preflight_task=asyncio.create_task(self.run_requested_preflight())
 
     def cog_unload(self):
         self.audit.cancel()
         self._staff_recap_task.cancel()
+        self._preflight_task.cancel()
+
+    async def run_requested_preflight(self):
+        """One-time requested full verification, independent of the noon audit."""
+        await self.bot.wait_until_ready()
+        key="novus_preflight_20261130_v1"
+        nick_key=key+":nicknames"
+        while not self.bot.is_closed():
+            try:
+                guild=self.bot.get_guild(GUILD)
+                sync=self.bot.get_cog("TasksCog")
+                if guild and sync:
+                    with closing(db()) as conn:
+                        if sync._one_time_delivery_sent(conn.cursor(),key):
+                            return
+                        nick_done=sync._one_time_delivery_sent(conn.cursor(),nick_key)
+                    if not nick_done:
+                        async with sync._nickname_pass_lock:
+                            outcomes=await sync.run_hourly_nickname_pass()
+                        if outcomes is None or any(outcomes.get(k,0) for k in ("updated","discord_error","discord_denied","nickname_permission_missing")):
+                            await asyncio.sleep(60)
+                            continue
+                        sync._mark_one_time_delivery(nick_key,dt.datetime.now(dt.timezone.utc).isoformat())
+                        logger.info("Novus preflight nickname verification complete outcomes=%s",outcomes)
+                    # Use a separate durable audit marker so the next noon pass
+                    # still collects fresh data. Do not send an extra staff report.
+                    async with self.daily_audit_lock:
+                        day=dt.datetime.now(ET).date().isoformat()
+                        marker=key+":runeprofile:"+day
+                        with closing(db()) as conn:
+                            done=conn.execute("SELECT 1 FROM runeprofile_audit_days WHERE day=?",(marker,)).fetchone()
+                        if not done:
+                            logger.info("Novus preflight RuneProfile full audit started day=%s",day)
+                            await self.audit_once(guild,marker)
+                        with closing(db()) as conn:
+                            done=conn.execute("SELECT 1 FROM runeprofile_audit_days WHERE day=?",(marker,)).fetchone()
+                        if done and dt.datetime.now(ET).date().isoformat()==day and await self.award_verified_roles(guild,day):
+                            sync._mark_one_time_delivery(key,dt.datetime.now(dt.timezone.utc).isoformat())
+                            logger.info("Novus preflight complete: nickname scan and RuneProfile audit/role reconciliation confirmed")
+                            return
+            except Exception:
+                logger.exception("Novus preflight incomplete; will retry")
+            await asyncio.sleep(60)
 
     async def post_requested_staff_recap(self):
         """One Council-requested staff recap, with no mentions or repeated posts."""
@@ -299,6 +344,12 @@ class RuneProfileCog(commands.Cog):
                     return
                 if status!=200 or not isinstance(summary,dict):
                     coverage["missing" if status==404 else "failed"]+=1
+                    if status==404:
+                        # Invalidate any older snapshot for this account; an
+                        # unavailable profile is not fresh eligibility evidence.
+                        with closing(db()) as conn,conn:
+                            conn.execute("INSERT OR REPLACE INTO runeprofile_snapshots VALUES (?,?,?,?,?,?,?,?,?)",
+                                         (wid,name,now,None,None,None,None,None,"missing"))
                     continue
                 if not isinstance(summary.get("username"),str) or sanitize_rsn(summary["username"]).casefold()!=sanitize_rsn(name).casefold():
                     coverage["failed"]+=1
