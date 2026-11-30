@@ -1719,8 +1719,59 @@ class TasksCog(commands.Cog):
             cursor, guild.id, group_id
         )
         apply_tenure_resets(cursor, guild.id, group_id, memberships)
+        if guild.id == NOVUS_GUILD_ID and group_id == 25802:
+            # Council identified Silky by Discord nickname, not a verified RSN.
+            # Resolve the existing stable primary link and compare real join dates.
+            self.reconcile_silky_rejoin(cursor, guild, group_id, memberships)
         record_roster(cursor, guild.id, group_id, memberships)
         cursor.connection.commit()
+
+    def reconcile_silky_rejoin(self, cursor, guild, group_id, memberships):
+        key = "silky_rejoin_verified_20261130_v1"
+        if self._one_time_delivery_sent(cursor, key):
+            return
+        aliases = {"silky 0 0", "silky", "jbr silk"}
+        links = cursor.execute("SELECT discord_id,rsn,wom_id FROM links WHERE guild_id=?", (guild.id,)).fetchall()
+        matches = []
+        for did, rsn, wid in links:
+            member = guild.get_member(did)
+            if not member or not has_novus_member_role(member) or not isinstance(wid, int):
+                continue
+            names = {sanitize_rsn(str(n or "")).casefold() for n in (member.name,member.display_name,rsn)}
+            if names & aliases:
+                matches.append((did,rsn,wid))
+        if len(matches)!=1:
+            logger.warning("Silky rejoin verification pending: matched Discord/WOM links=%s",len(matches))
+            return
+        did,rsn,wid=matches[0]
+        roster={m["player"]["id"]:m for m in memberships if isinstance(m,dict) and isinstance(m.get("player"),dict) and isinstance(m["player"].get("id"),int)}
+        target=roster.get(wid)
+        peers=[roster.get(pid) for pid in (1073185,2697773)]
+        if not target or not all(peers) or wid in (1073185,2697773):
+            logger.warning("Silky rejoin verification pending: linked WOM identity or peers unavailable")
+            return
+        joined=get_membership_joined_at(target)
+        peer_dates=[get_membership_joined_at(p) for p in peers]
+        logger.info("Silky rejoin comparison discord=%s rsn=%s wom_id=%s joined=%s peers=%s",
+                    did,wom_display_rsn(target["player"],rsn),wid,joined,
+                    [(wom_display_rsn(p["player"]),str(d)) for p,d in zip(peers,peer_dates)])
+        if not joined or not all(peer_dates):
+            return
+        # Close dates support the Council-confirmed group return. A discrepant
+        # date requires staff review rather than automatically guessing tenure.
+        if all(abs((joined-d).total_seconds())<=3*86400 for d in peer_dates):
+            stamp=joined.astimezone(datetime.timezone.utc).isoformat()
+            cursor.execute("""INSERT OR IGNORE INTO tenure_staff_exceptions
+                (guild_id,group_id,request_key,player_id,reset_at) VALUES (?,?,?,?,?)""",
+                (guild.id,group_id,f"confirmed-long-absence-20261130:{wid}",wid,stamp))
+            if get_tenure_reset(cursor,guild.id,group_id,wid) != joined:
+                logger.warning("Silky reset not confirmed wom_id=%s",wid)
+                return
+            cursor.execute("INSERT OR REPLACE INTO bot_stats (key,value) VALUES (?,?)",(key,str(wid)))
+            logger.info("Silky verified rejoin tenure reset wom_id=%s actual_join=%s",wid,stamp)
+        else:
+            logger.warning("Silky rejoin differs from peers; no automatic exception applied wom_id=%s",wid)
+
 
     # ========================================================
     # ALT ACCOUNT VERIFICATION
