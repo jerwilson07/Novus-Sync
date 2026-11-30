@@ -639,13 +639,15 @@ class ApplicationView(discord.ui.View):
         super().__init__(timeout=None)
         self.cog = cog
         self.remove_item(self.verify_gear if verified else self.undo_gear)
+        if not verified and not submitted:
+            self.verify_gear.disabled = True
         if not trial or approved:
             self.remove_item(self.view_vouches)
         if submitted or approved or separate_prompt:
             self.remove_item(self.complete_application)
         if not submitted or approved:
             self.remove_item(self.resubmit)
-        if not verified or approved:
+        if not verified or not submitted or approved:
             self.remove_item(self.final_approve)
         if approved:
             self.remove_item(self.refresh)
@@ -1516,6 +1518,9 @@ class ApplicationCog(commands.Cog):
         if not row or not interaction.message or row[2] != interaction.message.id:
             await notice(interaction, False, "This report is no longer active.", ephemeral=True)
             return
+        if not form_submission(channel.id, row[2]):
+            await notice(interaction, False, "The applicant must complete the application form before approval.", ephemeral=True)
+            return
         if final_approval(channel.id, row[2]) or not gear_reviewer(channel.id, row[2]):
             await notice(interaction, False, "Application already approved or gear review still pending.", ephemeral=True)
             return
@@ -1536,7 +1541,7 @@ class ApplicationCog(commands.Cog):
         lock = self.locks.setdefault(channel.id, asyncio.Lock())
         async with lock:
             row = get_report(channel.id)
-            if not row or row[2] != message_id or not gear_reviewer(channel.id, message_id) or final_approval(channel.id, message_id):
+            if not row or row[2] != message_id or not form_submission(channel.id, message_id) or not gear_reviewer(channel.id, message_id) or final_approval(channel.id, message_id):
                 await notice(interaction, True, "Approval is no longer available. Check gear verification and application status.", ephemeral=True)
                 return
             applicant_id, rsn, _ = row
@@ -1760,6 +1765,36 @@ class ApplicationCog(commands.Cog):
                 row = get_report(channel_id)
                 if row and row[2] == report_id:
                     await self.reconcile_details_status(channel, report_id)
+        # Update existing unsubmitted reports in place; preserve screenshots and
+        # leave legacy premature gear reviews reversible by staff.
+        with closing(db()) as conn:
+            pending_reports = conn.execute(
+                "SELECT r.channel_id, r.message_id FROM application_kc_reports r "
+                "LEFT JOIN application_form_submissions s ON s.channel_id=r.channel_id AND s.report_id=r.message_id "
+                "LEFT JOIN application_final_approvals a ON a.channel_id=r.channel_id AND a.message_id=r.message_id "
+                "WHERE s.report_id IS NULL AND a.message_id IS NULL"
+            ).fetchall()
+        for channel_id, report_id in pending_reports:
+            channel = guild.get_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel) or channel.category_id != CATEGORY:
+                continue
+            try:
+                async with self.locks.setdefault(channel_id, asyncio.Lock()):
+                    row = get_report(channel_id)
+                    if not row or row[2] != report_id or form_submission(channel_id, report_id) or final_approval(channel_id, report_id):
+                        continue
+                    report = await channel.fetch_message(report_id)
+                    if report.author.id != self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:
+                        continue
+                    buttons = {getattr(child, "custom_id", None): child for action_row in report.components for child in action_row.children}
+                    gear = buttons.get("novus:application:gear:verify:v1")
+                    if (gear is not None and not gear.disabled) or "novus:application:approve:v1" in buttons:
+                        await report.edit(view=ApplicationView(self, row[1], verified=bool(gear_reviewer(channel_id, report_id)), separate_prompt=bool(get_form_prompt(channel_id)), trial=any(f.name == "Trial Member Graduation" for f in report.embeds[0].fields)))
+                        logger.info("Application gear gate reconciled channel=%s report=%s", channel_id, report_id)
+            except discord.NotFound:
+                continue
+            except Exception:
+                logger.exception("Application gear gate reconciliation failed channel=%s", channel_id)
         cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=24)
         for channel in guild.text_channels:
             if channel.id == TEST_CHANNEL or channel.category_id != CATEGORY or channel.created_at < cutoff or get_report(channel.id):
@@ -1812,6 +1847,9 @@ class ApplicationCog(commands.Cog):
                     return
                 if final_approval(channel.id, message_id):
                     await notice(interaction, True, "This application has already been approved.", ephemeral=True)
+                    return
+                if verified and not form_submission(channel.id, message_id):
+                    await notice(interaction, True, "The applicant must complete the application form before staff can verify gear.", ephemeral=True)
                     return
                 previous = gear_reviewer(channel.id, message_id)
                 if bool(previous) == verified:
