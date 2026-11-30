@@ -684,11 +684,23 @@ class ApplicationView(discord.ui.View):
         await self.cog.confirm_approval(interaction)
 
 class ApprovalChoice(discord.ui.View):
-    def __init__(self, cog, actor_id, message_id):
+    def __init__(self, cog, actor_id, message_id, origin):
         super().__init__(timeout=120)
         self.cog = cog
         self.actor_id = actor_id
         self.message_id = message_id
+        self.origin = origin
+
+    async def dismiss_prompt(self):
+        try:
+            await self.origin.delete_original_response()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException:
+            logger.warning("Could not dismiss private application approval selector", exc_info=True)
+
+    async def on_timeout(self):
+        await self.dismiss_prompt()
 
     @discord.ui.select(placeholder="Confirm completed membership pathway", options=[
         discord.SelectOption(label="200+ raid KC", value="standard"),
@@ -701,6 +713,9 @@ class ApprovalChoice(discord.ui.View):
             await notice(interaction, False, "Only the initiating staff member may confirm.", ephemeral=True)
             return
         await self.cog.complete_approval(interaction, self.message_id, select.values[0])
+        if interaction.channel_id and final_approval(interaction.channel_id, self.message_id):
+            await self.dismiss_prompt()
+            self.stop()
 
 class ApplicationCog(commands.Cog):
     def __init__(self, bot):
@@ -709,6 +724,7 @@ class ApplicationCog(commands.Cog):
         self.cooldowns = {}
         self.test_checked = False
         self.details_reconciled = set()
+        self.welcome_revision_checked = False
         self.recovery_loop.start()
 
     def cog_unload(self):
@@ -1529,7 +1545,7 @@ class ApplicationCog(commands.Cog):
             return
         await notice(interaction, False, 
             "Select the completed membership pathway to confirm final approval. Selecting a pathway grants Member access and posts the welcome message." + ("\n**Test ticket: no roles will change.**" if channel.id == TEST_CHANNEL else ""),
-            view=ApprovalChoice(self, interaction.user.id, row[2]), ephemeral=True,
+            view=ApprovalChoice(self, interaction.user.id, row[2], interaction), ephemeral=True,
         )
 
     async def complete_approval(self, interaction, message_id, pathway):
@@ -1730,8 +1746,41 @@ class ApplicationCog(commands.Cog):
         mark_welcome_delivered(channel.id, report_id, welcome.id)
         logger.info("Application welcome delivered channel=%s report=%s welcome=%s", channel.id, report_id, welcome.id)
 
+    async def revise_existing_welcome(self):
+        # Target the already delivered Monke y welcome; never create another
+        # message or modify an unrelated ticket or approval.
+        channel_id, report_id, welcome_id = 1576817380028448810, 1576818880901419220, 1576822380137812022
+        if delivered_welcome(channel_id, report_id) != welcome_id:
+            return
+        row = get_report(channel_id)
+        if not row or row[2] != report_id or not row[0] or not final_approval(channel_id, report_id):
+            return
+        try:
+            channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD:
+                return
+            message = await channel.fetch_message(welcome_id)
+            if message.author.id != self.bot.user.id or not message.reference or message.reference.message_id != report_id:
+                return
+            if "## Welcome to Novus!" not in message.content or not message.content.startswith(f"<@{row[0]}>"):
+                return
+            desired = f"<@{row[0]}>\n" + welcome_text(channel.guild)
+            if message.content != desired:
+                await message.edit(content=desired, allowed_mentions=discord.AllowedMentions.none())
+                logger.info("Application existing welcome updated channel=%s welcome=%s", channel_id, welcome_id)
+            else:
+                logger.info("Application existing welcome already current channel=%s welcome=%s", channel_id, welcome_id)
+            self.welcome_revision_checked = True
+        except discord.NotFound:
+            self.welcome_revision_checked = True
+            logger.warning("Existing application welcome no longer accessible channel=%s", channel_id)
+        except Exception:
+            logger.exception("Existing application welcome revision failed channel=%s", channel_id)
+
     @tasks.loop(minutes=5)
     async def recovery_loop(self):
+        if not self.welcome_revision_checked:
+            await self.revise_existing_welcome()
         for channel_id, report_id in pending_deliveries():
             try:
                 channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
