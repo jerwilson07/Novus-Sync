@@ -17,6 +17,8 @@ NOVUS_GUILD_ID = 1532817291048124466
 EASTERN = ZoneInfo("America/New_York")
 TENURE_GRACE_PERIOD = datetime.timedelta(days=10)
 TENURE_POLICY_EFFECTIVE = datetime.datetime(2026, 11, 16, tzinfo=EASTERN).astimezone(UTC)
+# Council-confirmed prolonged absences predating the general policy cutoff.
+CONFIRMED_LONG_ABSENCE_RSNS = frozenset({"one wise nut", "wise nut", "norain", "jbr silk", "silky"})
 
 
 def parse_timestamp(value):
@@ -292,10 +294,16 @@ def get_tenure_reset(cursor, guild_id, group_id, player_id):
         SELECT reset_at, departure_at FROM tenure_gap_resets
         WHERE guild_id=? AND group_id=? AND player_id=?
     """, (guild_id, group_id, player_id)).fetchone()
-    if not row:
-        return None
-    reset, departure = map(parse_timestamp, row)
-    return reset if departure and departure >= TENURE_POLICY_EFFECTIVE else None
+    staff = cursor.execute("""SELECT reset_at FROM tenure_staff_exceptions
+        WHERE guild_id=? AND group_id=? AND player_id=?
+        AND request_key LIKE 'confirmed-long-absence-20261130:%'""",
+        (guild_id, group_id, player_id)).fetchall()
+    valid = [stamp for (value,) in staff if (stamp := parse_timestamp(value))]
+    if row:
+        reset, departure = map(parse_timestamp, row)
+        if reset and departure and departure >= TENURE_POLICY_EFFECTIVE:
+            valid.append(reset)
+    return max(valid) if valid else None
 
 
 def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
@@ -320,6 +328,16 @@ def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
         current = parse_timestamp(membership.get("clientSyncJoinedAt") or player.get("clientSyncJoinedAt"))
         if current is None or current > now:
             continue
+        # Resolve named exceptions against the current authoritative WOM roster,
+        # then preserve them by immutable player ID, even after future renames.
+        names = {str(player.get(k) or "").strip().casefold() for k in ("username", "displayName")}
+        if names & CONFIRMED_LONG_ABSENCE_RSNS:
+            key = f"confirmed-long-absence-20261130:{player_id}"
+            cursor.execute("""INSERT OR IGNORE INTO tenure_staff_exceptions
+                (guild_id,group_id,request_key,player_id,reset_at) VALUES (?,?,?,?,?)""",
+                (guild_id,group_id,key,player_id,iso(current)))
+            if cursor.rowcount:
+                log.info("Council-confirmed long absence reset player=%s rejoin=%s",player_id,iso(current))
         starts = {current}
         for (stamp,) in cursor.execute("""
             SELECT joined_at FROM tenure_observed
@@ -452,6 +470,7 @@ async def refresh_activity_history(session, headers, cursor, guild_id, group_id)
             WHERE guild_id = ? AND group_id = ?
         """, (guild_id, group_id))
         offset, complete, last_checked_at = 0, 0, None
+        cursor.connection.commit()
 
     last_checked = parse_timestamp(last_checked_at)
     now = datetime.datetime.now(UTC)
@@ -504,6 +523,8 @@ async def refresh_activity_history(session, headers, cursor, guild_id, group_id)
         added += store_group_activity(
             cursor, guild_id, group_id, events
         )
+        # Commit each verified page before awaiting the next WOM request.
+        cursor.connection.commit()
 
         # Never advance the historical cursor based solely on a recent page
         # when resuming after an older offset.
