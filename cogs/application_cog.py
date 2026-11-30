@@ -184,9 +184,12 @@ def space_application_embeds(eligibility, details):
             break
     if details:
         detail=details[0]
-        first=(eligibility.description or "").split("\n",1)[0]
-        if re.fullmatch(r"\*\*Applicant:\*\* <@!?\d+>",first):
-            detail.description=first
+        # Applicant identity is already displayed on the eligibility card.
+        # Preserve any unrelated description text on older details cards.
+        description=detail.description or ""
+        lines=description.splitlines()
+        if lines and lines[0].startswith("**Applicant:**"):
+            detail.description="\n".join(lines[1:]).strip() or None
         detail.set_footer(text="Novus Membership")
         for i, field in enumerate(detail.fields):
             if i<len(detail.fields)-1 and len(field.value)+len(spacer)<=1024 and not field.value.endswith(spacer):
@@ -1510,7 +1513,6 @@ class ApplicationCog(commands.Cog):
                 rsn = row[1]
                 escape = discord.utils.escape_markdown
                 response = discord.Embed(title=DETAILS_TITLE, color=discord.Color.blurple())
-                response.description = f"**Applicant:** <@{row[0]}>" if row[0] else f"**Applicant:** {escape(rsn)}"
                 logo = channel.guild.icon or self.bot.user.display_avatar
                 response.set_thumbnail(url=logo.url)
                 response.add_field(name="Account Type", value=account_type, inline=False)
@@ -1861,7 +1863,7 @@ class ApplicationCog(commands.Cog):
                         # Use the existing evidence-preserving edit path.
                         await self.edit_application_report(message,desired[0])
                         confirmed=await channel.fetch_message(report_id)
-                        if len(confirmed.embeds)!=len(message.embeds) or confirmed.embeds[1].footer.text!="Novus Membership" or not confirmed.embeds[1].image.url:
+                        if len(confirmed.embeds)!=len(message.embeds) or confirmed.embeds[1].footer.text!="Novus Membership" or not confirmed.embeds[1].image.url or (confirmed.embeds[1].description or "").startswith("**Applicant:**"):
                             raise RuntimeError("Application layout readback mismatch")
                         logger.info("Application layout revised in place channel=%s report=%s",channel_id,report_id)
                     self.layout_reconciled.add((channel_id,report_id))
