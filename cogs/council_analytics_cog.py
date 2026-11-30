@@ -479,6 +479,8 @@ class CouncilAnalyticsCog(commands.Cog):
                 owners.setdefault(match["player"]["id"],member)
         gains=await self.wom(group_id,"/bulk-gained",{"startDate":stamp(start),"endDate":stamp(end)})
         account_activity,activity_complete=await self.activity(group_id,start,end)
+        if not isinstance(gains,list) or not activity_complete:
+            raise RuntimeError("Council WOM queries incomplete; report deferred")
         ev=events(start,end)
         kinds=Counter(e[2] for e in ev)
         promo=Counter(e[3] for e in ev if e[2]=="promotion")
@@ -650,6 +652,11 @@ class CouncilAnalyticsCog(commands.Cog):
         if saved:
             # Persisted reports are fixed historical baselines; do not rewrite every cycle.
             return
+        if not lifetime and not preview:
+            day=now().astimezone(ET).date().isoformat()
+            if not query("SELECT value FROM bot_stats WHERE key=?", (f"daily_sync_complete:{GUILD}:{day}",)):
+                logger.info("Council monthly report deferred pending verified daily staff sync")
+                return
         # Durable recovery: a successful Discord send before a DB commit is
         # recognized by the exact bot-owned footer, never sent twice.
         marker=f"Novus Analytics • Council only • {key}"
