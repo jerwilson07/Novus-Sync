@@ -11,6 +11,7 @@ from discord.ext import commands, tasks
 from cogs.ticket_access_cog import GUILD_ID, is_staff, reminder_db
 from cogs.ticket_introduction import RAID_ELDER, metadata, opening
 from novus_roles import ROLE_IDS
+from novus_logging import check, STATUS_X, STATUS_WARNING
 
 logger = logging.getLogger("WOMBot")
 TEMPLATES = {"tob": ("Theatre of Blood / Hard Mode", (
@@ -38,8 +39,9 @@ TEMPLATES = {"tob": ("Theatre of Blood / Hard Mode", (
     ("Olm", ("Correct pre-Olm preparation / inventory management", "Understands assigned role / positioning", "Proper prayer switching", "Maintains DPS without unnecessary tick loss", "Mage skips consistently and establishes cycle quickly", "Avoids specials while maintaining Mage skip", "Performs Flame Wall skips when necessary", "Recovers quickly if Mage skip cycle is disrupted", "Understands Melee Hand cycle / positioning", "Handles specials correctly", "Correct Head Phase movement / positioning")),
     ("General", ("Maintains appropriate DPS throughout the raid", "Proper brewing / stat restoration", "Correct gear switching", "Understands strategies appropriate for team size / raid format", "Communicates mechanics clearly while teaching", "Recognizes and corrects learner mistakes appropriately", "Demonstrates strong overall raid awareness")),
 ))}
-RATINGS = {"1":"✅ Proficient","0.5":"⚠️ Needs improvement","0":"❌ Not proficient","na":"N/A"}
-SYMBOLS = {"1":"✅","0.5":"⚠️","0":"❌","na":"N/A"}
+RATING_LABELS = {"1":"Proficient","0.5":"Needs improvement","0":"Not proficient","na":"N/A"}
+SYMBOLS = {"1":check(),"0.5":STATUS_WARNING,"0":STATUS_X,"na":"N/A"}
+RATINGS = {value: (f"{SYMBOLS[value]} {title}" if value!="na" else title) for value,title in RATING_LABELS.items()}
 DECISIONS = ("Approve","Additional Trial","Do Not Approve")
 APPROVAL = (
     "Congratulations! Your application to become a **Raid Elder** has been approved.\n\n"
@@ -47,7 +49,7 @@ APPROVAL = (
     "Ensure your instruction aligns with our raid guides and the standards established by the Novus Raid Academy. If strategies evolve or a guide requires updating, bring it to staff for review.\n\n"
     "Thank you for contributing your knowledge and experience to our community.\n\nWelcome to the **Raid Elder** team!"
 )
-SCORING = ("✅ = 1 point · ⚠️ = 0.5 · ❌ = 0 · N/A = excluded\n"
+SCORING = (f"{check()} = 1 point · {STATUS_WARNING} = 0.5 · {STATUS_X} = 0 · N/A = excluded\n"
            "Points earned ÷ applicable criteria × 100\n\n"
            "**90%+** | Approve\n"
            "**80% to below 90%** | Additional Trial\n"
@@ -360,8 +362,8 @@ class Editor(discord.ui.View):
         for row,index in enumerate(self.indices):
             section,label,na=self.items[index]
             menu=discord.ui.Select(placeholder=f"{section}: {label}"[:100],row=row,options=[
-                discord.SelectOption(label=title,value=value,default=self.values.get(str(index))==value)
-                for value,title in RATINGS.items() if value!="na" or na])
+                discord.SelectOption(label=title,value=value,emoji=discord.PartialEmoji.from_str(SYMBOLS[value]) if value!="na" else None,default=self.values.get(str(index))==value)
+                for value,title in RATING_LABELS.items() if value!="na" or na])
             async def rate(i,idx=index,m=menu):
                 async with self.cog.lock:
                     r=record(self.channel,self.raid)
@@ -380,7 +382,7 @@ class Editor(discord.ui.View):
             label=section+(f" ({part}/{parts})" if parts>1 else "")
             options.append(discord.SelectOption(label=label,value=str(page_index),
                 description=f"{completed}/{len(indices)} rated",
-                emoji="✅" if completed==len(indices) else "⚠️" if completed else None,
+                emoji=discord.PartialEmoji.from_str(check()) if completed==len(indices) else STATUS_WARNING if completed else None,
                 default=page_index==page))
         jump=discord.ui.Select(placeholder="Jump to Encounter",row=3,options=options)
         async def jump_to(i):
@@ -591,7 +593,7 @@ class ElderCog(commands.Cog):
                 lines=[e.title,e.description]
                 for field in e.fields:
                     lines.extend((field.name,field.value))
-                attachment=discord.File(io.BytesIO("\n\n".join(lines).encode("utf-8")),filename=f"raid-elder-{raid}-report.txt")
+                attachment=discord.File(io.BytesIO("\n\n".join(lines).replace(check(),"✓").encode("utf-8")),filename=f"raid-elder-{raid}-report.txt")
                 summary=discord.Embed(title=e.title,color=e.color,description=e.description)
                 summary.add_field(name="Full evaluation",value="All ratings and staff notes are in the attached report.",inline=False)
                 summary.set_footer(text=tag)
