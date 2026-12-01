@@ -119,6 +119,24 @@ async def deny(i,message):
 def staff(i):
     return eligible(i.channel) and isinstance(i.user,discord.Member) and is_staff(i.user)
 
+def rubric_text(raid):
+    title,groups=TEMPLATES[raid]
+    blocks=[f"**{title}**\nStaff will evaluate you on {len(criteria(raid))} criteria. N/A is permitted only where indicated."]
+    for section,items in groups:
+        blocks.append("**"+section.upper()+"**\n"+"\n".join("• "+item.rstrip("*")+(" (N/A allowed)" if item.endswith("*") else "") for item in items))
+    blocks.append("**SCORING**\n"+SCORING)
+    return "\n\n".join(blocks)
+
+class RubricPopup(discord.ui.Modal):
+    def __init__(self,raid):
+        super().__init__(title="NOVUS | Raid Elder Evaluation",timeout=600)
+        content=rubric_text(raid)
+        if len(content)>4000:
+            raise ValueError("Rubric exceeds Discord modal text limit")
+        self.add_item(discord.ui.TextDisplay(content=content))
+    async def on_submit(self,i):
+        await i.response.defer()
+
 class Start(discord.ui.View):
     def __init__(self,cog,raid):
         super().__init__(timeout=None)
@@ -132,11 +150,15 @@ class Start(discord.ui.View):
     async def preview(self,i):
         if not eligible(i.channel):
             return await deny(i,"This is not an active Raid Elder ticket.")
-        await i.response.defer(ephemeral=True)
         r=record(i.channel_id,self.raid)
         if not r or i.message.id!=r["rubric_id"] or (i.user.id!=r["applicant"] and not staff(i)):
             return await deny(i,"Only the applicant and staff can view this evaluation.")
-        await i.followup.send(embed=rubric(self.raid),ephemeral=True)
+        try:
+            await i.response.send_modal(RubricPopup(self.raid))
+        except (discord.HTTPException, ValueError, TypeError, AttributeError):
+            logger.exception("Raid Elder rubric modal unavailable raid=%s",self.raid)
+            await deny(i,"The pop-out could not open. Here are the evaluation criteria:")
+            await i.followup.send(embed=rubric(self.raid),ephemeral=True)
     async def start(self,i):
         if not staff(i):
             return await deny(i,"Only Novus staff can evaluate applicants.")
