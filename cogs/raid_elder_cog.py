@@ -511,7 +511,7 @@ class ElderCog(commands.Cog):
                 try:
                     old=await channel.fetch_message(r["rubric_id"])
                     if old.author.id==self.bot.user.id and any(rubric_marker_matches(e.footer.text,raid) for e in old.embeds):
-                        if any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) or e.color!=discord.Color(0xDA373C) or e.description!=overview(raid).description for e in old.embeds):
+                        if any(e.to_dict()!=overview(raid).to_dict() for e in old.embeds):
                             await old.edit(embed=overview(raid),view=Start(self,raid))
                         self.upgraded.add((channel.id,raid))
                 except discord.NotFound:
@@ -524,7 +524,7 @@ class ElderCog(commands.Cog):
                 break
         if not msg:
             msg=await channel.send(embed=overview(raid),view=Start(self,raid),allowed_mentions=discord.AllowedMentions.none())
-        elif any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) or e.color!=discord.Color(0xDA373C) or e.description!=overview(raid).description for e in msg.embeds):
+        elif any(e.to_dict()!=overview(raid).to_dict() for e in msg.embeds):
             await msg.edit(embed=overview(raid),view=Start(self,raid))
         self.upgraded.add((channel.id,raid))
         with closing(reminder_db()) as conn,conn:
