@@ -12,7 +12,7 @@ logger = logging.getLogger("WOMBot")
 KEY = "guest-recruitment-20261201-v1"
 GUEST_CHANNEL = 1533249910525395054
 APP_CHANNEL = 1537889319220551753
-APP_MESSAGE = 1565523333762785311
+APP_MESSAGE = 1577123551306186765
 REQUESTED = dt.datetime(2026,12,1,tzinfo=dt.timezone.utc)
 
 class GuestRecruitmentNotice(commands.Cog):
@@ -40,7 +40,7 @@ class GuestRecruitmentNotice(commands.Cog):
             if delivered:
                 try:
                     existing=await channel.fetch_message(delivered[0])
-                    if existing.author.id==self.bot.user.id and "Interested in Joining Novus?" in existing.content:
+                    if existing.author.id==self.bot.user.id and "Interested in Joining Novus?" in existing.content and str(APP_MESSAGE) in existing.content:
                         logger.info("Guest recruitment already delivered: %s",existing.jump_url)
                         self.deliver.stop()
                         return
@@ -56,14 +56,14 @@ class GuestRecruitmentNotice(commands.Cog):
                 return
             # A moved/deleted application panel must not block the entire post.
             # The canonical join-novus channel is a valid fallback.
-            app_url=f"https://discord.com/channels/{guild.id}/{APP_CHANNEL}"
+            app_url=f"https://discord.com/channels/{guild.id}/{APP_CHANNEL}/{APP_MESSAGE}"
             app=guild.get_channel(APP_CHANNEL)
             if isinstance(app,discord.TextChannel):
                 try:
                     panel=await app.fetch_message(APP_MESSAGE)
                     app_url=panel.jump_url
                 except discord.HTTPException:
-                    logger.warning("Application panel unavailable; linking join-novus channel")
+                    logger.warning("Application panel not readable; using staff-confirmed message URL")
             text=(
                 "## ✦ Interested in Joining Novus?\n\n"
                 "Whether you're here to hang out or looking for a long-term PvM clan, we encourage you to get involved!\n\n"
