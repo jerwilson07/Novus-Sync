@@ -395,7 +395,7 @@ class TrialLifecycleCog(commands.Cog):
         # Raid Trial vouch checks are local. WOM/RPP eligibility is checked
         # hourly; deadline events always get a fresh report entry.
         previous=self.last_eligibility.get(eid)
-        need_progress=pathway=="raidtrial" or previous is None or now-previous>=dt.timedelta(hours=1) or (due and not row["staff_message"])
+        need_progress=pathway=="raidtrial" or previous is None or now-previous>=dt.timedelta(hours=1) or (soon and not due and not row["reminder"]) or (due and (not row["expired_dm"] or not row["staff_message"]))
         line=None
         if need_progress:
             try:
