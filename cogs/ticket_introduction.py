@@ -24,29 +24,31 @@ NAMING_CATEGORIES = frozenset((MISC, LEARN, *CATEGORY_SUFFIXES))
 FOOTER = "Novus Sync | Ticket Introduction"
 INTROS = {
     "become staff": ("staff", "Staff Application", 0x5865F2,
-        "Thank you for your interest in joining the Novus staff team.\n\n"
-        "• Which staff position are you interested in?\n"
-        "• Why would you like to join the team?\n"
-        "• What experience or skills would you bring?"),
+        "Interested in helping lead Novus? Tell us a little about yourself.\n\n"
+        "• Which staff role are you interested in?\n"
+        "• Why do you want to join the team?\n"
+        "• What experience or strengths would you bring?"),
     "suggestions": ("suggestions", "Suggestions", 0x5865F2,
-        "We're always looking for ways to improve Novus.\n\n"
-        "• What is your suggestion?\n"
-        "• How would it benefit the community?"),
+        "Help us improve Novus.\n\n"
+        "• What would you like to change or add?\n"
+        "• How would it benefit Novus?"),
     "support": ("support", "Support", 0x55C9E9,
-        "How can we assist you?\n\n"
-        "• Describe the issue you're experiencing.\n"
-        "• Include relevant screenshots or details.\n\n"
+        "Let us know what you need help with.\n\n"
+        "• What issue are you experiencing?\n"
+        "• Include relevant details or screenshots.\n\n"
         "-# Never share passwords or account credentials."),
     "donation": ("donation", "Donation", 0x248046,
-        "Thank you for supporting Novus!\n\n"
-        "Let us know what you would like to contribute.\n\n"
-        "-# Please wait for staff guidance before making a contribution."),
+        "Thanks for supporting Novus!\n\n"
+        "• What would you like to contribute?\n"
+        "• Is it for a specific event or purpose?\n\n"
+        "-# Wait for staff guidance before contributing."),
     "report": ("report", "Report", 0xDA373C,
-        "Please provide the following for staff review.\n\n"
-        "• Member(s) involved\n"
-        "• Description of the incident\n"
-        "• Relevant screenshots or proof"),
+        "Please provide the following for staff review:\n\n"
+        "• Who was involved?\n"
+        "• What happened and when?\n"
+        "• Relevant screenshots, clips or other evidence."),
 }
+
 def introduction_for(category, label):
     # All non-Misc introductions remain managed by MEE6.
     return INTROS.get(label) if category == MISC else None
@@ -111,6 +113,7 @@ class TicketIntroductionCog(commands.Cog):
             conn.execute("INSERT OR IGNORE INTO ticket_intro_config VALUES (1,?)", (dt.datetime.now(dt.timezone.utc).isoformat(),))
             self.enabled_at = dt.datetime.fromisoformat(conn.execute("SELECT enabled_at FROM ticket_intro_config WHERE id=1").fetchone()[0])
             conn.execute("CREATE TABLE IF NOT EXISTS ticket_intro_delivery (channel_id INTEGER PRIMARY KEY, intro_id INTEGER, renamed INTEGER NOT NULL DEFAULT 0)")
+            conn.execute("CREATE TABLE IF NOT EXISTS ticket_intro_style (channel_id INTEGER PRIMARY KEY, version INTEGER NOT NULL)")
         self.recover.start()
 
     def cog_unload(self):
@@ -130,8 +133,9 @@ class TicketIntroductionCog(commands.Cog):
         async with self.lock:
             with closing(reminder_db()) as conn:
                 row = conn.execute("SELECT intro_id,renamed FROM ticket_intro_delivery WHERE channel_id=?", (channel.id,)).fetchone()
+                styled = conn.execute("SELECT 1 FROM ticket_intro_style WHERE channel_id=? AND version=2", (channel.id,)).fetchone()
             intro_due = self.intro_due(channel)
-            if row and row[1] and (not intro_due or row[0]):
+            if row and row[1] and (not intro_due or (row[0] and styled)):
                 return
             channel = await channel.guild.fetch_channel(channel.id)
             if not self.eligible(channel):
@@ -165,22 +169,52 @@ class TicketIntroductionCog(commands.Cog):
                     return
             intro_id = row[0] if row else None
             renamed = bool(row and row[1])
-            if intro_due and not intro_id:
-                previous = next((m for m in messages if m.author.id == self.bot.user.id
-                    and any(e.footer.text == FOOTER for e in m.embeds)), None)
-                if not previous:
-                    intro = introduction_for(channel.category_id, label)
-                    if intro is None:
-                        return
-                    _, title, color, description = intro
-                    embed = discord.Embed(title=f"NOVUS | {title}", color=color, description=description)
-                    embed.set_footer(text=FOOTER)
+            if intro_due and (not intro_id or not styled):
+                intro = introduction_for(channel.category_id, label)
+                if intro is None:
+                    return
+                _, title, color, description = intro
+                expected_title = f"NOVUS | {title}"
+                embed = discord.Embed(title=expected_title, color=color, description=description)
+                def owned_intro(message):
+                    return (message.author.id == self.bot.user.id
+                            and len(message.embeds) == 1
+                            and message.embeds[0].title == expected_title
+                            and (message.embeds[0].footer.text == FOOTER
+                                 or message.embeds[0].description == description))
+                previous = next((m for m in messages if owned_intro(m)), None)
+                if intro_id:
+                    try:
+                        tracked = await channel.fetch_message(intro_id)
+                        if owned_intro(tracked):
+                            previous = tracked
+                    except discord.NotFound:
+                        pass
+                close_buttons = [item for row in original.components for item in getattr(row, "children", ())
+                                 if str(getattr(item, "label", "")).strip().casefold() == "close"]
+                is_open = any(not getattr(item, "disabled", True) for item in close_buttons)
+                if not is_open:
+                    # Closed tickets must not receive new or edited prompts.
+                    if intro_id:
+                        with closing(reminder_db()) as conn, conn:
+                            conn.execute("INSERT OR REPLACE INTO ticket_intro_style VALUES (?,2)", (channel.id,))
+                    return
+                if previous:
+                    if previous.embeds[0].description != description or previous.embeds[0].footer.text or previous.embeds[0].colour != embed.colour:
+                        previous = await previous.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                elif intro_id:
+                    # A tracked introduction was deleted or changed; do not repost.
+                    with closing(reminder_db()) as conn, conn:
+                        conn.execute("INSERT OR REPLACE INTO ticket_intro_style VALUES (?,2)", (channel.id,))
+                    return
+                else:
                     previous = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
                 intro_id = previous.id
                 with closing(reminder_db()) as conn, conn:
                     conn.execute("INSERT INTO ticket_intro_delivery VALUES (?,?,?) ON CONFLICT(channel_id) DO UPDATE SET intro_id=excluded.intro_id",
                                  (channel.id, intro_id, int(renamed)))
-                logger.info("Ticket introduction delivered channel=%s type=%s message=%s", channel.id, label, intro_id)
+                    conn.execute("INSERT OR REPLACE INTO ticket_intro_style VALUES (?,2)", (channel.id,))
+                logger.info("Ticket introduction style applied channel=%s type=%s message=%s", channel.id, label, intro_id)
             if not renamed and bot_perms.manage_channels:
                 desired = ticket_name(number, member, suffix)
                 if channel.name != desired:
