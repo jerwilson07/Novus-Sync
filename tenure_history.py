@@ -8,7 +8,6 @@ No inferred gaps are credited. Saved history is keyed by WOM player ID.
 
 import datetime
 import logging
-import sqlite3
 from zoneinfo import ZoneInfo
 
 log = logging.getLogger("WOMBot")
