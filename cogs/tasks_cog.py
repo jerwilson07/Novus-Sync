@@ -19,6 +19,8 @@ from common import (
     find_primary_wom_membership, wom_display_rsn,
 )
 from rsn_spelling import resolve as resolve_rsn_spelling, save_chat_spelling
+from novus_roles import ROLE_IDS as CANONICAL_ROLE_IDS, TENURE_IDS
+from departure_guard import roster_index
 from clan_chat_spelling import (CHANNEL_ID as CLAN_CHAT_CHANNEL_ID, WEBHOOK_NAME,
                                 extract_senders, linked_roster_names, trusted_message)
 from tenure_history import (
@@ -75,9 +77,8 @@ NOVUS_TRIAL_WOM_RANKS = {
 NOVUS_TRIAL_DISCORD_ROLE_NAME = "trial member"
 
 # Tenure mappings must never be allowed to manage these protected roles.
-# Only the explicit WOM-confirmed Trial Member -> Member graduation grants
-# Member, and only the separately verified 24-hour staff workflow may remove
-# Moderator or Trial Moderator.
+# Membership approval is staff-controlled. Tenure sync must not grant Member.
+# Staff role changes retain their separate verification safeguards.
 PROTECTED_NON_TENURE_ROLE_NAMES = frozenset({
     "member", "trial member", "moderator", "trial moderator", "council",
     "founder", "verified", "clan friend",
@@ -534,11 +535,18 @@ def clear_staff_role_removal_candidates(cursor, guild_id, discord_id=None):
     cursor.execute(query, args)
 
 
-def has_verifiable_wom_roster(group_data):
-    if not isinstance(group_data, dict):
+def has_verifiable_wom_roster(group_data, group_id=None):
+    """Validate unique stable identities, expected group and declared roster count."""
+    if not isinstance(group_data,dict):
         return False
-    memberships = group_data.get("memberships")
-    return isinstance(memberships, list) and bool(memberships)
+    return roster_index(group_data,group_id if group_id is not None else group_data.get("id")) is not None
+
+def is_mapped_tenure_role(guild, rank, role):
+    if rank not in NOVUS_TENURE_ROLES or role is None or role.id in PROTECTED_NON_TENURE_ROLE_IDS:
+        return False
+    if guild.id==NOVUS_GUILD_ID:
+        return role.id==CANONICAL_ROLE_IDS[rank]
+    return getattr(role,"name","").strip().casefold()==rank
 
 
 def staff_role_removal_confirmed(
@@ -1693,6 +1701,9 @@ class TasksCog(commands.Cog):
                     return None, response.status
 
                 data = await response.json()
+                if not has_verifiable_wom_roster(data,group_id):
+                    logger.warning("WOM roster validation failed group=%s; withholding sync",group_id)
+                    return None, 200
                 return data, 200
 
         except Exception as e:
@@ -1707,6 +1718,8 @@ class TasksCog(commands.Cog):
     # ========================================================
 
     async def prepare_tenure_history(self, cursor, guild, group_data):
+        if not has_verifiable_wom_roster(group_data):
+            return
         group_id = group_data.get("id")
         if not isinstance(group_id, int):
             return
@@ -2481,7 +2494,7 @@ class TasksCog(commands.Cog):
 
             if (
                 (
-                    role_name in NOVUS_TENURE_ROLES
+                    role.id in TENURE_IDS if guild.id==NOVUS_GUILD_ID else role_name in NOVUS_TENURE_ROLES
                 )
                 and role_name not in PROTECTED_NON_TENURE_ROLE_NAMES
                 and role.id not in PROTECTED_NON_TENURE_ROLE_IDS
@@ -2867,10 +2880,7 @@ class TasksCog(commands.Cog):
             role.id: wom_role
             for wom_role, role
             in configured_map.items()
-            if wom_role in NOVUS_TENURE_ROLES
-            and role is not None
-            and role.id not in PROTECTED_NON_TENURE_ROLE_IDS
-            and getattr(role, "name", "").strip().casefold() == wom_role
+            if is_mapped_tenure_role(guild,wom_role,role)
         }
 
         staff_roles = {
@@ -4709,6 +4719,7 @@ class TasksCog(commands.Cog):
                 []
             )
         )
+        trial_reviews=trial_cleanup_result.get("review",[])
         changed += len(
             inactive_trial_cleanups
         )
@@ -4949,6 +4960,9 @@ class TasksCog(commands.Cog):
                 )
             )
 
+        if trial_reviews:
+            sections.append("**Trial Membership Review**\n"+"\n".join(trial_reviews))
+
         if wom_name_updates:
             sections.append(
                 "**WOM Primary Name Updates**\n"
@@ -5043,6 +5057,8 @@ class TasksCog(commands.Cog):
         else:
             response += "\nNo reportable follow-up items."
 
+        if trial_cleanup_result.get("review"):
+            response+="\n\n**Trial Membership Review**\n"+"\n".join(trial_cleanup_result["review"])
         if len(response) > 1950:
             response = (
                 response[:1900]
@@ -5257,145 +5273,28 @@ class TasksCog(commands.Cog):
         finally:
             conn.close()
 
-    async def cleanup_inactive_trial_roles(
-        self,
-        cursor,
-        guild: discord.Guild,
-        group_data: dict
-    ):
-        """Graduate a verified in-clan trial to Member, never the reverse.
-
-        Only a positively verified linked *primary* WOM account with a tenure
-        rank (squire/duellist/inquisitor/expert/knight/paladin) authorizes the
-        transition. Add Member first, and remove Trial Member only if that
-        succeeds. Missing WOM data, name changes, or non-tenure ranks do not
-        remove Trial Member. Neither action can remove Member.
-        """
-        trial_role = next(
-            (
-                role for role in guild.roles
-                if getattr(role, "name", "").strip().casefold()
-                    == NOVUS_TRIAL_DISCORD_ROLE_NAME
-            ),
-            None,
-        )
+    async def cleanup_inactive_trial_roles(self,cursor,guild,group_data):
+        """Report WOM/Discord trial mismatches; never approve or revoke membership here."""
+        result={"cleaned":[],"failed":[],"review":[],"role_missing":False}
+        if not has_verifiable_wom_roster(group_data):
+            return result
+        trial_role=next((r for r in guild.roles if r.id==CANONICAL_ROLE_IDS["trial member"]),None)
         if trial_role is None:
-            return {"cleaned": [], "failed": [], "role_missing": True}
-
-        member_role = next(
-            (
-                role for role in guild.roles
-                if getattr(role, "name", "").strip().casefold() == "member"
-            ),
-            None,
-        )
-
-        memberships = group_data.get("memberships", [])
-        wom_by_id = {
-            entry["player"]["id"]: entry
-            for entry in memberships
-            if isinstance(entry, dict)
-            and isinstance(entry.get("player"), dict)
-            and entry["player"].get("id") is not None
-        }
-        wom_by_name = {
-            sanitize_rsn(entry["player"]["username"]).casefold(): entry
-            for entry in memberships
-            if isinstance(entry, dict)
-            and isinstance(entry.get("player"), dict)
-            and entry["player"].get("username")
-        }
-        cursor.execute(
-            """SELECT discord_id, rsn, wom_id
-               FROM links WHERE guild_id = ?""",
-            (guild.id,),
-        )
-        linked_primaries = {
-            discord_id: (rsn, wom_id)
-            for discord_id, rsn, wom_id in cursor.fetchall()
-        }
-
-        cleaned = []
-        failed = []
-        cursor.connection.commit()
+            result["role_missing"]=True
+            return result
+        roster={m["player"]["id"]:m for m in group_data["memberships"]}
+        linked=dict(cursor.execute("SELECT discord_id,wom_id FROM links WHERE guild_id=?",(guild.id,)).fetchall())
         for member in list(trial_role.members):
-            if has_non_clan_role(member):
+            if getattr(member,"bot",False) or has_non_clan_role(member):
                 continue
-
-            primary = linked_primaries.get(member.id)
-            if primary is None:
-                # No verified account: never infer ownership from nickname.
-                continue
-            saved_rsn, saved_wom_id = primary
-            membership = None
-            if saved_wom_id is not None:
-                membership = wom_by_id.get(saved_wom_id)
-            elif saved_rsn:
-                membership = wom_by_name.get(
-                    sanitize_rsn(saved_rsn).casefold()
-                )
-
-            if membership is None:
-                continue
-
-            verified_rank = str(membership.get("role") or "").strip().casefold()
-            if verified_rank not in NOVUS_TENURE_ROLES:
-                continue
-
-            if member_role is None:
-                failed.append(
-                    f"- {member.mention}: WOM tenure rank verified but "
-                    "Discord Member role is missing; Trial Member retained"
-                )
-                continue
-
-            try:
-                if member_role not in member.roles:
-                    await member.add_roles(
-                        member_role,
-                        reason=(
-                            "Novus WOM verified trial graduation to "
-                            f"{verified_rank}"
-                        ),
-                    )
-
-                # Member has been granted (or was already present) before
-                # removing the Trial Member role. Never revoke Member.
-                await member.remove_roles(
-                    trial_role,
-                    reason=(
-                        "Novus WOM verified full-member tenure rank "
-                        f"{verified_rank}"
-                    ),
-                )
-                cleaned.append(
-                    f"- {member.mention}: promoted to Member; "
-                    f"removed `{trial_role.name}` (WOM `{verified_rank}`)"
-                )
-                logger.info(
-                    "Novus trial graduation guild=%s discord=%s rank=%s",
-                    guild.id, member.id, verified_rank,
-                )
-            except discord.Forbidden:
-                failed.append(
-                    f"- {member.mention}: Trial graduation blocked by "
-                    "Discord permission/role hierarchy; Member never removed"
-                )
-            except Exception:
-                logger.exception(
-                    "Novus Trial Member graduation failed for %s (%s)",
-                    member, member.id,
-                )
-                failed.append(
-                    f"- {member.mention}: unexpected trial graduation error; "
-                    "Member never removed"
-                )
-
-        return {
-            "cleaned": cleaned,
-            "failed": failed,
-            "role_missing": False,
-        }
+            match=roster.get(linked.get(member.id))
+            rank=str((match or {}).get("role") or "").strip().casefold()
+            has_member=any(r.id==CANONICAL_ROLE_IDS["member"] for r in member.roles)
+            if has_member:
+                result["review"].append(f"⚠️ {member.mention}: Member and Trial Member both present. Confirm approval and reconcile roles.")
+            elif rank in NOVUS_TENURE_ROLES:
+                result["review"].append(f"⚠️ {member.mention}: WOM {rank.title()} • Discord Trial Member. Confirm completed application before /approve.")
+        return result
 
     # ========================================================
     # /TRIALS
@@ -5609,6 +5508,8 @@ class TasksCog(commands.Cog):
                     )
                 )
 
+            if trial_cleanup_result.get("review"):
+                response+="\n\n**Trial Membership Review**\n"+"\n".join(trial_cleanup_result["review"])
             await notice(interaction, True, 
                 response[:1950],
                 ephemeral=True
@@ -5829,6 +5730,7 @@ class TasksCog(commands.Cog):
                 []
             )
         )
+        trial_reviews=trial_cleanup_result.get("review",[])
         staff_updates = []
         duplicate_cleanups = []
         missing_join_dates = []
@@ -6140,9 +6042,7 @@ class TasksCog(commands.Cog):
             for rank, role_id in c.fetchall():
                 role = guild.get_role(role_id)
                 if (
-                    rank and rank.strip().casefold() in NOVUS_TENURE_ROLES
-                    and role is not None and role.id not in PROTECTED_NON_TENURE_ROLE_IDS
-                    and role.name.strip().casefold() == rank.strip().casefold()
+                    rank and is_mapped_tenure_role(guild,rank.strip().casefold(),role)
                 ):
                     mapped_tenure_ids.add(role.id)
             flagged = member_ids_without_tenure(guild.members, mapped_tenure_ids, report_role_changes)
@@ -6248,6 +6148,7 @@ class TasksCog(commands.Cog):
             account_updates,
             inactive_member_cleanups,
             inactive_trial_cleanups,
+            trial_reviews,
             due_today_promotions,
             overdue_promotions,
             staff_updates,
@@ -6323,6 +6224,10 @@ class TasksCog(commands.Cog):
                     )[:1024],
                     inline=False
                 )
+
+            if trial_reviews:
+                embed.add_field(name=f"Trial Membership Review ({len(trial_reviews)})",
+                                value="\n".join(trial_reviews)[:1024],inline=False)
 
             if automatic_promotions:
                 embed.add_field(

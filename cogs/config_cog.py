@@ -21,7 +21,7 @@ from tenure_history import cumulative_effective_join
 from rsn_spelling import resolve as resolve_rsn_spelling
 from cogs.tasks_cog import (
     TENURE_RANK_ORDER, tenure_eligible_at, get_membership_joined_at,
-    NOVUS_TRIAL_WOM_RANKS, nickname_change_confirmed,
+    NOVUS_TRIAL_WOM_RANKS, nickname_change_confirmed, has_verifiable_wom_roster,
 )
 from typing import List
 
@@ -1314,12 +1314,9 @@ class ConfigCog(commands.Cog):
             "history_aliases": {},
         }
 
-        if not isinstance(
-            memberships,
-            list
-        ):
+        if not has_verifiable_wom_roster(data):
             result["error"] = (
-                "Wise Old Man returned an invalid clan roster."
+                "Wise Old Man returned an invalid or incomplete clan roster."
             )
             return result
 

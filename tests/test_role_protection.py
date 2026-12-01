@@ -7,6 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from novus_roles import ROLE_IDS
 from cogs.tasks_cog import (
     TasksCog,
     MODERATOR_ROLE_ID,
@@ -92,8 +93,8 @@ class TrialGraduationTests(unittest.IsolatedAsyncioTestCase):
             "CREATE TABLE links (guild_id INTEGER, discord_id INTEGER, "
             "rsn TEXT, wom_id INTEGER, dm_notifications_on INTEGER)"
         )
-        self.trial = role("Trial Member", 10)
-        self.member_role = role("Member", 20)
+        self.trial = role("Trial Member", ROLE_IDS["trial member"])
+        self.member_role = role("Member", ROLE_IDS["member"])
         self.user = SimpleNamespace(
             id=2, mention="<@2>", roles=[self.trial],
             add_roles=AsyncMock(), remove_roles=AsyncMock(),
@@ -120,21 +121,13 @@ class TrialGraduationTests(unittest.IsolatedAsyncioTestCase):
             "role": rank,
         }
 
-    async def test_graduation_grants_member_before_removing_trial(self):
+    async def test_wom_rank_requires_staff_review_not_graduation(self):
         self.link()
-        order = []
-
-        async def add(*args, **kwargs):
-            order.append(("add", args[0].name))
-
-        async def remove(*args, **kwargs):
-            order.append(("remove", args[0].name))
-
-        self.user.add_roles.side_effect = add
-        self.user.remove_roles.side_effect = remove
-        result = await self.run_cleanup([self.wom(rank="duellist")])
-        self.assertEqual(order, [("add", "Member"), ("remove", "Trial Member")])
-        self.assertEqual(len(result["cleaned"]), 1)
+        result=await self.run_cleanup([self.wom(rank="duellist")])
+        self.user.add_roles.assert_not_awaited()
+        self.user.remove_roles.assert_not_awaited()
+        self.assertIn("/approve",result["review"][0])
+        self.assertEqual(result["cleaned"],[])
 
     async def test_no_graduation_on_missing_wom_member_or_wrong_id(self):
         self.link()
@@ -165,16 +158,13 @@ class TrialGraduationTests(unittest.IsolatedAsyncioTestCase):
         await self.run_cleanup([self.wom(rank="squire")])
         self.user.remove_roles.assert_not_awaited()
 
-    async def test_existing_member_only_removes_trial(self):
+    async def test_existing_member_and_trial_requires_staff_reconciliation(self):
         self.link()
         self.user.roles.append(self.member_role)
-        result = await self.run_cleanup([self.wom(rank="inquisitor")])
+        result=await self.run_cleanup([self.wom(rank="inquisitor")])
         self.user.add_roles.assert_not_awaited()
-        self.user.remove_roles.assert_awaited_once()
-        self.assertIs(
-            self.user.remove_roles.await_args.args[0], self.trial
-        )
-        self.assertEqual(len(result["cleaned"]), 1)
+        self.user.remove_roles.assert_not_awaited()
+        self.assertIn("both present",result["review"][0])
 
 
 class RoleEngineProtectionTests(unittest.IsolatedAsyncioTestCase):
