@@ -1,0 +1,330 @@
+"""Persistent Raid Elder evaluation, scoped to private MEE6 tickets."""
+import asyncio
+import json
+import logging
+import re
+from contextlib import closing
+import discord
+from discord.ext import commands, tasks
+from cogs.ticket_access_cog import GUILD_ID, MEE6_ID, is_staff, reminder_db
+from cogs.ticket_introduction import RAID_ELDER, metadata, opening
+
+logger = logging.getLogger("WOMBot")
+TEMPLATES = {"tob": ("Theatre of Blood", (
+    ("Maiden", ("Proper spec procedure*", "Maintains DPS without unnecessary tick loss", "Correct positioning / spawn control", "Avoids unnecessary drains", "Understands stacking / skipping procedure*", "Understands role-specific responsibilities*")),
+    ("Bloat", ("Proper spec procedure*", "Correct movement / pathing", "Proper flinch timing", "Understands tick-eating procedure*", "Avoids unnecessary damage / deaths")),
+    ("Nylocas", ("Proper spec procedure*", "Understands assigned rotation", "Maintains correct attack timing", "Good cleanup / awareness", "Correct prayer and weapon switching", "Handles role-specific responsibilities correctly")),
+    ("Sotetseg", ("Proper spec procedure*", "Correct maze procedure / pathing", "Minimal unnecessary tick loss", "Correct positioning after maze", "Proper Vengeance usage*", "Understands backup responsibilities*")),
+    ("Xarpus", ("Correct exhumed procedure", "Proper spec procedure*", "Maintains correct attack cycle", "Correct movement / pathing", "Understands advanced patterns where applicable*")),
+    ("Verzik", ("Understands and executes P1 correctly", "P2 movement / attack timing", "Avoids unnecessary tick loss", "Understands reds procedure*", "Proper tanking / positioning*", "P3 movement / attack timing", "Handles role-specific mechanics correctly", "Maintains awareness during specials")),
+    ("General", ("Maintains appropriate DPS throughout the raid", "Proper brewing / stat restoration", "Correct gear switching", "Understands current Novus strategies", "Communicates mechanics clearly while teaching", "Recognizes and corrects learner mistakes appropriately", "Demonstrates strong overall raid awareness")),
+))}
+RATINGS = {"1":"✅ Proficient","0.5":"⚠️ Needs improvement","0":"❌ Not proficient","na":"N/A"}
+SYMBOLS = {"1":"✅","0.5":"⚠️","0":"❌","na":"N/A"}
+DECISIONS = ("Approve","Additional Trial","Do Not Approve")
+APPROVAL = (
+    "Congratulations! Your application to become a **Raid Elder** has been approved.\n\n"
+    "As a Raid Elder, you are expected to remain current with the strategies and metas for the raid formats you teach.\n\n"
+    "Ensure your instruction aligns with our raid guides and the standards established by the Novus Raid Academy. If strategies evolve or a guide requires updating, bring it to staff for review.\n\n"
+    "Thank you for contributing your knowledge and experience to our community.\n\nWelcome to the **Raid Elder** team!"
+)
+SCORING = ("✅ = 1 point · ⚠️ = 0.5 · ❌ = 0 · N/A = excluded\n"
+           "Points earned ÷ applicable criteria × 100\n\n"
+           "**90%+** Approve · **80% to below 90%** Additional Trial · **Below 80%** Do Not Approve\n"
+           "Significant deficiencies in role-specific mechanics, Verzik or teaching may override the score.")
+
+def criteria(raid):
+    return [(section,item.rstrip("*"),item.endswith("*")) for section,items in TEMPLATES[raid][1] for item in items]
+
+def requested_raids(content):
+    m=re.search(r"(?im)^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?Raids?\s+You\s+Wish\s+to\s+Teach[ \t]*:[ \t]*(?:\*\*)?[ \t]*(?:\n[ \t]*)?([^\n]+)",content or "")
+    if not m:
+        return []
+    answer=m.group(1).casefold().strip()
+    answer=re.sub(r"\b(?:hard\s*mode|hm)\s+(?:tob|theat(?:re|er) of blood)\b|\b(?:tob|theat(?:re|er) of blood)\s+(?:hard\s*mode|hm)\b","",answer)
+    if re.search(r"\b(?:not|no|except|excluding)\b",answer):
+        return []
+    return ["tob"] if re.search(r"\b(?:tob|theat(?:re|er)\s+of\s+blood)\b",answer) else []
+
+def tally(raid, values):
+    items=criteria(raid)
+    if set(values)!={str(i) for i in range(len(items))}:
+        return None
+    if any(v not in RATINGS or (v=="na" and not items[int(i)][2]) for i,v in values.items()):
+        return None
+    count=sum(v!="na" for v in values.values())
+    points=sum(float(v) for v in values.values() if v!="na")
+    pct=points*100/count
+    recommendation=DECISIONS[0] if points*100>=90*count else DECISIONS[1] if points*100>=80*count else DECISIONS[2]
+    return points,count,pct,recommendation
+
+def marker(raid):
+    return "Novus Sync | Raid Elder rubric | "+raid
+
+def rubric(raid):
+    title,groups=TEMPLATES[raid]
+    e=discord.Embed(title="NOVUS | Raid Elder Trial Report",color=0xDA373C,description=f"**{title}**\n\nIf selected for a trial teaching run, staff will evaluate you using these {len(criteria(raid))} criteria. N/A is available only where indicated.")
+    for section,items in groups:
+        e.add_field(name=section.upper(),value="\n".join("• "+item.rstrip("*")+(" (N/A allowed)" if item.endswith("*") else "") for item in items),inline=False)
+    e.add_field(name="SCORING",value=SCORING,inline=False)
+    e.set_footer(text=marker(raid))
+    return e
+
+def eligible(channel):
+    return isinstance(channel,discord.TextChannel) and channel.guild.id==GUILD_ID and channel.category_id==RAID_ELDER and not channel.permissions_for(channel.guild.default_role).view_channel
+
+async def owner(channel):
+    if not eligible(channel):
+        return None
+    data=metadata(channel.topic)
+    if not data:
+        return None
+    async for msg in channel.history(limit=30,oldest_first=True):
+        if msg.author.id==MEE6_ID and opening(msg):
+            if not any(str(getattr(i,"label","")).strip().casefold()=="close" and not getattr(i,"disabled",True) for row in msg.components for i in row.children):
+                return None
+            member=channel.guild.get_member(data[2]) or await channel.guild.fetch_member(data[2])
+            if not member.bot and channel.permissions_for(member).view_channel and channel.permissions_for(member).send_messages:
+                return member
+            return None
+    return None
+
+def record(channel,raid):
+    with closing(reminder_db()) as conn:
+        row=conn.execute("SELECT applicant,rubric_id,ratings,decision,report_id,details FROM elder_eval WHERE channel_id=? AND raid=?",(channel,raid)).fetchone()
+    if not row:
+        return None
+    return dict(applicant=row[0],rubric_id=row[1],ratings=json.loads(row[2]),decision=row[3],report_id=row[4],details=json.loads(row[5] or "{}"))
+
+async def deny(i,message):
+    if i.response.is_done():
+        await i.followup.send(message,ephemeral=True)
+    else:
+        await i.response.send_message(message,ephemeral=True)
+
+def staff(i):
+    return eligible(i.channel) and isinstance(i.user,discord.Member) and is_staff(i.user)
+
+class Start(discord.ui.View):
+    def __init__(self,cog,raid):
+        super().__init__(timeout=None)
+        self.cog,self.raid=cog,raid
+        b=discord.ui.Button(label="Start / Resume Evaluation",style=discord.ButtonStyle.primary,custom_id="novus:elder:start:"+raid)
+        b.callback=self.start
+        self.add_item(b)
+    async def start(self,i):
+        if not staff(i):
+            return await deny(i,"Only Novus staff can evaluate applicants.")
+        await i.response.defer(ephemeral=True)
+        async with self.cog.lock:
+            r=record(i.channel_id,self.raid)
+            applicant=await owner(i.channel)
+            if not r or not applicant or applicant.id!=r["applicant"] or i.message.id!=r["rubric_id"]:
+                return await deny(i,"This is not an active Raid Elder evaluation.")
+            if r["decision"]:
+                return await deny(i,"This evaluation is already finalized. Staff can review the posted result.")
+            v=Editor(self.cog,self.raid,i.channel_id,i.user.id,0)
+            await i.followup.send(embed=v.embed(),view=v,ephemeral=True)
+
+class Editor(discord.ui.View):
+    def __init__(self,cog,raid,channel,user,page):
+        super().__init__(timeout=900)
+        self.cog,self.raid,self.channel,self.user,self.page=cog,raid,channel,user,page
+        self.items=criteria(raid)
+        self.pages=(len(self.items)+3)//4
+        self.values=record(channel,raid)["ratings"]
+        for row,index in enumerate(range(page*4,min(page*4+4,len(self.items)))):
+            section,label,na=self.items[index]
+            menu=discord.ui.Select(placeholder=f"{section}: {label}"[:100],row=row,options=[
+                discord.SelectOption(label=title,value=value,default=self.values.get(str(index))==value)
+                for value,title in RATINGS.items() if value!="na" or na])
+            async def rate(i,idx=index,m=menu):
+                async with self.cog.lock:
+                    r=record(self.channel,self.raid)
+                    if not r or r["decision"]:
+                        return await deny(i,"Evaluation already finalized.")
+                    values=r["ratings"]
+                    values[str(idx)]=m.values[0]
+                    with closing(reminder_db()) as conn,conn:
+                        conn.execute("UPDATE elder_eval SET ratings=? WHERE channel_id=? AND raid=? AND decision IS NULL",(json.dumps(values),self.channel,self.raid))
+                    await self.render(i,self.page)
+            menu.callback=rate
+            self.add_item(menu)
+        for label,delta in (("Previous",-1),("Next",1)):
+            b=discord.ui.Button(label=label,row=4,style=discord.ButtonStyle.secondary,disabled=not 0<=page+delta<self.pages)
+            async def nav(i,change=delta):
+                await self.render(i,self.page+change)
+            b.callback=nav
+            self.add_item(b)
+        b=discord.ui.Button(label="Review & Finalize",row=4,style=discord.ButtonStyle.success,disabled=tally(raid,self.values) is None)
+        b.callback=self.finish
+        self.add_item(b)
+    async def interaction_check(self,i):
+        if not staff(i) or i.user.id!=self.user or i.channel_id!=self.channel:
+            await deny(i,"This is a private staff evaluation.")
+            return False
+        return True
+    def embed(self):
+        e=discord.Embed(title="NOVUS | Staff Evaluation",color=0x55C9E9,description=f"**{TEMPLATES[self.raid][0]}** · Page {self.page+1}/{self.pages}\n**{len(self.values)}/{len(self.items)}** rated. Progress saves automatically.")
+        for index in range(self.page*4,min(self.page*4+4,len(self.items))):
+            section,label,_=self.items[index]
+            e.add_field(name=f"{index+1}. {section}",value=label+"\n**"+RATINGS.get(self.values.get(str(index)),"Not rated")+"**",inline=False)
+        score=tally(self.raid,self.values)
+        if score:
+            e.add_field(name="Calculated recommendation",value=f"{score[0]:g}/{score[1]} · {score[2]:.2f}% · {score[3]}",inline=False)
+        return e
+    async def render(self,i,page):
+        v=Editor(self.cog,self.raid,self.channel,self.user,page)
+        await i.response.edit_message(embed=v.embed(),view=v)
+        self.stop()
+    async def finish(self,i):
+        r=record(self.channel,self.raid)
+        score=tally(self.raid,r["ratings"]) if r and not r["decision"] else None
+        if not score:
+            return await deny(i,"Rate every criterion first.")
+        await i.response.send_modal(Review(self.cog,self.raid,self.channel,r["ratings"],score))
+
+class Review(discord.ui.Modal,title="Raid Elder Final Review"):
+    role=discord.ui.TextInput(label="Role evaluated / KC / raid experience",max_length=200)
+    raiders=discord.ui.TextInput(label="Raiders (names)",required=False,max_length=200)
+    strengths=discord.ui.TextInput(label="Strengths",style=discord.TextStyle.paragraph,required=False,max_length=700)
+    improvements=discord.ui.TextInput(label="Areas for improvement / encounter notes",style=discord.TextStyle.paragraph,required=False,max_length=900)
+    decision=discord.ui.TextInput(label="Final decision (confirm or override)",max_length=40)
+    def __init__(self,cog,raid,channel,values,score):
+        super().__init__()
+        self.cog,self.raid,self.channel,self.values,self.score=cog,raid,channel,values,score
+        self.decision.default=score[3]
+    async def on_submit(self,i):
+        if not staff(i) or i.channel_id!=self.channel:
+            return await deny(i,"Only staff may finalize evaluations.")
+        decision=next((d for d in DECISIONS if d.casefold()==self.decision.value.strip().casefold()),None)
+        if not decision:
+            return await deny(i,"Use Approve, Additional Trial, or Do Not Approve.")
+        if decision=="Approve" and self.score[3]!="Approve":
+            return await deny(i,"Approval requires a score of at least 90%.")
+        if decision!=self.score[3] and not self.improvements.value.strip():
+            return await deny(i,"Explain the overridden recommendation in the improvement notes.")
+        details={"role":self.role.value,"raiders":self.raiders.value,"strengths":self.strengths.value,"improvements":self.improvements.value,"evaluator":i.user.id}
+        await i.response.send_message(f"**{self.score[2]:.2f}%** · {decision}\nConfirm to publish the completed report and, if approved, the acceptance message.",view=Confirm(self.cog,self.raid,self.channel,i.user.id,self.values,decision,details),ephemeral=True)
+
+class Confirm(discord.ui.View):
+    def __init__(self,cog,raid,channel,user,values,decision,details):
+        super().__init__(timeout=600)
+        self.cog,self.raid,self.channel,self.user,self.values,self.decision,self.details=cog,raid,channel,user,values,decision,details
+    @discord.ui.button(label="Confirm Final Decision",style=discord.ButtonStyle.success)
+    async def confirm(self,i,button):
+        if not staff(i) or i.channel_id!=self.channel or i.user.id!=self.user:
+            return await deny(i,"Only the reviewing staff member can confirm.")
+        await i.response.defer(ephemeral=True)
+        async with self.cog.lock:
+            r=record(self.channel,self.raid)
+            applicant=await owner(i.channel)
+            if not r or r["decision"] or r["ratings"]!=self.values or not applicant or applicant.id!=r["applicant"]:
+                return await deny(i,"Evaluation changed or ticket closed. Resume and review again.")
+            details=dict(self.details,test=is_staff(applicant))
+            with closing(reminder_db()) as conn,conn:
+                conn.execute("UPDATE elder_eval SET decision=?,details=? WHERE channel_id=? AND raid=? AND decision IS NULL",(self.decision,json.dumps(details),self.channel,self.raid))
+            await self.cog.publish(i.channel,self.raid)
+            await i.followup.send("Final decision recorded and report published." if not details["test"] else "Test decision recorded and test report published. No actual approval or role change.",ephemeral=True)
+            self.stop()
+
+class ElderCog(commands.Cog):
+    def __init__(self,bot):
+        self.bot=bot
+        self.lock=asyncio.Lock()
+        with closing(reminder_db()) as conn,conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS elder_eval (channel_id INTEGER, raid TEXT, applicant INTEGER NOT NULL, rubric_id INTEGER NOT NULL, ratings TEXT NOT NULL DEFAULT '{}', decision TEXT, report_id INTEGER, details TEXT, PRIMARY KEY(channel_id,raid))")
+        for raid in TEMPLATES:
+            bot.add_view(Start(self,raid))
+        self.recover.start()
+    def cog_unload(self):
+        self.recover.cancel()
+    async def deliver(self,channel,raid,applicant):
+        if record(channel.id,raid):
+            return
+        msg=None
+        async for m in channel.history(limit=100):
+            if m.author.id==self.bot.user.id and any(e.footer.text==marker(raid) for e in m.embeds):
+                msg=m
+                break
+        if not msg:
+            msg=await channel.send(embed=rubric(raid),view=Start(self,raid),allowed_mentions=discord.AllowedMentions.none())
+        with closing(reminder_db()) as conn,conn:
+            conn.execute("INSERT OR IGNORE INTO elder_eval(channel_id,raid,applicant,rubric_id) VALUES (?,?,?,?)",(channel.id,raid,applicant.id,msg.id))
+        logger.info("Raid Elder rubric delivered channel=%s raid=%s",channel.id,raid)
+    async def publish(self,channel,raid):
+        r=record(channel.id,raid)
+        if not r or not r["decision"] or r["report_id"]:
+            return
+        score=tally(raid,r["ratings"])
+        d=r["details"]
+        prefix="TEST | " if d.get("test") else ""
+        tag=f"Novus Sync | Elder result | {channel.id}:{raid}"
+        existing=None
+        async for m in channel.history(limit=100):
+            if m.author.id==self.bot.user.id and any(e.footer.text==tag for e in m.embeds):
+                existing=m
+                break
+        if not existing:
+            e=discord.Embed(title="NOVUS | "+prefix+"Raid Elder Trial Result",color=0x248046 if r["decision"]=="Approve" else 0xDA373C,
+                description=f"**{TEMPLATES[raid][0]}**\nApplicant: <@{r['applicant']}>\nEvaluator: <@{d['evaluator']}>\nRole / KC: {d['role']}\nRaiders: {d['raiders'] or 'Not specified'}\n\n**{score[0]:g}/{score[1]} · {score[2]:.2f}%**\nCalculated recommendation: {score[3]}\n**Final decision: {r['decision']}**")
+            index=0
+            for section,items in TEMPLATES[raid][1]:
+                lines=[]
+                for item in items:
+                    lines.append(SYMBOLS[r["ratings"][str(index)]]+" "+item.rstrip("*"))
+                    index+=1
+                e.add_field(name=section.upper(),value="\n".join(lines),inline=False)
+            e.add_field(name="Strengths",value=d["strengths"] or "None recorded",inline=False)
+            e.add_field(name="Areas for improvement / notes",value=d["improvements"] or "None recorded",inline=False)
+            e.set_footer(text=tag)
+            embeds=[e]
+            if r["decision"]=="Approve":
+                embeds.append(discord.Embed(title="NOVUS | "+prefix+"Raid Elder Application Accepted",description=("**Test preview only.**\n\n" if d.get("test") else "")+APPROVAL,color=0x248046))
+            existing=await channel.send(embeds=embeds,allowed_mentions=discord.AllowedMentions.none())
+        with closing(reminder_db()) as conn,conn:
+            conn.execute("UPDATE elder_eval SET report_id=? WHERE channel_id=? AND raid=?",(existing.id,channel.id,raid))
+        logger.info("Raid Elder result published channel=%s raid=%s decision=%s test=%s",channel.id,raid,r["decision"],d.get("test"))
+    async def scan(self,channel,message=None):
+        if not eligible(channel):
+            return
+        async with self.lock:
+            applicant=await owner(channel)
+            if not applicant:
+                return
+            if message:
+                messages=[message]
+            else:
+                messages=[m async for m in channel.history(limit=80)]
+            for m in messages:
+                if m.author.id==applicant.id and not m.author.bot:
+                    for raid in requested_raids(m.content):
+                        await self.deliver(channel,raid,applicant)
+            for raid in TEMPLATES:
+                await self.publish(channel,raid)
+    @commands.Cog.listener()
+    async def on_message(self,m):
+        if not m.author.bot and eligible(m.channel) and requested_raids(m.content):
+            try:
+                await self.scan(m.channel,m)
+            except Exception:
+                logger.exception("Raid Elder delivery failed channel=%s",m.channel.id)
+    @commands.Cog.listener()
+    async def on_message_edit(self,before,after):
+        await self.on_message(after)
+    @tasks.loop(minutes=3)
+    async def recover(self):
+        guild=self.bot.get_guild(GUILD_ID)
+        if guild:
+            for channel in guild.text_channels:
+                if eligible(channel):
+                    try:
+                        await self.scan(channel)
+                    except Exception:
+                        logger.exception("Raid Elder recovery failed channel=%s",channel.id)
+    @recover.before_loop
+    async def ready(self):
+        await self.bot.wait_until_ready()
+
+async def setup(bot):
+    await bot.add_cog(ElderCog(bot))
