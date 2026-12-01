@@ -20,7 +20,7 @@ from novus_progress import load_progress_emojis, style_progress
 
 ET=ZoneInfo("America/New_York")
 logger=logging.getLogger("WOMBot")
-LINK="https://discord.com/channels/1532817291048124466/1537889319220551753/1565523333762785311"
+LINK="https://discord.com/channels/1532817291048124466/1537889319220551753/1577123551306186765"
 TITLE="✦ Novus Trial Member Progress"
 REVIEW_LINK=f"[**Apply for Full Membership**]({LINK})"
 OLD_REVIEW_LINK=f"[**Apply for Staff Review**]({LINK})"
