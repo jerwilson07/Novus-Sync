@@ -6,7 +6,7 @@ import re
 from contextlib import closing
 import discord
 from discord.ext import commands, tasks
-from cogs.ticket_access_cog import GUILD_ID, MEE6_ID, is_staff, reminder_db
+from cogs.ticket_access_cog import GUILD_ID, is_staff, reminder_db
 from cogs.ticket_introduction import RAID_ELDER, metadata, opening
 
 logger = logging.getLogger("WOMBot")
@@ -80,7 +80,9 @@ async def owner(channel):
     if not data:
         return None
     async for msg in channel.history(limit=30,oldest_first=True):
-        if msg.author.id==MEE6_ID and opening(msg):
+        # Custom-branded MEE6 uses a different bot identity. Require the same
+        # verified private ticket metadata and original controls as ticket naming.
+        if opening(msg) and 0 <= (msg.created_at-channel.created_at).total_seconds() <= 600:
             if not any(str(getattr(i,"label","")).strip().casefold()=="close" and not getattr(i,"disabled",True) for row in msg.components for i in row.children):
                 return None
             member=channel.guild.get_member(data[2]) or await channel.guild.fetch_member(data[2])
@@ -291,6 +293,8 @@ class ElderCog(commands.Cog):
         async with self.lock:
             applicant=await owner(channel)
             if not applicant:
+                if message:
+                    logger.info("Raid Elder application detected but ticket opener not verified channel=%s",channel.id)
                 return
             if message:
                 messages=[message]
@@ -325,6 +329,7 @@ class ElderCog(commands.Cog):
     @recover.before_loop
     async def ready(self):
         await self.bot.wait_until_ready()
+        logger.info("Raid Elder listener ready message_content=%s",self.bot.intents.message_content)
 
 async def setup(bot):
     await bot.add_cog(ElderCog(bot))
