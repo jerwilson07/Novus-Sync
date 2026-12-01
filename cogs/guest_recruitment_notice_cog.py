@@ -1,0 +1,81 @@
+"""One-time staff-requested guest recruitment message, without mass mentions."""
+import datetime as dt
+import logging
+import sqlite3
+from contextlib import closing
+
+import discord
+from discord.ext import commands, tasks
+from novus_roles import GUILD_ID
+
+logger = logging.getLogger("WOMBot")
+KEY = "guest-recruitment-20261201-v1"
+APP_CHANNEL = 1537889319220551753
+APP_MESSAGE = 1565523333762785311
+REQUESTED = dt.datetime(2026,12,1,tzinfo=dt.timezone.utc)
+
+class GuestRecruitmentNotice(commands.Cog):
+    def __init__(self,bot):
+        self.bot=bot
+        with closing(sqlite3.connect("wom_multi.db",timeout=15)) as c,c:
+            c.execute("CREATE TABLE IF NOT EXISTS guest_recruitment_deliveries (key TEXT PRIMARY KEY, channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL)")
+        self.deliver.start()
+
+    def cog_unload(self):
+        self.deliver.cancel()
+
+    @tasks.loop(minutes=5)
+    async def deliver(self):
+        try:
+            with closing(sqlite3.connect("wom_multi.db",timeout=15)) as c:
+                if c.execute("SELECT 1 FROM guest_recruitment_deliveries WHERE key=?",(KEY,)).fetchone():
+                    self.deliver.stop()
+                    return
+            guild=self.bot.get_guild(GUILD_ID)
+            if not guild or not guild.me:
+                return
+            guests=[ch for ch in guild.text_channels if ch.name=="guest-chat"]
+            verify=[ch for ch in guild.text_channels if ch.name=="welcome-and-verify"]
+            app=guild.get_channel(APP_CHANNEL)
+            if len(guests)!=1 or len(verify)!=1 or not isinstance(app,discord.TextChannel):
+                logger.warning("Guest recruitment notice withheld: channel mapping not unique")
+                return
+            channel=guests[0]
+            perms=channel.permissions_for(guild.me)
+            if not (perms.send_messages and perms.read_message_history):
+                return
+            await app.fetch_message(APP_MESSAGE)
+            text=(
+                "## ✦ Interested in Joining Novus?\n\n"
+                "Whether you're here to hang out or looking for a long-term PvM clan, we encourage you to get involved!\n\n"
+                "**Account Verification**\n"
+                f"• [Verify your RuneScape account](https://discord.com/channels/{guild.id}/{verify[0].id}) to get started.\n\n"
+                "**Membership Applications**\n"
+                "• Use `!reqs` to view our membership requirements.\n"
+                "• Don't quite meet the requirements? We offer alternative trial pathways to help you get there.\n"
+                f"• [Apply for Membership](https://discord.com/channels/{guild.id}/{APP_CHANNEL}/{APP_MESSAGE})\n\n"
+                "Feel free to reach out to staff with any questions!"
+            )
+            msg=None
+            async for candidate in channel.history(limit=100,after=REQUESTED):
+                if candidate.author.id==self.bot.user.id and candidate.content==text:
+                    msg=candidate
+                    break
+            if msg is None:
+                msg=await channel.send(text,allowed_mentions=discord.AllowedMentions.none(),suppress_embeds=True)
+            confirmed=await channel.fetch_message(msg.id)
+            if confirmed.author.id!=self.bot.user.id or confirmed.content!=text:
+                raise RuntimeError("Guest recruitment notice readback mismatch")
+            with closing(sqlite3.connect("wom_multi.db",timeout=15)) as c,c:
+                c.execute("INSERT OR IGNORE INTO guest_recruitment_deliveries VALUES (?,?,?)",(KEY,channel.id,msg.id))
+            logger.info("Guest recruitment notice confirmed channel=%s message=%s",channel.id,msg.id)
+            self.deliver.stop()
+        except Exception:
+            logger.exception("Guest recruitment notice not confirmed")
+
+    @deliver.before_loop
+    async def ready(self):
+        await self.bot.wait_until_ready()
+
+async def setup(bot):
+    await bot.add_cog(GuestRecruitmentNotice(bot))
