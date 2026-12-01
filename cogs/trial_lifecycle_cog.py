@@ -89,11 +89,11 @@ class ReviewView(discord.ui.View):
         super().__init__(timeout=None)
         self.cog = cog
         self.extend.disabled = self.conclude.disabled = disabled
-        if url:
+        if url and url!=LINK:
             extend,conclude=self.extend,self.conclude
             self.remove_item(extend)
             self.remove_item(conclude)
-            self.add_item(discord.ui.Button(label="Review Application" if url!=LINK else "Application Panel",url=url,row=0))
+            self.add_item(discord.ui.Button(label="Review Application",url=url,row=0))
             self.add_item(extend)
             self.add_item(conclude)
 
@@ -264,7 +264,7 @@ class TrialLifecycleCog(commands.Cog):
 
     def review_embed(self,guild,member,row,progress_line):
         deadline=store.parse(row["deadline"])
-        embed=discord.Embed(title=f"{STATUS_WARNING} Trial Expired",description=member.mention,
+        embed=discord.Embed(title=f"{STATUS_WARNING} Trial Expiring",description=member.mention,
                             color=discord.Color.gold(),timestamp=utcnow())
         embed.add_field(name="Pathway",value=PATHS[row["pathway"]],inline=True)
         embed.add_field(name="Deadline",value=deadline_tag(deadline),inline=True)
@@ -289,19 +289,49 @@ class TrialLifecycleCog(commands.Cog):
             if msg.author.id!=self.bot.user.id or not msg.embeds:
                 continue
             old=msg.embeds[0]
-            if old.title==embed.title and old.description==embed.description and old.footer.text==FOOTER and any(f.name=="Deadline" and f.value==deadline_tag(store.parse(row["deadline"])) for f in old.fields):
+            if old.title in (embed.title,f"{STATUS_WARNING} Trial Expired") and old.description==embed.description and old.footer.text==FOOTER and any(f.name=="Deadline" and f.value==deadline_tag(store.parse(row["deadline"])) for f in old.fields):
                 store.patch(row,staff_message=msg.id)
                 return
         roles=[guild.get_role(r) for r in STAFF_MENTIONS]
         roles=[r for r in roles if r]
         url=await self.application_url(guild,member)
-        if url==LINK:
-            embed.add_field(name="Application",value="No open application ticket found. Member can use the regular application panel.",inline=False)
         msg=await channel.send(" ".join(r.mention for r in roles),embed=embed,
                                view=ReviewView(self,url),
                                allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False))
         store.patch(row,staff_message=msg.id)
         logger.info("Trial expiration review delivered episode=%s member=%s message=%s",row["episode_id"],member.id,msg.id)
+
+    async def refresh_staff_review_layout(self,guild,member,row):
+        """Update existing open review in place; no additional staff ping."""
+        if not row["staff_message"] or row["decision"]:
+            return
+        channel=guild.get_channel(MOD_CHAT_ID)
+        if not isinstance(channel,discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            return
+        with closing(store.db()) as c,c:
+            c.execute("CREATE TABLE IF NOT EXISTS trial_staff_layout_revisions (message_id INTEGER PRIMARY KEY)")
+            if c.execute("SELECT 1 FROM trial_staff_layout_revisions WHERE message_id=?",(row["staff_message"],)).fetchone():
+                return
+        message=await channel.fetch_message(row["staff_message"])
+        if message.author.id!=self.bot.user.id or not message.embeds:
+            return
+        embed=message.embeds[0].copy()
+        if (embed.footer.text!=FOOTER or embed.description!=member.mention
+                or embed.title not in (f"{STATUS_WARNING} Trial Expired",f"{STATUS_WARNING} Trial Expiring")):
+            return
+        url=await self.application_url(guild,member)
+        embed.title=f"{STATUS_WARNING} Trial Expiring"
+        for i in reversed(range(len(embed.fields))):
+            if embed.fields[i].name=="Application" and "No open application ticket found" in embed.fields[i].value:
+                embed.remove_field(i)
+        await message.edit(embed=embed,view=ReviewView(self,url),allowed_mentions=discord.AllowedMentions.none())
+        confirmed=await channel.fetch_message(message.id)
+        if (not confirmed.embeds or confirmed.embeds[0].title!=embed.title
+                or any(getattr(button,"url",None)==LINK for action_row in confirmed.components for button in action_row.children)):
+            raise RuntimeError("Trial review layout readback mismatch")
+        with closing(store.db()) as c,c:
+            c.execute("INSERT OR IGNORE INTO trial_staff_layout_revisions VALUES (?)",(message.id,))
+        logger.info("Trial staff review layout updated message=%s",message.id)
 
     async def followup(self,guild,row):
         channel=guild.get_channel(MOD_CHAT_ID)
@@ -456,6 +486,8 @@ class TrialLifecycleCog(commands.Cog):
                 await self.post_review(guild,member,row,line or "")
                 store.mark_dirty()
             row=store.event(eid,deadline)
+            if row["staff_message"]:
+                await self.refresh_staff_review_layout(guild,member,row)
             if row["staff_message"] and not row["followup"] and now>=deadline+dt.timedelta(hours=48):
                 # Give staff a full 48 hours from the actual review delivery,
                 # including when this feature first discovers an old deadline.
