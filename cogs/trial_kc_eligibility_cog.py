@@ -1,7 +1,6 @@
 """Trial pathway classification and RPP progress; KC eligibility appears in the consolidated trial report."""
 import asyncio
 import datetime as dt
-import calendar
 import json
 import time
 import logging
@@ -20,7 +19,8 @@ from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress
 from novus_logging import check, notice, STATUS_X, STATUS_WARNING
 from cogs.application_cog import GUILD, CATEGORY, TEST_CHANNEL, RAIDS, EXTRAS, APPLICATION_OPTIONS, DETAILS_TITLES, extract, primary_name, is_staff, trial_vouch_records
-from cogs.vouches_cog import is_trial
+from cogs.vouches_cog import is_trial, get_vouches
+from trial_policy import kc_qualification, trial_deadline, RPP_GUIDANCE, KC_GUIDANCE, RAID_TRIAL_DAYS, PATHWAY_NAMES, REQUIRED_VOUCHES
 
 logger = logging.getLogger("WOMBot")
 HUB = TRIAL_HUB_ID
@@ -51,12 +51,6 @@ def initialize():
             episode_id INTEGER PRIMARY KEY, checked_at TEXT NOT NULL, payload TEXT NOT NULL)""")
         conn.execute("""CREATE TABLE IF NOT EXISTS trial_kc_weeks (
             week TEXT PRIMARY KEY, checked_at TEXT NOT NULL)""")
-
-def kc_qualification(values):
-    total = sum(v for _, key in RAIDS if type(v := values.get(key)) is int and v >= 0)
-    special = any(type(v := values.get(key)) is int and v >= 1 for _, key in EXTRAS)
-    return total, ("200+ total raid KC" if total >= 200 else
-                   "100+ raid KC + Inferno/Colosseum" if total >= 100 and special else None)
 
 def rpp_benchmark_icon(kc, minimum, upper):
     """Status of KC benchmark only; mentor and CA evidence remain separate."""
@@ -101,17 +95,6 @@ def rpp_display_fields(values, progress, parsed, *, profile_missing=False):
 def add_rpp_display_fields(embed, values, progress, parsed, *, profile_missing=False):
     for name,value,inline in rpp_display_fields(values,progress,parsed,profile_missing=profile_missing):
         embed.add_field(name=name,value=value,inline=inline)
-
-def trial_deadline(started, pathway):
-    if started is None or pathway not in ("kc", "rpp", "raidtrial"):
-        return None
-    local = started.astimezone(ET)
-    if pathway == "raidtrial":
-        return local + dt.timedelta(days=14)
-    month = local.month % 12 + 1
-    year = local.year + (local.month == 12)
-    return local.replace(year=year, month=month,
-                         day=min(local.day, calendar.monthrange(year, month)[1]))
 
 def episode(member_id):
     with closing(db()) as conn:
@@ -191,7 +174,7 @@ class TrialKCEligibilityCog(commands.Cog):
             except (ValueError,TypeError,AttributeError):
                 snapshot_label="Timestamp unavailable"
             embed.add_field(name="Data & Next Steps",value=f"WOM snapshot: {snapshot_label}. Update WOM and sync RuneProfile after completing tasks.\n"+
-                (f"{check()} Automated benchmarks met. Submit proof for staff review." if all_kc and all_ca else "Use !rpp for the full guide. Staff approval and manual proof remain required."),inline=False)
+                (f"{check()} Automated benchmarks met. Submit proof for staff review." if all_kc and all_ca else "`!rpp` Full guide • `!reqs` Membership requirements. Manual proof and staff approval required."),inline=False)
             embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
             embed.set_footer(text="Novus Sync - Raid Prep Program")
             from cogs.trial_progress_cog import LINK
@@ -215,7 +198,7 @@ class TrialKCEligibilityCog(commands.Cog):
     @app_commands.choices(pathway=[
         app_commands.Choice(name="KC Progression", value="kc"),
         app_commands.Choice(name="Raid Prep Program", value="rpp"),
-        app_commands.Choice(name="Raid Trial (3 vouches)", value="raidtrial"),
+        app_commands.Choice(name=f"{PATHWAY_NAMES['raidtrial']} ({REQUIRED_VOUCHES} vouches)", value="raidtrial"),
     ])
     @app_commands.describe(start_date="Optional verified Trial Member role assignment date (YYYY-MM-DD, Eastern)")
     async def trialpathway(self, interaction: discord.Interaction, member: discord.Member, pathway: app_commands.Choice[str], start_date: str = ""):
@@ -286,7 +269,7 @@ class TrialKCEligibilityCog(commands.Cog):
             previous = conn.execute("""SELECT MAX(ended_at) FROM trial_analytics_episodes
                 WHERE guild_id=? AND discord_id=? AND episode_id<?""",
                 (GUILD,member.id,row["episode_id"])).fetchone()[0]
-        cutoff = started - dt.timedelta(days=14)
+        cutoff = started - dt.timedelta(days=RAID_TRIAL_DAYS)
         if previous:
             cutoff = max(cutoff,dt.datetime.fromisoformat(previous))
         for mid, staff_id, sent_at in events:
@@ -551,7 +534,7 @@ class TrialKCEligibilityCog(commands.Cog):
                         "You've been switched to the **Raid Prep Program (RPP)**. "
                         "Your existing KC and completed CAs carry over.\n"
                         f"**New deadline:** <t:{int(deadline.timestamp())}:D>\n"
-                        "Use `!rpp` for program details and proof requirements, and `!reqs` for full membership requirements."
+                        "Use `!rpp` for requirements, `/rpp` for personal progress and `!reqs` for membership requirements."
                     )
                     notice_msg=None
                     async for candidate in hub.history(limit=100,after=dt.datetime.fromisoformat(done[4])-dt.timedelta(seconds=1)):
@@ -566,7 +549,7 @@ class TrialKCEligibilityCog(commands.Cog):
                             c.execute("INSERT OR IGNORE INTO trial_pathway_hub_notices VALUES (?,?)",(key,notice_msg.id))
                         logger.info("SirGrotesque RPP hub notice confirmed message=%s episode=%s",notice_msg.id,eid)
         if not done[6]:
-            text=f"**Novus Trial Pathway Updated**\nStaff have moved you to the Raid Prep Program (RPP), giving you a more structured route to full membership. Your new deadline is <t:{int(deadline.timestamp())}:D>. Existing progress counts. Please review the RPP requirements and contact staff for mentor guidance."
+            text=f"**Novus Trial Pathway Updated**\nStaff have moved you to the Raid Prep Program (RPP), giving you a more structured route to full membership. Your new deadline is <t:{int(deadline.timestamp())}:D>. Existing progress counts. `!rpp` Requirements • `/rpp` My progress • `!reqs` Membership requirements. Contact staff for mentor guidance."
             try:
                 dm=await member.create_dm()
                 sent=False
@@ -792,7 +775,7 @@ class TrialKCEligibilityCog(commands.Cog):
                     lines=[f"{check()} {name}" for _,name in new]
                     if deadline:
                         lines.append(f"Trial deadline: <t:{int(deadline.timestamp())}:D>")
-                    lines.append("Submit any remaining recorded proof in your Raid Prep Word document. Mentor verification and staff approval are still required.")
+                    lines.append("Submit remaining proof in your Raid Prep Word document. Mentor/staff review required.\n"+RPP_GUIDANCE)
                     title="✦ Novus RPP • Progress Update"
                     if any(k=="review" for k,_ in new):
                         title="✦ Novus RPP • Ready for Mentor Review"
@@ -869,14 +852,8 @@ class TrialKCEligibilityCog(commands.Cog):
                 if deadline:
                     entry["days_remaining"] = (deadline.date()-dt.datetime.now(ET).date()).days
                 if pathway == "raidtrial":
-                    rows, legacy = trial_vouch_records(member.id)
-                    entry["vouches"] = len(rows)
-                    entry["vouches_legacy"] = legacy
-                    if start:
-                        from cogs.vouches_cog import get_vouches
-                        entry["vouches"] = sum(1 for record in get_vouches(GUILD,member.id)
-                            if start <= dt.datetime.fromisoformat(record[3].replace("Z","+00:00")) <= deadline)
-                        entry["vouches_legacy"] = False
+                    entry["vouches"] = len(get_vouches(GUILD,member.id,(row["episode_id"],start,deadline))) if row and start and deadline else None
+                    entry["vouches_legacy"] = not bool(row and start and deadline)
                 elif pathway in ("kc","rpp"):
                     payload = await self.wom_payload(member)
                     if payload:

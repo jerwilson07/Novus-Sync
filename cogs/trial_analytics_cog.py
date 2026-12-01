@@ -14,6 +14,7 @@ from discord.ext import commands, tasks
 from novus_roles import ROLE_IDS, canonical_role_names
 from common import WOM_API_KEY, sanitize_rsn
 from cogs.application_cog import GUILD, primary_name, cape_experience, EXTRAS
+from trial_policy import REQUIRED_VOUCHES
 
 logger = logging.getLogger("WOMBot")
 DB = "wom_multi.db"
@@ -121,7 +122,7 @@ def begin(member_id, rsn, wom_id, source):
 
 def vouch_metrics(row):
     with closing(db()) as conn:
-        records = conn.execute("SELECT voucher_id, created_at FROM trial_vouches WHERE guild_id=? AND trial_member_id=? ORDER BY created_at", (GUILD,row["discord_id"])).fetchall()
+        records = conn.execute("SELECT voucher_id, created_at FROM trial_vouches WHERE guild_id=? AND trial_member_id=? AND episode_id IN (0,?) ORDER BY created_at", (GUILD,row["discord_id"],row["episode_id"])).fetchall()
     start = dt.datetime.fromisoformat(row["started_at"])
     valid = {}
     for voucher, stamp in records:
@@ -134,7 +135,7 @@ def vouch_metrics(row):
         except (TypeError, ValueError):
             continue
     times = sorted(valid.values())
-    return len(times), times[2].isoformat() if len(times)>=3 else None
+    return len(times), times[REQUIRED_VOUCHES-1].isoformat() if len(times)>=REQUIRED_VOUCHES else None
 
 def record_progress(row):
     count, third = vouch_metrics(row)
@@ -145,7 +146,7 @@ def record_progress(row):
 def close_episode(row, outcome, source):
     count, third = vouch_metrics(row)
     if outcome == "promoted":
-        outcome = "passed" if count >= 3 else "promoted_unconfirmed"
+        outcome = "passed" if count >= REQUIRED_VOUCHES else "promoted_unconfirmed"
     with closing(db()) as conn, conn:
         conn.execute("UPDATE trial_analytics_episodes SET ended_at=?, outcome=?, outcome_source=?, vouch_count=?, first_three_at=? WHERE episode_id=? AND ended_at IS NULL", (now(),outcome,source,count,third,row["episode_id"]))
     logger.info("Trial analytics closed episode=%s discord=%s outcome=%s vouches=%s", row["episode_id"],row["discord_id"],outcome,count)

@@ -18,22 +18,14 @@ from discord.ext import commands, tasks
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress
-from cogs.vouches_cog import get_vouches, add_vouch_feedback, REQUIRED_VOUCHES, is_trial
+from cogs.vouches_cog import get_vouches, add_vouch_feedback, is_trial, active_vouch_window
+from trial_policy import RAIDS, EXTRAS, STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, RAID_TRIAL_DAYS, TRIAL_MONTHS, PATHWAY_NAMES, TRIAL_REQUIREMENTS, KC_GUIDANCE, RPP_GUIDANCE, STAFF_RAID_GUIDANCE
 
 logger = logging.getLogger("WOMBot")
 GUILD = GUILD_ID
 CATEGORY = APPLICATION_CATEGORY_ID
 TEST_CHANNEL = 1575015372502081546
 STAFF = STAFF_IDS
-RAIDS = (
-    ("CoX", "chambers_of_xeric"),
-    ("CoX CM", "chambers_of_xeric_challenge_mode"),
-    ("ToB", "theatre_of_blood"),
-    ("ToB HM", "theatre_of_blood_hard_mode"),
-    ("ToA Expert", "tombs_of_amascut_expert"),
-    ("TFA", "the_fractured_archive"),
-)
-EXTRAS = (("Inferno", "tzkal_zuk"), ("Colosseum", "sol_heredit"))
 TRIAL_REFERENCE = (
     ("Doom of Mokhaiotl", "doom_of_mokhaiotl"),
     ("Phosani's Nightmare", "phosanis_nightmare"),
@@ -269,7 +261,7 @@ PATHWAYS = {
     "raidtrial": "Raid Trial completed (3 member vouches)",
 }
 
-TRIAL_OFFER_PATHWAYS = {"kc":"KC Progression","rpp":"Raid Prep Program","raidtrial":"Raid Trial (3 member vouches)"}
+TRIAL_OFFER_PATHWAYS = PATHWAY_NAMES
 
 def trial_offer(channel_id,report_id):
     with closing(db()) as conn:
@@ -489,7 +481,7 @@ def applicant_ca_context(values, evidence):
     cape=any(type(values.get(k)) is int and values[k]>0 for _,k in EXTRAS)
     cape_known=cape or all(type(values.get(k)) is int and values[k]>=0 for _,k in EXTRAS)
     raid_total=sum(values.get(k) or 0 for _,k in RAIDS)
-    target=100 if cape else 200
+    target=ALTERNATE_RAID_KC if cape else STANDARD_RAID_KC
     remaining=max(0,target-raid_total)
     kc_remaining=sum(max(0,s["minimum"]-s["kc"]) for s in progress["kc"] if s["kc"] is not None)
     ca_remaining=progress["ca_total"]-progress["ca_completed"]
@@ -544,11 +536,11 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     incomplete = any(values.get(key) is None for _, key in RAIDS)
     special = any((values.get(key) or 0) >= 1 for _, key in EXTRAS)
     special_unknown = any(values.get(key) is None for _, key in EXTRAS)
-    standard = total >= 200
-    alternative = total >= 100 and special
-    target = 100 if special and not standard else 200
+    standard = total >= STANDARD_RAID_KC
+    alternative = total >= ALTERNATE_RAID_KC and special
+    target = ALTERNATE_RAID_KC if special and not standard else STANDARD_RAID_KC
     qualified = standard or alternative
-    uncertain = not qualified and (incomplete or (total >= 100 and special_unknown))
+    uncertain = not qualified and (incomplete or (total >= ALTERNATE_RAID_KC and special_unknown))
     total_indicator = f"{check()} " if qualified else ("" if uncertain else "✖️ ")
     vouch_ready = trial is not None and trial["count"] is not None and trial["count"] >= REQUIRED_VOUCHES
     if standard or alternative:
@@ -599,7 +591,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         def pathway_status(passed, unknown=False):
             return f"{check()}" if passed else ("Pending verification" if unknown else "✖️")
         count = trial["count"]
-        vouches = "Unavailable • staff review" if count is None else f"{(check()+' ') if vouch_ready else ''}{count}/{REQUIRED_VOUCHES} unique vouches"
+        vouches = "Not verified / assigned" if count is None else f"{(check()+' ') if vouch_ready else ''}{count}/{REQUIRED_VOUCHES} unique vouches"
         graduation = (
             f"**Raid Trial:** {vouches}\n"
             f"**200+ total raid KC:** {pathway_status(standard, incomplete)}\n"
@@ -615,7 +607,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         direct = "Unverified" if uncertain else "Not met"
         assessment = f"**Direct Entry:** {direct}\n{guide}"
         if trial is None:
-            assessment += "\n**KC / RPP Trial:** 1 month\n**Raid Trial:** 3 vouches / 2 weeks"
+            assessment += f"\n**KC / RPP Trial:** {TRIAL_MONTHS} month\n**Raid Trial:** {REQUIRED_VOUCHES} vouches / {RAID_TRIAL_DAYS//7} weeks"
         embed.add_field(name="Pathway Assessment",value=assessment,inline=False)
     if not qualified and trial is None:
         trial_rows = "\n".join(
@@ -801,9 +793,9 @@ class TrialOfferChoice(LoggedView):
         self.origin=origin
 
     @discord.ui.select(placeholder="Select trial pathway (grants Trial Member)",options=[
-        discord.SelectOption(label="KC Progression",value="kc",description="1 month to meet requirements"),
-        discord.SelectOption(label="Raid Prep Program",value="rpp",description="1 month to complete RPP"),
-        discord.SelectOption(label="Raid Trial",value="raidtrial",description="2 weeks to obtain 3 member vouches"),
+        discord.SelectOption(label=PATHWAY_NAMES["kc"],value="kc",description=f"{TRIAL_MONTHS} month to meet requirements"),
+        discord.SelectOption(label=PATHWAY_NAMES["rpp"],value="rpp",description=f"{TRIAL_MONTHS} month to complete RPP"),
+        discord.SelectOption(label=PATHWAY_NAMES["raidtrial"],value="raidtrial",description=f"{RAID_TRIAL_DAYS//7} weeks • {REQUIRED_VOUCHES} unique vouches"),
     ])
     async def choose(self,interaction,select):
         if interaction.user.id!=self.actor_id:
@@ -1014,8 +1006,8 @@ class ApplicationCog(commands.Cog):
         if not is_trial(member):
             return None
         try:
-            rows, legacy = trial_vouch_records(applicant_id)
-            return {"count": len(rows), "legacy": legacy}
+            window=await active_vouch_window(self.bot,channel.guild,member)
+            return {"count":len(get_vouches(GUILD,applicant_id,window)) if window else None,"legacy":False}
         except sqlite3.Error:
             logger.exception("Trial vouch lookup failed applicant=%s", applicant_id)
             return {"count": None, "legacy": True}
@@ -1035,7 +1027,12 @@ class ApplicationCog(commands.Cog):
             if not is_trial(member):
                 await notice(interaction, True, "This applicant is not a current Trial Member.", ephemeral=True)
                 return
-            rows, legacy = trial_vouch_records(member.id)
+            window=await active_vouch_window(self.bot,channel.guild,member)
+            if not window:
+                await notice(interaction,True,"No verified active Raid Trial. Check the assigned pathway.",ephemeral=True)
+                return
+            rows=get_vouches(GUILD,member.id,window)
+            legacy=False
             embed = discord.Embed(title="✦ Novus Trial Vouches", description=f"**Trial Member:** {member.mention}", color=discord.Color.green() if len(rows)>=REQUIRED_VOUCHES else discord.Color.blurple())
             embed.add_field(name="Vouch Progress", value=f"**{len(rows)}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
             add_vouch_feedback(embed, rows)
@@ -1053,7 +1050,7 @@ class ApplicationCog(commands.Cog):
         result=dict(payload)
         values=result.get("values",{})
         total=sum(values.get(k) or 0 for _,k in RAIDS)
-        if not include_qualified and (total>=200 or (total>=100 and any((values.get(k) or 0)>0 for _,k in EXTRAS))):
+        if not include_qualified and (total>=STANDARD_RAID_KC or (total>=ALTERNATE_RAID_KC and any((values.get(k) or 0)>0 for _,k in EXTRAS))):
             return result
         rp=self.bot.get_cog("RuneProfileCog")
         name=primary_name(result.get("name"))
@@ -1776,7 +1773,7 @@ class ApplicationCog(commands.Cog):
         if notice_id:
             return
         deadline=trial_deadline(datetime.datetime.fromisoformat(episode["started_at"]),pathway)
-        requirements={"kc":"Meet the direct-entry KC requirements within 1 month.","rpp":"Complete the Raid Prep Program within 1 month.","raidtrial":"Obtain 3 unique member vouches by raiding with Novus members within 2 weeks."}
+        requirements=TRIAL_REQUIREMENTS
         text=f"<@{did}>\n**Trial membership granted**\n**Pathway:** {TRIAL_OFFER_PATHWAYS[pathway]}\n**Deadline:** <t:{int(deadline.timestamp())}:D>\n{requirements[pathway]}\nVisit <#1544747251983843349> for trial progress and next steps. Gear requirements still need to be verified before full membership."
         sent=None
         async for candidate in channel.history(limit=None,after=report):
@@ -1845,7 +1842,7 @@ class ApplicationCog(commands.Cog):
                     values = (payload or {}).get("values", {})
                     total = sum(values.get(key) or 0 for _, key in RAIDS)
                     special = any((values.get(key) or 0) >= 1 for _, key in EXTRAS)
-                    valid = total >= 200 if pathway == "standard" else total >= 100 and special
+                    valid = total >= STANDARD_RAID_KC if pathway == "standard" else total >= ALTERNATE_RAID_KC and special
                     if not valid:
                         await notice(interaction, True, "WOM does not confirm the selected pathway. Refresh stats or select a genuinely completed manual pathway.", ephemeral=True)
                         return
@@ -1862,7 +1859,11 @@ class ApplicationCog(commands.Cog):
                         if not is_trial(member):
                             await notice(interaction, True, "The Raid Trial pathway requires a current Trial Member. Choose another completed pathway.", ephemeral=True)
                             return
-                        rows, legacy = trial_vouch_records(applicant_id)
+                        window=await active_vouch_window(self.bot,channel.guild,member)
+                        if not window:
+                            await notice(interaction,True,"A verified active Raid Trial is required for this pathway.",ephemeral=True)
+                            return
+                        rows=get_vouches(GUILD,applicant_id,window)
                         if len(rows) < REQUIRED_VOUCHES:
                             await notice(interaction, True, f"Only {len(rows)}/{REQUIRED_VOUCHES} vouches recorded for this trial. Wait for more vouches or select another completed pathway.", ephemeral=True)
                             return

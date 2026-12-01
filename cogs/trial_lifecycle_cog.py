@@ -17,7 +17,7 @@ from cogs.vouches_cog import is_trial, get_vouches, REQUIRED_VOUCHES
 
 logger = logging.getLogger("WOMBot")
 FOOTER = "Novus Sync - Trial Management"
-PATHS = {"raidtrial":"Raid Trial", "kc":"KC Progression", "rpp":"Raid Prep Program"}
+from trial_policy import PATHWAY_NAMES as PATHS, RPP_GUIDANCE, RAID_GUIDANCE, KC_GUIDANCE
 STAFF_MENTIONS = (ROLE_IDS["council"],ROLE_IDS["moderator"],ROLE_IDS["trial moderator"])
 
 def utcnow():
@@ -31,17 +31,10 @@ def staff(member):
 
 
 def vouch_count(guild_id,member_id,start,deadline,now):
-    if not start or not deadline:
+    current=episode(member_id)
+    if not current or not start or not deadline:
         return None
-    vouchers=set()
-    for record in get_vouches(guild_id,member_id):
-        try:
-            when=dt.datetime.fromisoformat(record[3].replace("Z","+00:00"))
-            if start<=when<=min(deadline,now):
-                vouchers.add(record[0])
-        except (TypeError,ValueError,AttributeError):
-            continue
-    return len(vouchers)
+    return len(get_vouches(guild_id,member_id,(current["episode_id"],start,deadline),now))
 
 def personalized_instruction(pathway,line,ready,due,count=None):
     """Use only verified progress; never imply a missing-data value is zero."""
@@ -52,10 +45,10 @@ def personalized_instruction(pathway,line,ready,due,count=None):
         word="vouch" if remaining==1 else "vouches"
         action=(" Contact staff about an extension before earning further vouches." if due else
                 " Continue raiding with Novus members who can submit a vouch using `/vouch` after observing your performance.")
-        return (f"\n**{count}/{REQUIRED_VOUCHES} required vouches received.** You need **{remaining} more {word}** to fulfill your Raid Trial requirements."+action+"\nOnce complete, use the existing membership application for staff review.",False)
+        return (f"\n**{count}/{REQUIRED_VOUCHES} required vouches received.** You need **{remaining} more {word}** to fulfill your Raid Trial requirements."+action+"\nOnce complete, apply for staff review. `!raidtrial` Guide • `/vouch` Member vouches.",False)
     if pathway=="rpp" and ready:
         if line and "Automated RPP benchmarks met" in line:
-            return ("\n"+check()+" Automated RPP KC and CA benchmarks are met. Submit mentor/recorded proof with your application for staff review.",True)
+            return ("\n"+check()+" Automated RPP benchmarks met. Submit mentor/recorded proof for staff review. `/rpp` My progress • `!rpp` Requirements.",True)
         if line and "Standard KC requirements met" in line:
             return ("\n"+check()+" Standard KC requirements are met. You may apply for alternate-pathway consideration; RPP itself still requires mentor/recorded proof.",True)
     if ready:
@@ -81,7 +74,7 @@ def personalized_instruction(pathway,line,ready,due,count=None):
                 details.append(f"{boss}: {int(low)-int(kc)} more KC to minimum")
             elif high and int(kc)<int(high):
                 details.append(f"{boss}: {kc}/{low}-{high} KC (mentor review)")
-        return ("\n"+"\n".join(details)+"\nMentor/recorded proof is still required. Use `!rpp` to review your remaining objectives."+(" Contact staff about an extension." if due else ""),False)
+        return ("\n"+"\n".join(details)+"\nMentor/recorded proof is still required. Use `/rpp` for your progress and `!rpp` for requirements."+(" Contact staff about an extension." if due else ""),False)
     return ("\n"+STATUS_WARNING+" Current progress could not be verified. Staff will review your progress and contact you about next steps.",False)
 
 class ReviewView(discord.ui.View):

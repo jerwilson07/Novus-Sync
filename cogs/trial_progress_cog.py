@@ -14,6 +14,7 @@ from novus_roles import ROLE_IDS
 from cogs.application_cog import GUILD,EXTRAS,RAIDS
 from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB,rpp_benchmark_icon
 from cogs.vouches_cog import is_trial,get_vouches
+from trial_policy import STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, PATHWAY_NAMES, KC_GUIDANCE, RPP_GUIDANCE, RAID_GUIDANCE
 from cogs.tasks_cog import COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID
 from novus_logging import check
 from novus_progress import load_progress_emojis, style_progress
@@ -90,7 +91,7 @@ def rpp_review_text(progress,payload,now):
     return f"**Automated RPP benchmarks met**\n{REVIEW_LINK} with mentor/recorded proof."
 
 def raidtrial_review_text(vouch_count):
-    if vouch_count>=3:
+    if vouch_count>=REQUIRED_VOUCHES:
         return f"**Vouch requirement met**\n{REVIEW_LINK}"
     return None
 
@@ -148,21 +149,13 @@ class TrialProgressCog(commands.Cog):
         end=deadline_text(deadline,now)
         current_ca=None
         if pathway=="raidtrial":
-            if not start:
+            if not (eid and start and deadline):
                 detail="▫️ Vouch period unverified"
             else:
-                vouchers=set()
-                for rec in get_vouches(GUILD,member.id):
-                    try:
-                        stamp=dt.datetime.fromisoformat(rec[3].replace("Z","+00:00"))
-                        if start<=stamp and (not deadline or stamp<=deadline):
-                            vouchers.add(rec[0])
-                    except (TypeError,ValueError):
-                        continue
-                n=len(vouchers)
-                detail=f"{bar(n,3,3)} **{n}/3 vouches**"
-                if n<3:
-                    detail+=f" • {3-n} remaining"
+                n=len(get_vouches(GUILD,member.id,(eid,start,deadline),now))
+                detail=f"{bar(n,REQUIRED_VOUCHES,REQUIRED_VOUCHES)} **{n}/{REQUIRED_VOUCHES} vouches**"
+                if n<REQUIRED_VOUCHES:
+                    detail+=f" • {REQUIRED_VOUCHES-n} remaining"
                 review=raidtrial_review_text(n)
                 if review:
                     detail+=f"\n{check()} {review}"
@@ -174,7 +167,7 @@ class TrialProgressCog(commands.Cog):
                 vals=payload["values"]
                 total,_=kc_qualification(vals)
                 cape=any(type(vals.get(key)) is int and vals[key]>0 for _,key in EXTRAS)
-                target=100 if cape else 200
+                target=ALTERNATE_RAID_KC if cape else STANDARD_RAID_KC
                 known=any(type(vals.get(key)) is int for _,key in RAIDS)
                 detail=f"{bar(total,target)} **{total:,}/{target} raid KC**" if known else "▫️ Raid KC unverified"
                 if known and total<target:
@@ -455,13 +448,16 @@ class TrialProgressCog(commands.Cog):
                 return
             if not verified_members and not (force and existing):
                 return True
-            headings={"kc":"KC Progression","rpp":"Raid Prep Program","raidtrial":"Raid Trial","unknown":"Pending Classification"}
+            headings={**PATHWAY_NAMES,"unknown":"Pending Classification"}
             content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"
             if not verified_members:
                 content+="\nNo active trials.\n"
             for key,entries in sections.items():
                 if entries:
                     content+=f"\n### {headings[key]}\n"+"\n\n".join(entries)+"\n"
+            guidance=[g for key,g in (("kc",KC_GUIDANCE),("rpp",RPP_GUIDANCE),("raidtrial",RAID_GUIDANCE)) if sections.get(key)]
+            if guidance:
+                content+="\n-# "+" • ".join(guidance)+"\n"
             content+=f"\n{footer}"
             content=style_progress(content,self.progress_emojis)
             # Don't truncate member mentions or progress. Rare larger reports

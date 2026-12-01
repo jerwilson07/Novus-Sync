@@ -4,6 +4,8 @@ import datetime
 import logging
 import os
 import sqlite3
+from contextlib import closing
+from trial_policy import REQUIRED_VOUCHES, RAID_GUIDANCE, STAFF_RAID_GUIDANCE
 
 import discord
 from novus_logging import check, notice
@@ -22,7 +24,6 @@ TRIAL_MOD_ROLE_ID = ROLE_IDS["trial moderator"]
 STAFF_ROLE_IDS = (COUNCIL_ROLE_ID, MODERATOR_ROLE_ID, TRIAL_MOD_ROLE_ID)
 NOVUS_MOD_CHAT_CHANNEL_ID = MOD_CHAT_ID
 DB_FILE = "wom_multi.db"
-REQUIRED_VOUCHES = 3
 
 
 def is_staff(member: discord.Member) -> bool:
@@ -47,110 +48,116 @@ def is_eligible_voucher(member: discord.Member) -> bool:
     )
 
 
-def init_vouch_tables() -> None:
-    conn = sqlite3.connect(DB_FILE)
+def init_vouch_tables():
+    """Preserve historical rows; allow the same voucher on a later trial."""
+    with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn,conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""CREATE TABLE IF NOT EXISTS trial_vouches (
+            guild_id INTEGER NOT NULL, trial_member_id INTEGER NOT NULL,
+            voucher_id INTEGER NOT NULL, submitted_by_id INTEGER NOT NULL,
+            comment TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+            episode_id INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(guild_id,trial_member_id,voucher_id,episode_id))""")
+        if "episode_id" not in {r[1] for r in conn.execute("PRAGMA table_info(trial_vouches)")}:
+            conn.execute("ALTER TABLE trial_vouches RENAME TO trial_vouches_legacy_migration")
+            conn.execute("""CREATE TABLE trial_vouches (
+                guild_id INTEGER NOT NULL, trial_member_id INTEGER NOT NULL,
+                voucher_id INTEGER NOT NULL, submitted_by_id INTEGER NOT NULL,
+                comment TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+                episode_id INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(guild_id,trial_member_id,voucher_id,episode_id))""")
+            conn.execute("""INSERT INTO trial_vouches
+                SELECT guild_id,trial_member_id,voucher_id,submitted_by_id,comment,created_at,0
+                FROM trial_vouches_legacy_migration""")
+            conn.execute("DROP TABLE trial_vouches_legacy_migration")
+        conn.execute("""CREATE TABLE IF NOT EXISTS trial_vouch_notifications (
+            guild_id INTEGER NOT NULL, trial_member_id INTEGER NOT NULL, notified_at TEXT NOT NULL,
+            PRIMARY KEY(guild_id,trial_member_id))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS trial_vouch_episode_notifications (
+            guild_id INTEGER NOT NULL, trial_member_id INTEGER NOT NULL, episode_id INTEGER NOT NULL,
+            notified_at TEXT NOT NULL, PRIMARY KEY(guild_id,trial_member_id,episode_id))""")
+
+def parse_stamp(value):
     try:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS trial_vouches (
-                guild_id INTEGER NOT NULL,
-                trial_member_id INTEGER NOT NULL,
-                voucher_id INTEGER NOT NULL,
-                submitted_by_id INTEGER NOT NULL,
-                comment TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                PRIMARY KEY (guild_id, trial_member_id, voucher_id)
-            )
-            """
-        )
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS trial_vouch_notifications (
-                guild_id INTEGER NOT NULL,
-                trial_member_id INTEGER NOT NULL,
-                notified_at TEXT NOT NULL,
-                PRIMARY KEY (guild_id, trial_member_id)
-            )
-            """
-        )
-        conn.commit()
-    finally:
-        conn.close()
+        stamp=datetime.datetime.fromisoformat(value.replace("Z","+00:00"))
+        return stamp if stamp.tzinfo else stamp.replace(tzinfo=datetime.timezone.utc)
+    except (ValueError,TypeError,AttributeError):
+        return None
 
+def _window_rows(conn,guild_id,trial_id,window,now=None):
+    eid,start,deadline=window
+    end=min(deadline,now or datetime.datetime.now(datetime.timezone.utc))
+    rows=conn.execute("""SELECT voucher_id,submitted_by_id,comment,created_at
+        FROM trial_vouches WHERE guild_id=? AND trial_member_id=? AND episode_id IN (0,?)
+        ORDER BY created_at,voucher_id""",(guild_id,trial_id,eid)).fetchall()
+    unique={}
+    for row in rows:
+        stamp=parse_stamp(row[3])
+        if stamp and start<=stamp<=end:
+            unique.setdefault(row[0],row)
+    return list(unique.values())
 
-def get_vouches(guild_id: int, trial_id: int) -> list[tuple]:
-    conn = sqlite3.connect(DB_FILE)
-    try:
-        return conn.execute(
-            """
-            SELECT voucher_id, submitted_by_id, comment, created_at
-            FROM trial_vouches
-            WHERE guild_id = ? AND trial_member_id = ?
-            ORDER BY created_at ASC, voucher_id ASC
-            """,
-            (guild_id, trial_id),
-        ).fetchall()
-    finally:
-        conn.close()
+def get_vouches(guild_id,trial_id,window=None,now=None):
+    """Unscoped reads are historical only; live decisions pass a verified window."""
+    with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn:
+        if window:
+            return _window_rows(conn,guild_id,trial_id,window,now)
+        return conn.execute("""SELECT voucher_id,submitted_by_id,comment,created_at
+            FROM trial_vouches WHERE guild_id=? AND trial_member_id=?
+            ORDER BY created_at,voucher_id""",(guild_id,trial_id)).fetchall()
 
+async def active_vouch_window(bot,guild,member):
+    if not is_trial(member):
+        return None
+    tc=bot.get_cog("TrialKCEligibilityCog")
+    if not tc:
+        return None
+    from cogs.trial_kc_eligibility_cog import episode
+    before=episode(member.id)
+    if not before:
+        return None
+    pathway,start,deadline=await tc.trial_timing(guild,member)
+    after=episode(member.id)
+    if (pathway!="raidtrial" or not start or not deadline or not after
+            or after["episode_id"]!=before["episode_id"]):
+        return None
+    return after["episode_id"],start,deadline
 
-def record_vouch(guild_id: int, trial_id: int, voucher_id: int,
-                 submitter_id: int, comment: str) -> bool:
-    """Return False for an already recorded voucher (even after bot restarts)."""
-    conn = sqlite3.connect(DB_FILE)
-    try:
+def record_vouch(guild_id,trial_id,voucher_id,submitter_id,comment,window,now=None):
+    eid,start,deadline=window
+    now=now or datetime.datetime.now(datetime.timezone.utc)
+    if not start<=now<=deadline:
+        return False
+    with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn,conn:
+        conn.execute("BEGIN IMMEDIATE")
+        active=conn.execute("""SELECT 1 FROM trial_analytics_episodes
+            WHERE episode_id=? AND guild_id=? AND discord_id=? AND ended_at IS NULL""",
+            (eid,guild_id,trial_id)).fetchone()
+        if not active or any(row[0]==voucher_id for row in _window_rows(conn,guild_id,trial_id,window,now)):
+            return False
         try:
-            conn.execute(
-                """
-                INSERT INTO trial_vouches (
-                    guild_id, trial_member_id, voucher_id,
-                    submitted_by_id, comment, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    guild_id, trial_id, voucher_id, submitter_id, comment,
-                    datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                ),
-            )
-            conn.commit()
+            conn.execute("""INSERT INTO trial_vouches
+                (guild_id,trial_member_id,voucher_id,submitted_by_id,comment,created_at,episode_id)
+                VALUES (?,?,?,?,?,?,?)""",(guild_id,trial_id,voucher_id,submitter_id,comment,now.isoformat(),eid))
         except sqlite3.IntegrityError:
             return False
         return True
-    finally:
-        conn.close()
 
+def has_been_notified(guild_id,trial_id,window):
+    eid,start,deadline=window
+    with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn:
+        if conn.execute("""SELECT 1 FROM trial_vouch_episode_notifications
+            WHERE guild_id=? AND trial_member_id=? AND episode_id=?""",(guild_id,trial_id,eid)).fetchone():
+            return True
+        legacy=conn.execute("""SELECT notified_at FROM trial_vouch_notifications
+            WHERE guild_id=? AND trial_member_id=?""",(guild_id,trial_id)).fetchone()
+        stamp=parse_stamp(legacy[0]) if legacy else None
+        return bool(stamp and start<=stamp<=deadline)
 
-def has_been_notified(guild_id: int, trial_id: int) -> bool:
-    conn = sqlite3.connect(DB_FILE)
-    try:
-        return conn.execute(
-            """
-            SELECT 1 FROM trial_vouch_notifications
-            WHERE guild_id = ? AND trial_member_id = ?
-            """,
-            (guild_id, trial_id),
-        ).fetchone() is not None
-    finally:
-        conn.close()
-
-
-def mark_notified(guild_id: int, trial_id: int) -> None:
-    conn = sqlite3.connect(DB_FILE)
-    try:
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO trial_vouch_notifications (
-                guild_id, trial_member_id, notified_at
-            ) VALUES (?, ?, ?)
-            """,
-            (
-                guild_id, trial_id,
-                datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            ),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+def mark_notified(guild_id,trial_id,window):
+    with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn,conn:
+        conn.execute("INSERT OR IGNORE INTO trial_vouch_episode_notifications VALUES (?,?,?,?)",
+            (guild_id,trial_id,window[0],datetime.datetime.now(datetime.timezone.utc).isoformat()))
 
 
 def formatted_vouches(rows: list[tuple], limit: int = 10) -> str:
@@ -260,11 +267,11 @@ class VouchesCog(commands.Cog):
             return False
         return True
 
-    async def notify_if_ready(self, guild: discord.Guild, trial: discord.Member) -> str:
+    async def notify_if_ready(self, guild: discord.Guild, trial: discord.Member, window) -> str:
         """Send exactly one staff review alert once 3 distinct vouches exist."""
         async with self._notify_lock:
-            rows = get_vouches(guild.id, trial.id)
-            if len(rows) < REQUIRED_VOUCHES or has_been_notified(guild.id, trial.id):
+            rows = get_vouches(guild.id, trial.id, window)
+            if len(rows) < REQUIRED_VOUCHES or has_been_notified(guild.id, trial.id, window):
                 return "already_notified" if len(rows) >= REQUIRED_VOUCHES else "pending"
 
             channel = self.staff_channel(guild)
@@ -283,7 +290,7 @@ class VouchesCog(commands.Cog):
                 timestamp=datetime.datetime.now(datetime.timezone.utc),
             )
             embed.add_field(name="Vouch Progress", value=f"{check()} **{len(rows)}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
-            embed.add_field(name="Application Status", value="Vouch requirement met\nStaff approval pending", inline=False)
+            embed.add_field(name="Application Status", value=f"Vouch requirement met • Staff approval pending\n{STAFF_RAID_GUIDANCE}", inline=False)
             embed.set_footer(text="Novus Sync - Raid Trial")
             embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
             embed.add_field(
@@ -307,7 +314,7 @@ class VouchesCog(commands.Cog):
                 )
                 return "send_failed"
 
-            mark_notified(guild.id, trial.id)
+            mark_notified(guild.id, trial.id, window)
             return "notified"
 
     @app_commands.command(
@@ -350,15 +357,19 @@ class VouchesCog(commands.Cog):
             return
 
         await interaction.response.defer(ephemeral=True)
+        window=await active_vouch_window(self.bot,interaction.guild,trial_member)
+        if not window or datetime.datetime.now(datetime.timezone.utc)>window[2]:
+            await notice(interaction,True,"No verified, open Raid Trial. Contact staff for classification or extension.",ephemeral=True)
+            return
         inserted = record_vouch(
             interaction.guild_id, trial_member.id, interaction.user.id,
-            interaction.user.id, comments,
+            interaction.user.id, comments, window,
         )
-        rows = get_vouches(interaction.guild_id, trial_member.id)
+        rows = get_vouches(interaction.guild_id, trial_member.id, window)
         if not inserted:
             await notice(interaction, True, 
                 f"You have already vouched for {trial_member.mention}. "
-                "Each member can only vouch once per trial member.",
+                "One vouch per member per active Raid Trial.",
                 ephemeral=True,
             )
             return
@@ -366,7 +377,7 @@ class VouchesCog(commands.Cog):
         activity_posted = await self.notify_new_vouch(
             interaction.guild, trial_member, interaction.user, len(rows)
         )
-        status = await self.notify_if_ready(interaction.guild, trial_member)
+        status = await self.notify_if_ready(interaction.guild, trial_member, window)
         message = (
             f"Recorded your vouch for {trial_member.mention}.\n"
             f"**Progress: {len(rows)}/{REQUIRED_VOUCHES} unique vouches**"
@@ -422,7 +433,11 @@ class VouchesCog(commands.Cog):
             )
             return
 
-        rows = get_vouches(interaction.guild_id, member.id)
+        window=await active_vouch_window(self.bot,interaction.guild,member)
+        if not window:
+            await notice(interaction,False,"No verified active Raid Trial. Check the assigned pathway and deadline.",ephemeral=True)
+            return
+        rows = get_vouches(interaction.guild_id, member.id, window)
         embed = discord.Embed(
             title="✦ Novus Trial Vouches",
             description=f"**Trial Member:** {member.mention}",
@@ -435,12 +450,13 @@ class VouchesCog(commands.Cog):
             inline=False,
         )
         add_vouch_feedback(embed, rows)
-        embed.set_footer(text="Novus Sync - Trial Vouches")
+        embed.set_footer(text="Novus Sync - Raid Trial")
+        embed.add_field(name="Trial Deadline",value=f"<t:{int(window[2].timestamp())}:D>",inline=False)
         embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
         if len(rows) >= REQUIRED_VOUCHES:
             embed.add_field(
                 name="Staff Notification",
-                value="Sent" if has_been_notified(interaction.guild_id, member.id)
+                value="Sent" if has_been_notified(interaction.guild_id, member.id, window)
                 else "Pending — check the staff notification channel",
                 inline=False,
             )
