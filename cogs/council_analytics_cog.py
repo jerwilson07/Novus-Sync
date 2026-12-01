@@ -780,11 +780,74 @@ class CouncilAnalyticsCog(commands.Cog):
             for file in files:
                 file.close()
 
+    async def monthly_leader_data(self,guild,start,end):
+        """Fetch only WOM roster and calendar gains, not unrelated report metrics."""
+        configs=query("SELECT group_id FROM guild_configs WHERE guild_id=?",(GUILD,))
+        if not configs:
+            raise RuntimeError("Council WOM group unavailable")
+        group_id=configs[0][0]
+        group=await self.wom(group_id)
+        if not isinstance(group,dict) or not isinstance(group.get("memberships"),list) or not group["memberships"]:
+            raise RuntimeError("Council leaderboard WOM roster unavailable")
+        roster=group["memberships"]
+        members=self.roster(guild)
+        owners={}
+        linked=set()
+        for member,rsn,pid in query("SELECT discord_id,rsn,wom_id FROM links WHERE guild_id=?",(GUILD,)):
+            if member not in members:
+                continue
+            match=find_primary_wom_membership(rsn,pid,roster)
+            player=match.get("player",{}).get("id") if match else None
+            if player is not None:
+                owners[player]=member
+                linked.add(member)
+        for member,rsn,pid in query("SELECT discord_id,rsn,wom_id FROM alt_links WHERE guild_id=?",(GUILD,)):
+            if member not in linked:
+                continue
+            match=find_primary_wom_membership(rsn,pid,roster)
+            player=match.get("player",{}).get("id") if match else None
+            if player is not None:
+                owners.setdefault(player,member)
+        gains=await self.wom(group_id,"/bulk-gained",{"startDate":stamp(start),"endDate":stamp(end)})
+        if not isinstance(gains,list):
+            raise RuntimeError("Council leaderboard WOM monthly gains unavailable")
+        seen=set()
+        covered=set()
+        pvm=Counter()
+        raids=Counter()
+        for entry in gains:
+            if not isinstance(entry,dict):
+                continue
+            pid=entry.get("player",{}).get("id")
+            if pid not in owners or pid in seen:
+                continue
+            a,b=parse(entry.get("startDate")),parse(entry.get("endDate"))
+            if not a or not b or a>=b:
+                continue
+            seen.add(pid)
+            for metric in entry.get("data",[]):
+                if not isinstance(metric,dict):
+                    continue
+                name=metric.get("metric")
+                x,y,g=(metric.get(k) for k in ("start","end","gained"))
+                if name not in BOSSES or any(type(v) is not int or v<0 for v in (x,y,g)):
+                    continue
+                covered.add(pid)
+                if g:
+                    pvm[owners[pid]]+=g
+                    if name in RAID_METRICS.values():
+                        raids[owners[pid]]+=g
+        if not covered or not pvm:
+            raise RuntimeError("Council leaderboard has no comparable positive WOM data")
+        return {"top_pvmers":top_gain_members(pvm,limit=10),
+                "top_raiders":top_gain_members(raids),
+                "coverage_accounts":len(covered),"owners":len(owners)}
+
     async def backfill_monthly_pvm_leaders(self,guild,channel):
         """Add November leaders retroactively without altering original totals/charts."""
         key="2026-11"
-        revision="november-top10-pvm-before-activity-2026-12-01"
-        if query("SELECT value FROM council_analytics_meta WHERE key=?",(revision,)):
+        revision="november-top10-pvm-recovery-v2-2026-12-01"
+        if getattr(self,"_november_leaders_confirmed",False):
             return
         saved=query("SELECT message_id,metrics_json FROM council_monthly_reports WHERE report_key=?",(key,))
         if not saved:
@@ -801,18 +864,24 @@ class CouncilAnalyticsCog(commands.Cog):
             return
         end=dt.datetime(2026,12,1,tzinfo=ET)
         old=json.loads(saved[0][1])
-        prior=query("SELECT value FROM council_analytics_meta WHERE key=?",("november-top10-pvm-gains-2026-12-01",))
-        if prior and "top_pvmers" in old and "top_raiders" in old:
+        previous=query("SELECT value FROM council_analytics_meta WHERE key IN (?,?,?)",
+            (revision,"november-top10-pvm-before-activity-2026-12-01","november-top10-pvm-gains-2026-12-01"))
+        if previous and old.get("top_pvmers") and "top_raiders" in old:
             coverage=old.get("top_pvm_coverage",{})
             rankings={**old,"coverage_accounts":coverage.get("accounts",old.get("coverage_accounts",0)),"owners":coverage.get("owners",old.get("owners",0))}
         else:
-            _,rankings,_=await self.build(guild,previous_month(end),end,key)
+            rankings=await self.monthly_leader_data(guild,previous_month(end),end)
         if not rankings.get("coverage_accounts"):
             return
         remove_monthly_pvm_fields(summary)
         leader=monthly_pvm_card(rankings,backfill=True)
         if leader is None:
             return
+        # Preserve computed rankings even if a Discord edit or readback fails.
+        old.update({k:rankings[k] for k in ("top_pvmers","top_raiders")})
+        old["top_pvm_coverage"]={"accounts":rankings["coverage_accounts"],"owners":rankings["owners"],"backfilled":True}
+        with closing(db()) as conn,conn:
+            conn.execute("UPDATE council_monthly_reports SET metrics_json=? WHERE report_key=?",(json.dumps(old),key))
         files=[]
         cards=[]
         try:
@@ -826,7 +895,15 @@ class CouncilAnalyticsCog(commands.Cog):
                 return
             filenames=[f.filename for f in files]
             ordered=place_monthly_pvm_card(cards,files,leader)
-            await message.edit(embeds=[summary]+ordered,attachments=files,allowed_mentions=discord.AllowedMentions.none())
+            # A revision marker alone cannot prove that later edits preserved the card.
+            def layout_ok(msg):
+                current=list(msg.embeds)
+                return (len(current)==len(ordered)+1
+                    and [e.title for e in current[1:]]==[e.title for e in ordered]
+                    and any(e.title=="Monthly PvM Leaders" and [(f.name,f.value) for f in e.fields]==[(f.name,f.value) for f in leader.fields] for e in current)
+                    and not any(f.name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Monthly PvM coverage") for f in current[0].fields))
+            if not layout_ok(message):
+                await message.edit(embeds=[summary]+ordered,attachments=files,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(message.id)
             if (not self.report_matches(confirmed,key,title)
                     or len(confirmed.embeds)!=len(ordered)+1
@@ -843,6 +920,7 @@ class CouncilAnalyticsCog(commands.Cog):
             with closing(db()) as conn,conn:
                 conn.execute("UPDATE council_monthly_reports SET metrics_json=? WHERE report_key=?",(json.dumps(old),key))
                 conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
+            self._november_leaders_confirmed=True
             logger.info("November PvM leaders added message=%s pvm=%s raids=%s",message.id,rankings["top_pvmers"],rankings["top_raiders"])
         finally:
             for file in files:
@@ -943,8 +1021,8 @@ class CouncilAnalyticsCog(commands.Cog):
                 start=previous_month(boundary)
                 await self.deliver(guild,channel,start,boundary,start.strftime("%Y-%m"))
             await self.remove_november_key_context(guild,channel)
-            await self.backfill_monthly_pvm_leaders(guild,channel)
             await self.revise_november_membership_dashboard(guild,channel)
+            await self.backfill_monthly_pvm_leaders(guild,channel)
         except Exception:
             logger.exception("Council analytics report cycle failed")
     @tick.before_loop
