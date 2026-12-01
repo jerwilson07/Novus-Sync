@@ -1,6 +1,5 @@
-from novus_logging import start_logged_task
 import discord
-from novus_logging import check, notice, alert_staff
+from novus_logging import start_logged_task, check, notice, alert_staff
 from discord import app_commands
 from discord.ext import tasks, commands
 from zoneinfo import ZoneInfo
@@ -10,7 +9,6 @@ import calendar
 import logging
 import asyncio
 import os
-import shutil
 from contextlib import closing
 import re
 import json
