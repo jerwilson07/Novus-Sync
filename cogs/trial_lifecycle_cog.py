@@ -9,7 +9,7 @@ import discord
 from discord.ext import commands, tasks
 
 import trial_lifecycle as store
-from novus_roles import ROLE_IDS, GUILD_ID, MOD_CHAT_ID, APPLICATION_CATEGORY_ID, STAFF_IDS
+from novus_roles import ROLE_IDS, GUILD_ID, MOD_CHAT_ID, STAFF_IDS
 from novus_logging import check, STATUS_WARNING, STATUS_X, notice
 from cogs.trial_kc_eligibility_cog import episode, trial_deadline
 from cogs.trial_progress_cog import LINK, REVIEW_LINK
@@ -159,28 +159,6 @@ class TrialLifecycleCog(commands.Cog):
 
     def cog_unload(self):
         self.scan.cancel()
-
-    async def application_url(self,guild,member):
-        """Use an existing, still-open applicant ticket; never create a parallel ticket."""
-        from cogs.application_cog import TEST_CHANNEL, REPORT_TITLES
-        current=episode(member.id)
-        eid=current["episode_id"] if current else None
-        with closing(store.db()) as c:
-            rows=c.execute("""SELECT r.channel_id,r.message_id FROM application_kc_reports r
-                LEFT JOIN application_final_approvals a ON a.channel_id=r.channel_id AND a.message_id=r.message_id
-                LEFT JOIN application_trial_offers o ON o.channel_id=r.channel_id AND o.report_id=r.message_id
-                WHERE r.applicant_id=? AND r.channel_id!=? AND a.channel_id IS NULL
-                ORDER BY CASE WHEN o.episode_id=? THEN 0 ELSE 1 END,r.message_id DESC""",(member.id,TEST_CHANNEL,eid)).fetchall()
-        for row in rows:
-            channel=guild.get_channel(row[0])
-            if isinstance(channel,discord.TextChannel) and channel.category_id==APPLICATION_CATEGORY_ID and channel.permissions_for(member).view_channel:
-                try:
-                    report=await channel.fetch_message(row[1])
-                except discord.HTTPException:
-                    continue
-                if report.author.id==self.bot.user.id and report.embeds and report.embeds[0].title in REPORT_TITLES:
-                    return report.jump_url
-        return LINK
 
     async def dm_view(self,guild,member):
         view=discord.ui.View(timeout=None)
