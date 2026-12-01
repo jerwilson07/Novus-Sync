@@ -354,10 +354,13 @@ def schedule():
     rng=random.Random("Novus-Onyx-2026-12-01-casual-v4")
     topics=rng.sample(range(len(THREADS)),5)
     out=[]
+    reply_rng=random.Random("Novus-Onyx-2026-12-01-reply-spacing-v1")
     for i,topic in enumerate(topics):
         at=datetime(2026,12,1,13,30,tzinfo=timezone.utc)+timedelta(minutes=i*125+rng.randint(0,50))
         for j,(actor,content) in enumerate(THREADS[topic]):
-            if j:at+=timedelta(seconds=rng.randint(30,105))
+            if j:
+                rng.randint(30,105)  # Preserve original topic start times.
+                at+=timedelta(minutes=reply_rng.randint(8,24))
             out.append((i+1,j,at,actor,content))
     return out
 
@@ -409,9 +412,12 @@ async def run_demo(bot,actor):
                             previous=msg;break
                 if previous is None:continue
                 if datetime.now(timezone.utc)>=END:return
-                # Small delay when a previous message was sent late.
+                # Preserve natural spacing even after a delayed deployment.
                 elapsed=(datetime.now(timezone.utc)-previous.created_at).total_seconds()
-                if elapsed<15:await asyncio.sleep(15-elapsed)
+                if elapsed<480:await asyncio.sleep(480-elapsed)
+                if datetime.now(timezone.utc)>=END:return
+                ch=await bot.fetch_channel(CHAT_ID)
+                if ch.guild.id!=GUILD_ID or ch.category_id!=CATEGORY_ID or ch.name!="team-onyx-chat" or not safe(ch):return
                 await previous.reply(content,mention_author=False,allowed_mentions=discord.AllowedMentions.none())
             else:
                 await ch.send(content,allowed_mentions=discord.AllowedMentions.none())
