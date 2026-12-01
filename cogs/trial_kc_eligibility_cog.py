@@ -225,6 +225,8 @@ class TrialKCEligibilityCog(commands.Cog):
                              (row["episode_id"], started.isoformat(), interaction.user.id))
             conn.execute("INSERT OR REPLACE INTO trial_kc_pathways VALUES (?,?,?)",
                          (row["episode_id"], pathway.value, interaction.user.id))
+        from trial_lifecycle import mark_dirty
+        mark_dirty()
         await notice(interaction, False, f"{check()} {member.display_name}: {pathway.name}. No roles changed.", ephemeral=True)
 
     @commands.Cog.listener()

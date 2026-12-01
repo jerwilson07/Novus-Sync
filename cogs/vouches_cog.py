@@ -374,6 +374,8 @@ class VouchesCog(commands.Cog):
             )
             return
 
+        from trial_lifecycle import mark_dirty
+        mark_dirty()
         activity_posted = await self.notify_new_vouch(
             interaction.guild, trial_member, interaction.user, len(rows)
         )

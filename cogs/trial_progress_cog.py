@@ -23,6 +23,8 @@ ET=ZoneInfo("America/New_York")
 logger=logging.getLogger("WOMBot")
 LINK="https://discord.com/channels/1532817291048124466/1537889319220551753/1577123551306186765"
 TITLE="✦ Novus Trial Member Progress"
+MIN_REPOST_AGE=dt.timedelta(days=7)
+BURIAL_MESSAGES=30
 REVIEW_LINK=f"[**Apply for Full Membership**]({LINK})"
 OLD_REVIEW_LINK=f"[**Apply for Staff Review**]({LINK})"
 
@@ -33,10 +35,16 @@ def init():
     with closing(db()) as c,c:
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_deliveries (day TEXT PRIMARY KEY,message_id INTEGER NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_ca (episode_id INTEGER PRIMARY KEY,completed TEXT NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS trial_progress_current (id INTEGER PRIMARY KEY CHECK(id=1),message_id INTEGER NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS trial_progress_retired (message_id INTEGER PRIMARY KEY)")
+        c.execute("INSERT OR IGNORE INTO trial_progress_current SELECT 1,message_id FROM trial_progress_deliveries ORDER BY day DESC LIMIT 1")
 
 def due(now):
     local=now.astimezone(ET)
     return local.weekday() in (3,6) and local.hour>=14
+
+def repost_due(created,now,newer_messages):
+    return now-created>=MIN_REPOST_AGE and newer_messages>=BURIAL_MESSAGES
 
 def report_footer(day):
     date=dt.date.fromisoformat(day)
@@ -343,7 +351,6 @@ class TrialProgressCog(commands.Cog):
 
     @tasks.loop(minutes=10)
     async def run(self):
-        await self.migrate_previous_reports()
         await self.publish()
 
     async def publish(self, force=False):
@@ -359,11 +366,7 @@ class TrialProgressCog(commands.Cog):
         try:
             with closing(db()) as c:
                 delivered=c.execute("SELECT message_id FROM trial_progress_deliveries WHERE day=?",(day,)).fetchone()
-                if force and not scheduled and not delivered:
-                    latest=c.execute("SELECT day,message_id FROM trial_progress_deliveries ORDER BY day DESC LIMIT 1").fetchone()
-                    if latest:
-                        day,mid=latest
-                        delivered=(mid,)
+                current=c.execute("SELECT message_id FROM trial_progress_current WHERE id=1").fetchone()
             guild=self.bot.get_guild(GUILD)
             tc=self.bot.get_cog("TrialKCEligibilityCog")
             if not guild or not tc or not guild.me:
@@ -374,26 +377,56 @@ class TrialProgressCog(commands.Cog):
             perms=hub.permissions_for(guild.me)
             if not (perms.send_messages and perms.read_message_history):
                 return
+            def owned_report(msg):
+                return msg.author.id==self.bot.user.id and msg.content.startswith(f"## {TITLE}\n")
             existing=None
-            if delivered:
-                if not force:
-                    await self.simplify_existing_footer(hub,day,delivered[0])
-                    await self.revise_progress_style(hub,day,delivered[0])
-                    if not guild.chunked:
-                        await guild.chunk(cache=True)
-                    if guild.chunked:
-                        await self.revise_sirgrotesque(guild,tc,hub,now)
-                        await self.revise_membership_link(guild,hub,now)
+            if current:
                 try:
-                    existing=await hub.fetch_message(delivered[0])
+                    existing=await hub.fetch_message(current[0])
                 except discord.NotFound:
+                    pass
+                if existing and not owned_report(existing):
+                    logger.error("Current trial report identity mismatch; refusing to edit or replace")
+                    return
+            # Recover a new send interrupted before the ledger write.
+            async for candidate in hub.history(limit=100,after=discord.Object(id=current[0]) if current else None,oldest_first=False):
+                if owned_report(candidate):
                     with closing(db()) as c,c:
-                        c.execute("DELETE FROM trial_progress_deliveries WHERE day=? AND message_id=?",(day,delivered[0]))
-                    return
-                if existing.author.id!=self.bot.user.id or not existing.content.startswith(f"## {TITLE}\n"):
-                    return
-                if not force and not any(t in existing.content for t in ("Progress temporarily unavailable","Checks incomplete")):
-                    return True
+                        if current and current[0]!=candidate.id:
+                            c.execute("INSERT OR IGNORE INTO trial_progress_retired VALUES (?)",(current[0],))
+                        c.execute("INSERT OR REPLACE INTO trial_progress_current VALUES (1,?)",(candidate.id,))
+                        if scheduled and report_footer(day) in candidate.content:
+                            c.execute("INSERT OR REPLACE INTO trial_progress_deliveries VALUES (?,?)",(day,candidate.id))
+                            delivered=(candidate.id,)
+                    existing=candidate
+                    break
+            # Retry cleanup only for previously confirmed replacements.
+            with closing(db()) as c:
+                retired=c.execute("SELECT message_id FROM trial_progress_retired").fetchall()
+            for (mid,) in retired:
+                if not existing or mid==existing.id:
+                    continue
+                try:
+                    old=await hub.fetch_message(mid)
+                    if not owned_report(old):
+                        logger.warning("Retired report identity mismatch message=%s",mid)
+                        continue
+                    await old.delete()
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException:
+                    logger.exception("Retired trial report cleanup pending message=%s",mid)
+                    continue
+                with closing(db()) as c,c:
+                    c.execute("DELETE FROM trial_progress_retired WHERE message_id=?",(mid,))
+            if not force and delivered and existing and delivered[0]==existing.id:
+                return True
+            replace=None
+            if existing and scheduled and not force and now-existing.created_at>=MIN_REPOST_AGE:
+                newer=[m async for m in hub.history(limit=BURIAL_MESSAGES,after=existing,oldest_first=False)]
+                if repost_due(existing.created_at,now,len(newer)):
+                    replace=existing
+                    existing=None
             roles=[guild.get_role(r) for r in (COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID)]
             if any(r is None for r in roles):
                 logger.warning("Trial progress staff role mapping unavailable")
@@ -409,20 +442,11 @@ class TrialProgressCog(commands.Cog):
             if len(trial_roles)!=1:
                 return
             members=[m for m in trial_roles[0].members if not m.bot and is_trial(m)]
-            if not members and not (force and existing):
+            if not members and existing is None and replace is None:
                 return True
+            if not members and replace:
+                existing,replace=replace,None
             footer=report_footer(day)
-            # Recover a successfully posted report after a restart.
-            async for msg in hub.history(limit=100 if existing is None else 0):
-                if (msg.author.id==self.bot.user.id and msg.content.startswith(f"## {TITLE}\n")
-                    and msg.created_at.astimezone(ET).date().isoformat()==day
-                    and any(line in (footer,footer+" • Full progress attached") or line.startswith("-# "+legacy_marker(day)) for line in msg.content.splitlines())):
-                    with closing(db()) as c,c:
-                        c.execute("INSERT OR IGNORE INTO trial_progress_deliveries VALUES (?,?)",(day,msg.id))
-                    if not force:
-                        return True
-                    existing=msg
-                    break
             sections={k:[] for k in ("kc","rpp","raidtrial","unknown")}
             snapshots=[]
             verified_members=[]
@@ -446,8 +470,10 @@ class TrialProgressCog(commands.Cog):
             if failures:
                 logger.warning("Trial progress report withheld: %s member checks failed; will retry",failures)
                 return
-            if not verified_members and not (force and existing):
+            if not verified_members and existing is None and replace is None:
                 return True
+            if not verified_members and replace:
+                existing,replace=replace,None
             headings={**PATHWAY_NAMES,"unknown":"Pending Classification"}
             content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"
             if not verified_members:
@@ -486,9 +512,22 @@ class TrialProgressCog(commands.Cog):
             if confirmed.author.id!=self.bot.user.id or footer not in confirmed.content:
                 raise RuntimeError("Trial progress report readback mismatch")
             with closing(db()) as c,c:
-                c.execute("INSERT OR IGNORE INTO trial_progress_deliveries VALUES (?,?)",(day,msg.id))
-                if not force or existing is None:
-                    c.executemany("INSERT OR REPLACE INTO trial_progress_ca VALUES (?,?)",snapshots)
+                c.execute("INSERT OR REPLACE INTO trial_progress_current VALUES (1,?)",(msg.id,))
+                if scheduled and not force:
+                    c.execute("INSERT OR REPLACE INTO trial_progress_deliveries VALUES (?,?)",(day,msg.id))
+                c.executemany("INSERT OR REPLACE INTO trial_progress_ca VALUES (?,?)",snapshots)
+                if replace and replace.id!=msg.id:
+                    c.execute("INSERT OR IGNORE INTO trial_progress_retired VALUES (?)",(replace.id,))
+            if replace and replace.id!=msg.id:
+                try:
+                    await replace.delete()
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException:
+                    logger.exception("Previous trial report retained; cleanup will retry")
+                    return True
+                with closing(db()) as c,c:
+                    c.execute("DELETE FROM trial_progress_retired WHERE message_id=?",(replace.id,))
             logger.info("Novus trial progress %s day=%s message=%s members=%s","updated" if existing else "posted",day,msg.id,len(verified_members))
             return True
         except Exception:
