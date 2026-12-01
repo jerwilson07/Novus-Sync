@@ -1464,6 +1464,7 @@ class WOMBot(
             "vouch",
             "vouches",
             "trialpathway",
+            "rpp",
             "exportchat",
             "serverexport",
             "ticket",
