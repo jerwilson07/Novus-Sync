@@ -600,7 +600,7 @@ class CouncilAnalyticsCog(commands.Cog):
         field("Member Engagement",engagement)
         metrics={"full":len(end_set) if end_set is not None else None,"raid_kc":raid_total if covered_accounts else None,"activity_members":len(active_players) if covered_accounts else None,"measured":len(measured_members),"coverage_accounts":len(covered_accounts),"owners":len(owners),"joins":kinds["joined"] if complete else None,"departures":kinds["departed"] if complete else None,"approved":approved if complete else None,"trial_passed":passed if complete and not unknown else None}
         if not lifetime and not preview:
-            metrics["top_pvmers"]=top_gain_members(member_gains)
+            metrics["top_pvmers"]=top_gain_members(member_gains,limit=10)
             metrics["top_raiders"]=top_gain_members(member_raid_gains)
         detail=self.recruitment_detail(start,end) if not lifetime else {}
         metrics.update({"recruitment_approval_rate":observed_rate(converted,opened) if complete else None,
@@ -783,7 +783,7 @@ class CouncilAnalyticsCog(commands.Cog):
     async def backfill_monthly_pvm_leaders(self,guild,channel):
         """Add November leaders retroactively without altering original totals/charts."""
         key="2026-11"
-        revision="november-monthly-pvm-leaders-2026-12-01"
+        revision="november-top10-pvm-gains-2026-12-01"
         if query("SELECT value FROM council_analytics_meta WHERE key=?",(revision,)):
             return
         saved=query("SELECT message_id,metrics_json FROM council_monthly_reports WHERE report_key=?",(key,))
@@ -1043,7 +1043,7 @@ def top_gain_members(gains,limit=3):
 def add_monthly_pvm_fields(embed,metrics,backfill=False):
     """Keep the leaderboard in the main summary, not a separate context card."""
     for i in reversed(range(len(embed.fields))):
-        if embed.fields[i].name in ("Top PvMers • Monthly KC","Top Raiders • Monthly KC","Monthly PvM coverage"):
+        if embed.fields[i].name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Monthly PvM coverage"):
             embed.remove_field(i)
     def lines(rows):
         result=[]
@@ -1056,7 +1056,7 @@ def add_monthly_pvm_fields(embed,metrics,backfill=False):
             result.append(f"**{rank}.** <@{row['member_id']}> • **{row['kc']:,} KC**")
         value="\n".join(result)
         return value if len(value)<=1024 else value[:1000].rsplit("\n",1)[0]+"\nAdditional tied members not shown."
-    for field,key in (("Top PvMers • Monthly KC","top_pvmers"),("Top Raiders • Monthly KC","top_raiders")):
+    for field,key in (("Top 10 PvMers • Monthly KC gained","top_pvmers"),("Top Raiders • Monthly KC","top_raiders")):
         rows=metrics.get(key,[])
         if rows:
             embed.add_field(name=field,value=lines(rows),inline=False)
