@@ -277,6 +277,151 @@ class TrialKCEligibilityCog(commands.Cog):
             conn.execute("INSERT OR IGNORE INTO trial_kc_seeded VALUES (?)", (key,))
         logger.info("Yngasmaster pathway change verified episode=%s pathway=kc deadline=%s", row["episode_id"],trial_deadline(start,"kc").isoformat())
 
+    async def apply_sirgrotesque_rpp_change(self,guild):
+        """Council-requested Dec 1 transition; only the verified Nov 14 trial."""
+        from trial_lifecycle import init as init_lifecycle, mark_dirty, stamp
+        from novus_roles import MOD_CHAT_ID
+        from novus_logging import STATUS_WARNING
+        key="sirgrotesque-rpp-20261201"
+        init_lifecycle()
+        with closing(db()) as c,c:
+            c.execute("CREATE TABLE IF NOT EXISTS trial_pathway_transitions (key TEXT PRIMARY KEY, episode_id INTEGER NOT NULL, old_pathway TEXT, new_pathway TEXT, changed_at TEXT, deadline TEXT, dm_status TEXT, report_id INTEGER)")
+            done=c.execute("SELECT * FROM trial_pathway_transitions WHERE key=?",(key,)).fetchone()
+        if done and done[6] and done[7]:
+            return
+        if not guild.chunked:
+            await guild.chunk(cache=True)
+        if not guild.chunked:
+            return
+        members=[m for m in guild.members if not m.bot and is_trial(m) and m.display_name.casefold()=="sirgrotesque"]
+        if len(members)!=1:
+            return
+        member=await guild.fetch_member(members[0].id)
+        row=episode(member.id) if is_trial(member) else None
+        if not row:
+            return
+        start=await self.verified_start(guild,member,row)
+        if not start or start.astimezone(ET).date()!=dt.date(2026,11,14):
+            logger.warning("SirGrotesque transition withheld: original trial start not verified")
+            return
+        eid=row["episode_id"]
+        if done and done[1]!=eid:
+            return
+        # Verify the exact WOM identity before changing the trial.
+        payload=await self.wom_payload(member)
+        if not payload or sanitize_rsn(str(payload.get("name",""))).casefold()!="sirgrotesque":
+            return
+        now=dt.datetime.now(dt.timezone.utc)
+        if not done:
+            if now.astimezone(ET).date()!=dt.date(2026,12,1):
+                return
+            old=await self.pathway(guild,member,row)
+            if old!="kc":
+                logger.warning("SirGrotesque transition withheld: pathway=%s",old)
+                return
+            local=now.astimezone(ET)
+            deadline=trial_deadline(local,"rpp")
+            base=trial_deadline(start,"rpp")
+            with closing(db()) as c,c:
+                active=c.execute("SELECT 1 FROM trial_analytics_episodes WHERE episode_id=? AND discord_id=? AND ended_at IS NULL",(eid,member.id)).fetchone()
+                current=c.execute("SELECT pathway FROM trial_kc_pathways WHERE episode_id=?",(eid,)).fetchone()
+                if not active or (current and current[0]!="kc"):
+                    return
+                # Retain the original staff classification attribution; the
+                # transition ledger separately records this authorized change.
+                if not current:
+                    owner=os.getenv("BOT_OWNER_ID","")
+                    if not owner.isdecimal():
+                        return
+                    c.execute("INSERT INTO trial_kc_pathways VALUES (?,?,?)",(eid,"rpp",int(owner)))
+                else:
+                    c.execute("UPDATE trial_kc_pathways SET pathway='rpp' WHERE episode_id=? AND pathway='kc'",(eid,))
+                c.execute("INSERT OR REPLACE INTO trial_deadline_extensions VALUES (?,?,?)",(eid,stamp(base),stamp(deadline)))
+                c.execute("INSERT INTO trial_pathway_transitions VALUES (?,?,?,?,?,?,NULL,NULL)",(key,eid,old,"rpp",stamp(now),stamp(deadline)))
+                c.execute("UPDATE trial_report_refresh SET pending=1,version=version+1 WHERE id=1")
+            logger.info("SirGrotesque RPP transition applied episode=%s deadline=%s",eid,deadline.isoformat())
+        with closing(db()) as c:
+            done=c.execute("SELECT * FROM trial_pathway_transitions WHERE key=?",(key,)).fetchone()
+        if not done or await self.pathway(guild,member,row)!="rpp":
+            return
+        deadline=dt.datetime.fromisoformat(done[5])
+        if not done[6]:
+            text=f"**Novus Trial Pathway Updated**\nStaff have moved you to the Raid Prep Program (RPP), giving you a more structured route to full membership. Your new deadline is <t:{int(deadline.timestamp())}:D>. Existing progress counts. Please review the RPP requirements and contact staff for mentor guidance."
+            try:
+                dm=await member.create_dm()
+                sent=False
+                async for message in dm.history(limit=50,after=dt.datetime.fromisoformat(done[4])-dt.timedelta(seconds=1)):
+                    if message.author.id==self.bot.user.id and message.content==text:
+                        sent=True
+                        break
+                if not sent:
+                    await dm.send(text,allowed_mentions=discord.AllowedMentions.none())
+                status="sent"
+            except discord.Forbidden:
+                status="blocked"
+            with closing(db()) as c,c:
+                c.execute("UPDATE trial_pathway_transitions SET dm_status=? WHERE key=?",(status,key))
+        if done[7]:
+            return
+        rp=self.bot.get_cog("RuneProfileCog")
+        if not rp:
+            return
+        summary,profile_status=await rp.request(payload["name"])
+        if profile_status not in (200,404):
+            return
+        tasks_payload=None
+        if profile_status==200:
+            if not isinstance(summary,dict) or sanitize_rsn(str(summary.get("username",""))).casefold()!="sirgrotesque":
+                return
+            tasks_payload,task_status=await rp.request(payload["name"],"/combat-achievements/tasks")
+            if task_status not in (200,404):
+                return
+            if task_status!=200:
+                tasks_payload=None
+        progress=rpp_progress(payload.get("values"),tasks_payload)
+        values=payload.get("values",{})
+        total,_=kc_qualification(values)
+        known=any(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
+        total_text=str(total) if known else "Unverified"
+        fmt=lambda v: str(v) if type(v) is int and v>=0 else "?"
+        completed=sum(t["status"]=="complete" for t in progress["ca"])
+        verified=all(t["status"] in ("complete","incomplete") for t in progress["ca"])
+        if profile_status==404:
+            profile=f"{STATUS_WARNING} Profile not found; install/sync RuneProfile."
+        else:
+            profile=f"{check()} Profile found"
+            from cogs.runeprofile_cog import parse_tasks
+            parsed=parse_tasks(tasks_payload)
+            if parsed:
+                profile+=f" • {parsed[0] or 'No tier'} • {parsed[1]} CA points"
+        ca_text=f"{completed}/{progress['ca_total']}" if verified else f"{completed} confirmed / {progress['ca_total']} (task data incomplete)"
+        channel=guild.get_channel(MOD_CHAT_ID)
+        if not isinstance(channel,discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            return
+        embed=discord.Embed(title="Novus RPP • Pathway Updated",description=f"{member.mention}\nKC Progression → Raid Prep Program\n**Deadline:** <t:{int(deadline.timestamp())}:D>",color=discord.Color.green(),timestamp=now)
+        embed.add_field(name="Raid KC",value=f"**{total_text} total**\n"+"\n".join(f"{n}: {fmt(values.get(k))}" for n,k in RAIDS),inline=True)
+        embed.add_field(name="RPP Boss Progress",value="\n".join(f"{x['name']}: {fmt(x['kc'])}/{x['minimum'] if x['minimum']==x['upper'] else str(x['minimum'])+'–'+str(x['upper'])}" for x in progress["kc"]),inline=True)
+        embed.add_field(name="RuneProfile",value=f"{profile}\nRequired CAs: **{ca_text}**",inline=False)
+        embed.add_field(name="Required CA Tasks",value="\n".join(f"{check() if t['status']=='complete' else STATUS_WARNING if t['status']!='incomplete' else '✖️'} {t['name']}" for t in progress["ca"]),inline=False)
+        embed.add_field(name="WOM Snapshot",value=str(payload.get("snapshot") or "Unverified"),inline=False)
+        with closing(db()) as c:
+            dm_status=c.execute("SELECT dm_status FROM trial_pathway_transitions WHERE key=?",(key,)).fetchone()[0]
+        if dm_status=="blocked":
+            embed.add_field(name="DM",value=f"{STATUS_WARNING} Member has DMs disabled.",inline=False)
+        embed.set_footer(text="Novus Sync - Trial Management")
+        embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
+        msg=None
+        async for candidate in channel.history(limit=100,after=dt.datetime.fromisoformat(done[4])-dt.timedelta(seconds=1)):
+            if candidate.author.id==self.bot.user.id and candidate.embeds and candidate.embeds[0].title==embed.title and candidate.embeds[0].description==embed.description:
+                msg=candidate
+                break
+        if msg is None:
+            msg=await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+        with closing(db()) as c,c:
+            c.execute("UPDATE trial_pathway_transitions SET report_id=? WHERE key=?",(msg.id,key))
+        mark_dirty()
+        logger.info("SirGrotesque RPP verified report=%s total=%s profile=%s CAs=%s",msg.id,total_text,profile_status,ca_text)
+
     async def verified_start(self, guild, member, row):
         with closing(db()) as conn:
             saved = conn.execute("SELECT started_at FROM trial_kc_start_dates WHERE episode_id=?", (row["episode_id"],)).fetchone()
@@ -561,6 +706,10 @@ class TrialKCEligibilityCog(commands.Cog):
             return
         await self.classify_known_raid_trial(guild)
         await self.apply_yngasmaster_pathway_change(guild)
+        try:
+            await self.apply_sirgrotesque_rpp_change(guild)
+        except Exception:
+            logger.exception("SirGrotesque RPP transition or report delivery failed")
         if not self._preview_done and dt.datetime.now(ET).date() == dt.date(2026,11,26):
             self._preview_done = True
             await self.preview_progress(guild)
