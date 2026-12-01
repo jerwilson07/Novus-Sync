@@ -397,8 +397,16 @@ class VerificationReviewButton(discord.ui.DynamicItem[discord.ui.Button], templa
 
         confirm.callback = send
         view.add_item(confirm)
+        try:
+            member = await interaction.guild.fetch_member(member_id)
+        except discord.HTTPException:
+            await interaction.response.send_message("Unable to confirm this Discord account; no DM sent.", ephemeral=True)
+            return
+        if not bot.verification_candidate(member):
+            await interaction.response.send_message("This Discord account is no longer eligible.", ephemeral=True)
+            return
         await interaction.response.send_message(
-            f"Send a one-time verification invitation to <@{member_id}>? "
+            f"Send a one-time verification invitation to {bot.verification_display_name(member)}? "
             "Confirm only if they requested verification assistance.",
             view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
@@ -522,13 +530,13 @@ class WOMBot(
                 and any(r.id in self.VERIFICATION_STAFF for r in interaction.user.roles))
 
     async def verification_review_post(self):
-        key = "novus_verification_staff_review_20261201_v6"
+        key = "novus_verification_staff_review_20261201_v7"
         with sqlite3.connect(DB_PATH) as conn:
             if conn.execute("SELECT 1 FROM bot_stats WHERE key=?", (key,)).fetchone():
                 return
             previous = conn.execute(
-                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?) ORDER BY key DESC",
-                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,6))
+                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?,?) ORDER BY key DESC",
+                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,7))
             ).fetchall()
         guild = self.get_guild(self.VERIFICATION_GUILD)
         if guild is None or guild.get_role(self.VERIFICATION_ROLE) is None:
@@ -573,8 +581,9 @@ class WOMBot(
             if page is not None:
                 existing.setdefault(page, message)
 
-        members = [m async for m in guild.fetch_members(limit=None) if self.verification_candidate(m)]
-        members.sort(key=lambda m: (m.display_name.casefold(), m.id))
+        # One record per Discord user ID, never expand linked RSNs or alts.
+        by_id = {m.id: m async for m in guild.fetch_members(limit=None) if self.verification_candidate(m)}
+        members = sorted(by_id.values(), key=lambda m: (m.name.casefold(), m.id))
         with sqlite3.connect(DB_PATH) as conn:
             statuses = {m.id: conn.execute("SELECT value FROM bot_stats WHERE key=?",
                 (f"novus_verification_invitation:{guild.id}:{m.id}",)).fetchone() for m in members}
@@ -616,8 +625,9 @@ class WOMBot(
 
     @staticmethod
     def verification_display_name(member):
-        name = discord.utils.escape_markdown(discord.utils.escape_mentions(member.display_name))
-        return name.replace("\n", " ").replace("\r", " ")[:200] or str(member.id)
+        # Discord account username only; never a guild nickname, global display name or RSN.
+        name = discord.utils.escape_markdown(discord.utils.escape_mentions(member.name))
+        return "@" + name.replace("\n", " ").replace("\r", " ")[:200]
 
     @staticmethod
     def apply_verification_button_status(button, status):
@@ -753,7 +763,7 @@ class WOMBot(
             row_status = status
         await self.refresh_verification_row(member.id, row_status, self.verification_display_name(member))
         await interaction.channel.send(
-            f"Verification invitation to {member.mention}: **{status}** (staff: {interaction.user.mention}).",
+            f"Verification invitation to {self.verification_display_name(member)}: **{status}** (staff: {interaction.user.mention}).",
             allowed_mentions=discord.AllowedMentions.none())
 
     async def on_ready(
