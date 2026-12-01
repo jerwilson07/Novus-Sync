@@ -20,7 +20,7 @@ from rpp_progress import RPP_KC, rpp_progress
 from novus_logging import check, notice, STATUS_X, STATUS_WARNING
 from cogs.application_cog import GUILD, CATEGORY, TEST_CHANNEL, RAIDS, EXTRAS, APPLICATION_OPTIONS, DETAILS_TITLES, extract, primary_name, is_staff, trial_vouch_records
 from cogs.vouches_cog import is_trial, get_vouches
-from trial_policy import kc_qualification, trial_deadline, RPP_GUIDANCE, KC_GUIDANCE, RAID_TRIAL_DAYS, PATHWAY_NAMES, REQUIRED_VOUCHES
+from trial_policy import kc_qualification, trial_deadline, RPP_GUIDANCE, KC_GUIDANCE, RAID_TRIAL_DAYS, PATHWAY_NAMES, REQUIRED_VOUCHES, TRIAL_HUB_URL, pathway_guidance
 
 logger = logging.getLogger("WOMBot")
 HUB = TRIAL_HUB_ID
@@ -174,11 +174,12 @@ class TrialKCEligibilityCog(commands.Cog):
             except (ValueError,TypeError,AttributeError):
                 snapshot_label="Timestamp unavailable"
             embed.add_field(name="Data & Next Steps",value=f"WOM snapshot: {snapshot_label}. Update WOM and sync RuneProfile after completing tasks.\n"+
-                (f"{check()} Automated benchmarks met. Submit proof for staff review." if all_kc and all_ca else "`!rpp` Full guide • `!reqs` Membership requirements. Manual proof and staff approval required."),inline=False)
+                (f"{check()} Automated benchmarks met. Submit proof for staff review." if all_kc and all_ca else "Manual proof and staff approval required.")+"\n"+pathway_guidance("rpp",active=True),inline=False)
             embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
             embed.set_footer(text="Novus Sync - Raid Prep Program")
             from cogs.trial_progress_cog import LINK
             view=discord.ui.View(timeout=None)
+            view.add_item(discord.ui.Button(label="Trial Member Hub",url=TRIAL_HUB_URL))
             view.add_item(discord.ui.Button(label="Apply for Full Membership",url=LINK))
             await interaction.followup.send(embed=embed,view=view,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
         except Exception:

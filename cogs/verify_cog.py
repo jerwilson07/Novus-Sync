@@ -12,6 +12,7 @@ from discord.ext import commands
 
 from common import CLAN_FRIEND_ROLE_ID, sanitize_rsn
 from novus_roles import ROLE_IDS, TENURE_IDS, canonical_role_names
+from trial_policy import pathway_guidance, TRIAL_HUB_URL
 from rsn_spelling import remember as remember_rsn_spelling
 from cogs.tasks_cog import (
     NOVUS_GUILD_ID, NOVUS_COMMAND_ROLE_IDS,
@@ -185,10 +186,17 @@ class VerifyCog(commands.Cog):
             description = f"**RSN:** {rsn}\n\nYour nickname is synchronized and your existing clan roles and tenure are preserved."
         elif "trial member" in role_names:
             title = "RSN Updated"
-            description = f"**RSN:** {rsn}\n\nYour Trial Member status is unchanged. Visit the trial hub for your next steps."
+            description = f"**RSN:** {rsn}\n\nTrial Member access unchanged."
+            tc=self.bot.get_cog("TrialKCEligibilityCog")
+            try:
+                pathway,_,_=await tc.trial_timing(guild,member) if tc else (None,None,None)
+            except Exception:
+                logger.exception("Trial guidance unavailable after RSN verification member=%s",member.id)
+                pathway=None
+            description+="\n"+pathway_guidance(pathway,active=True)
             view.add_item(discord.ui.Button(
                 label="Trial Member Hub",
-                url=f"https://discord.com/channels/{guild.id}/1544747251983843349",
+                url=TRIAL_HUB_URL,
             ))
         else:
             title = "RSN Updated" if was_verified else "Verification Successful!"

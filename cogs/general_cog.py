@@ -190,6 +190,8 @@ class GeneralCog(commands.Cog):
             ),
             inline=False,
         )
+        if any(role.id==1533946244018344016 for role in getattr(interaction.user,"roles",())):
+            embed.add_field(name="Trial Progress",value="`/rpp` • Personal RPP progress\n`!rpp` • RPP guide\n`!raidtrial` • Raid Trial guide",inline=False)
         embed.add_field(
             name="PvM & Progression",
             value=(
@@ -197,7 +199,7 @@ class GeneralCog(commands.Cog):
                 "`/mypbs` • View your approved PBs and points.\n"
                 "`/pbviewproof` • Open archived PB proof.\n"
                 "`/pbproof` • Attach replacement proof when needed.\n"
-                "`/vouch` • Vouch for a Trial Member after raiding together.\n"
+                "`/vouch` • Vouch for an active Raid Trial after raiding together.\n"
                 "`!pbrules` • PB rules and scoring."
             ),
             inline=False,

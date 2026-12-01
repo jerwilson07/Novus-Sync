@@ -17,7 +17,7 @@ from cogs.vouches_cog import is_trial, get_vouches, REQUIRED_VOUCHES
 
 logger = logging.getLogger("WOMBot")
 FOOTER = "Novus Sync - Trial Management"
-from trial_policy import PATHWAY_NAMES as PATHS, RPP_GUIDANCE, RAID_GUIDANCE, KC_GUIDANCE
+from trial_policy import PATHWAY_NAMES as PATHS, pathway_guidance, TRIAL_HUB_URL
 STAFF_MENTIONS = (ROLE_IDS["council"],ROLE_IDS["moderator"],ROLE_IDS["trial moderator"])
 
 def utcnow():
@@ -77,6 +77,43 @@ def personalized_instruction(pathway,line,ready,due,count=None):
         return ("\n"+"\n".join(details)+"\nMentor/recorded proof is still required. Use `/rpp` for your progress and `!rpp` for requirements."+(" Contact staff about an extension." if due else ""),False)
     return ("\n"+STATUS_WARNING+" Current progress could not be verified. Staff will review your progress and contact you about next steps.",False)
 
+def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None,marker=None):
+    """Consistent member-facing card with contextual resources and next actions."""
+    titles={"soon":f"{STATUS_WARNING} Novus Trial • Ending Soon",
+            "expired":f"{STATUS_WARNING} Novus Trial • Deadline Passed",
+            "status":"✦ Novus Trial • Status Update",
+            "extended":f"{check()} Novus Trial • Extended",
+            "concluded":"Novus Trial • Concluded",
+            "approved":f"{check()} Novus Membership • Approved"}
+    descriptions={
+        "soon":"Your trial deadline is approaching.",
+        "expired":"Trial access remains active while staff review your progress.",
+        "status":"Are you still interested in completing your trial? Staff will review your response.",
+        "extended":"Your existing progress is preserved.",
+        "concluded":"Trial Member access removed. Verified status is unchanged.",
+        "approved":"Welcome to full membership!",
+    }
+    color=discord.Color.gold() if kind in ("soon","expired") else discord.Color.green() if kind in ("extended","approved") else discord.Color.blurple()
+    embed=discord.Embed(title=titles[kind],description=descriptions[kind],color=color)
+    if pathway in PATHS and kind!="approved":
+        embed.add_field(name="Pathway",value=PATHS[pathway],inline=True)
+    if deadline and kind not in ("concluded","approved"):
+        embed.add_field(name="Deadline",value=f"{deadline_tag(deadline)}\n<t:{int(deadline.timestamp())}:R>",inline=True)
+    if progress:
+        # Guidance is displayed once, separately from the progress summary.
+        summary=re.sub(r" Use `/rpp` for your progress and `!rpp` for requirements\.| Use `!reqs` to review alternate requirements\.| `!raidtrial` Guide • `/vouch` Member vouches\.| `/rpp` My progress • `!rpp` Requirements\.","",progress.strip())
+        embed.add_field(name="Progress",value=summary[:1024],inline=False)
+    if kind in ("soon","expired","status","extended"):
+        if not progress:
+            embed.add_field(name="Next Step",value="Review your current progress in the trial hub. Complete any remaining requirements before the deadline.",inline=False)
+        embed.add_field(name="Useful Commands",value=pathway_guidance(pathway,active=True),inline=False)
+    elif kind=="concluded":
+        embed.add_field(name="Next Step",value="Contact staff with questions. `!reqs` Membership requirements.",inline=False)
+    if logo:
+        embed.set_thumbnail(url=logo)
+    embed.set_footer(text=marker or FOOTER)
+    return embed
+
 class ReviewView(discord.ui.View):
     def __init__(self, cog, disabled=False, requested=False):
         super().__init__(timeout=None)
@@ -102,6 +139,7 @@ class StatusResponseView(discord.ui.View):
         self.cog=cog
         for child in self.children:
             child.disabled=disabled
+        self.add_item(discord.ui.Button(label="Trial Member Hub",url=TRIAL_HUB_URL,row=1))
         self.add_item(discord.ui.Button(label="Apply for Full Membership",url=LINK,row=1))
 
     @discord.ui.button(label="Still Interested",style=discord.ButtonStyle.success,custom_id="novus:trial:status:interested:v1",row=0)
@@ -155,24 +193,30 @@ class TrialLifecycleCog(commands.Cog):
 
     async def dm_view(self,guild,member):
         view=discord.ui.View(timeout=None)
+        view.add_item(discord.ui.Button(label="Trial Member Hub",url=TRIAL_HUB_URL))
         view.add_item(discord.ui.Button(label="Apply for Full Membership",url=LINK))
         return view
 
-    async def dm(self,member,text,*,application=False,since=None):
+    async def dm(self,member,text,*,application=False,since=None,embed=None):
         try:
             channel=await member.create_dm()
             # Recover a sent DM if the process restarted before recording it.
             # The deadline/decision timestamp prevents suppressing a future trial.
             try:
                 async for message in channel.history(limit=50,after=since):
-                    if message.author.id==self.bot.user.id and message.content==text:
+                    if message.author.id==self.bot.user.id and (message.content==text or (embed and message.embeds and message.embeds[0].footer.text==embed.footer.text and message.embeds[0].title==embed.title)):
+                        if embed and not message.embeds:
+                            await message.edit(content=None,embed=embed,view=await self.dm_view(member.guild,member) if application else None,allowed_mentions=discord.AllowedMentions.none())
                         if application and not any(getattr(button,"url",None)==LINK for action_row in message.components for button in action_row.children):
                             await message.edit(view=await self.dm_view(member.guild,member),allowed_mentions=discord.AllowedMentions.none())
                         return "sent"
             except discord.HTTPException:
                 pass
             view=await self.dm_view(member.guild,member) if application else None
-            await channel.send(text,view=view,allowed_mentions=discord.AllowedMentions.none())
+            if embed:
+                await channel.send(embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await channel.send(text,view=view,allowed_mentions=discord.AllowedMentions.none())
             return "sent"
         except discord.Forbidden:
             logger.info("Trial lifecycle DM blocked member=%s",member.id)
@@ -413,10 +457,8 @@ class TrialLifecycleCog(commands.Cog):
                         line=""
                     count=vouch_count(guild.id,member.id,start,deadline,now) if pathway=="raidtrial" else None
                     instruction,_=personalized_instruction(pathway,line,REVIEW_LINK in line,deadline<=now,count)
-                    embed=discord.Embed(title="Novus Trial • Status Update",
-                        description=f"Staff would like to check in on your {PATHS[pathway]}.\n**Deadline:** {deadline_tag(deadline)}"+instruction+"\n\nAre you still interested in completing your trial? Select an option below. Staff will review your response.",
-                        color=discord.Color.blurple())
-                    embed.set_footer(text=marker)
+                    embed=trial_notice_embed("status",pathway,deadline,instruction,
+                        logo=(guild.icon or self.bot.user.display_avatar).url,marker=marker)
                     existing=await dm.send(embed=embed,view=StatusResponseView(self),allowed_mentions=discord.AllowedMentions.none())
                 with closing(store.db()) as c,c:
                     c.execute("UPDATE trial_status_requests SET dm_message=?,state='sent',dirty=1 WHERE staff_message=?",(existing.id,row["staff_message"]))
@@ -510,7 +552,13 @@ class TrialLifecycleCog(commands.Cog):
                 text=None
             else:
                 text=None
-            status=await self.dm(member,text,since=store.parse(row["decided_at"])-dt.timedelta(seconds=1)) if text else "not_required"
+            card=None
+            if text and decision in ("extended","concluded","approved"):
+                deadline=store.parse(row["new_deadline"]) if row["new_deadline"] else None
+                card=trial_notice_embed(decision,row["pathway"],deadline,
+                    logo=(guild.icon or self.bot.user.display_avatar).url,
+                    marker=f"{FOOTER} • {decision} {row['episode_id']} {row['decided_at']}")
+            status=await self.dm(member,text,application=decision=="extended",embed=card,since=store.parse(row["decided_at"])-dt.timedelta(seconds=1)) if text else "not_required"
             if status:
                 store.patch(row,decision_dm=status)
         if row["staff_final"]:
@@ -594,7 +642,9 @@ class TrialLifecycleCog(commands.Cog):
             normal_due=(soon and not due and not row["reminder"]) or (due and not row["expired_dm"])
             if not sent and not normal_due:
                 text=f"**{STATUS_WARNING} Raid Trial Reminder**\nYour Raid Trial {'ended' if due else 'ends'} {deadline_tag(deadline)}."+instruction
-                status=await self.dm(member,text,application=True,since=dt.datetime(2026,12,1,tzinfo=dt.timezone.utc))
+                card=trial_notice_embed("expired" if due else "soon",pathway,deadline,instruction,ready,
+                    logo=(guild.icon or self.bot.user.display_avatar).url,marker=f"{FOOTER} • catchup {eid} {int(deadline.timestamp())}")
+                status=await self.dm(member,text,application=True,embed=card,since=dt.datetime(2026,12,1,tzinfo=dt.timezone.utc))
                 if status:
                     with closing(store.db()) as c,c:
                         c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",(eid,key,status))
@@ -608,14 +658,18 @@ class TrialLifecycleCog(commands.Cog):
                 c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",(eid,"ivyssa-vouch-reminder-20261201",status))
 
         if soon and not due and not row["reminder"]:
-            status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Ending Soon**\nYour {PATHS[pathway]} ends {deadline_tag(deadline)}."+instruction,application=True,since=deadline-dt.timedelta(hours=24,minutes=1))
+            card=trial_notice_embed("soon",pathway,deadline,instruction,ready,
+                logo=(guild.icon or self.bot.user.display_avatar).url,marker=f"{FOOTER} • soon {eid} {int(deadline.timestamp())}")
+            status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Ending Soon**\nYour {PATHS[pathway]} ends {deadline_tag(deadline)}."+instruction,application=True,embed=card,since=deadline-dt.timedelta(hours=24,minutes=1))
             if status:
                 store.patch(row,reminder=status)
                 await record_personal(status)
                 store.mark_dirty()
         if due:
             if not row["expired_dm"]:
-                status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Expired**\nYour {PATHS[pathway]} ended {deadline_tag(deadline)}. Your trial access remains active while staff review your progress."+instruction,application=True,since=deadline-dt.timedelta(minutes=1))
+                card=trial_notice_embed("expired",pathway,deadline,instruction,ready,
+                    logo=(guild.icon or self.bot.user.display_avatar).url,marker=f"{FOOTER} • expired {eid} {int(deadline.timestamp())}")
+                status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Expired**\nYour {PATHS[pathway]} ended {deadline_tag(deadline)}. Your trial access remains active while staff review your progress."+instruction,application=True,embed=card,since=deadline-dt.timedelta(minutes=1))
                 if status:
                     store.patch(row,expired_dm=status)
                     await record_personal(status)
