@@ -70,6 +70,18 @@ def rubric(raid):
     e.set_footer(text=marker(raid))
     return e
 
+def overview(raid):
+    title,_=TEMPLATES[raid]
+    e=discord.Embed(
+        title="NOVUS | Raid Elder Trial",
+        color=0x55C9E9,
+        description=f"Thanks for your interest in teaching **{title}**!\n\n"
+                    "Staff will review your application and, if selected, coordinate a trial teaching run. "
+                    "You'll be evaluated on raid mechanics, role proficiency, communication and teaching ability.\n\n"
+                    "You can review the full evaluation criteria and scoring below so you know what to expect.")
+    e.set_footer(text=marker(raid))
+    return e
+
 def eligible(channel):
     return isinstance(channel,discord.TextChannel) and channel.guild.id==GUILD_ID and channel.category_id==RAID_ELDER and not channel.permissions_for(channel.guild.default_role).view_channel
 
@@ -111,9 +123,20 @@ class Start(discord.ui.View):
     def __init__(self,cog,raid):
         super().__init__(timeout=None)
         self.cog,self.raid=cog,raid
-        b=discord.ui.Button(label="Start / Resume Evaluation",style=discord.ButtonStyle.primary,custom_id="novus:elder:start:"+raid)
+        preview=discord.ui.Button(label="View Evaluation Criteria",style=discord.ButtonStyle.primary,custom_id="novus:elder:rubric:"+raid)
+        preview.callback=self.preview
+        self.add_item(preview)
+        b=discord.ui.Button(label="Start / Resume Evaluation",style=discord.ButtonStyle.secondary,custom_id="novus:elder:start:"+raid)
         b.callback=self.start
         self.add_item(b)
+    async def preview(self,i):
+        if not eligible(i.channel):
+            return await deny(i,"This is not an active Raid Elder ticket.")
+        await i.response.defer(ephemeral=True)
+        r=record(i.channel_id,self.raid)
+        if not r or i.message.id!=r["rubric_id"] or (i.user.id!=r["applicant"] and not staff(i)):
+            return await deny(i,"Only the applicant and staff can view this evaluation.")
+        await i.followup.send(embed=rubric(self.raid),ephemeral=True)
     async def start(self,i):
         if not staff(i):
             return await deny(i,"Only Novus staff can evaluate applicants.")
@@ -234,6 +257,7 @@ class ElderCog(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
         self.lock=asyncio.Lock()
+        self.upgraded=set()
         with closing(reminder_db()) as conn,conn:
             conn.execute("CREATE TABLE IF NOT EXISTS elder_eval (channel_id INTEGER, raid TEXT, applicant INTEGER NOT NULL, rubric_id INTEGER NOT NULL, ratings TEXT NOT NULL DEFAULT '{}', decision TEXT, report_id INTEGER, details TEXT, PRIMARY KEY(channel_id,raid))")
         for raid in TEMPLATES:
@@ -242,7 +266,20 @@ class ElderCog(commands.Cog):
     def cog_unload(self):
         self.recover.cancel()
     async def deliver(self,channel,raid,applicant):
-        if record(channel.id,raid):
+        r=record(channel.id,raid)
+        if r:
+            # Upgrade the original long rubric in place, without losing scores.
+            if r["decision"]:
+                return
+            if (channel.id,raid) not in self.upgraded:
+                try:
+                    old=await channel.fetch_message(r["rubric_id"])
+                    if old.author.id==self.bot.user.id and any(e.footer.text==marker(raid) for e in old.embeds):
+                        if any(e.title!="NOVUS | Raid Elder Trial" for e in old.embeds):
+                            await old.edit(embed=overview(raid),view=Start(self,raid))
+                        self.upgraded.add((channel.id,raid))
+                except discord.NotFound:
+                    pass
             return
         msg=None
         async for m in channel.history(limit=100):
@@ -250,7 +287,10 @@ class ElderCog(commands.Cog):
                 msg=m
                 break
         if not msg:
-            msg=await channel.send(embed=rubric(raid),view=Start(self,raid),allowed_mentions=discord.AllowedMentions.none())
+            msg=await channel.send(embed=overview(raid),view=Start(self,raid),allowed_mentions=discord.AllowedMentions.none())
+        elif any(e.title!="NOVUS | Raid Elder Trial" for e in msg.embeds):
+            await msg.edit(embed=overview(raid),view=Start(self,raid))
+        self.upgraded.add((channel.id,raid))
         with closing(reminder_db()) as conn,conn:
             conn.execute("INSERT OR IGNORE INTO elder_eval(channel_id,raid,applicant,rubric_id) VALUES (?,?,?,?)",(channel.id,raid,applicant.id,msg.id))
         logger.info("Raid Elder rubric delivered channel=%s raid=%s",channel.id,raid)
