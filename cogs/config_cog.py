@@ -3022,7 +3022,7 @@ class ConfigCog(commands.Cog):
             "or coming up for a tenure promotion.\n\n"
 
             "**/trials**\n"
-            "Show current Trial Members and how many days remain in their 30-day trial.\n\n"
+            "Show current Trial Members, their pathways, and time remaining.\n\n"
 
             "**/unmatched**\n"
             "Show current WOM clan accounts that are not "
