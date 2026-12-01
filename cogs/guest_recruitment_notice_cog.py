@@ -10,6 +10,7 @@ from novus_roles import GUILD_ID
 
 logger = logging.getLogger("WOMBot")
 KEY = "guest-recruitment-20261201-v1"
+GUEST_CHANNEL = 1533249910525395054
 APP_CHANNEL = 1537889319220551753
 APP_MESSAGE = 1565523333762785311
 REQUESTED = dt.datetime(2026,12,1,tzinfo=dt.timezone.utc)
@@ -28,19 +29,18 @@ class GuestRecruitmentNotice(commands.Cog):
     async def deliver(self):
         try:
             with closing(sqlite3.connect("wom_multi.db",timeout=15)) as c:
-                if c.execute("SELECT 1 FROM guest_recruitment_deliveries WHERE key=?",(KEY,)).fetchone():
+                if c.execute("SELECT 1 FROM guest_recruitment_deliveries WHERE key=? AND channel_id=?",(KEY,GUEST_CHANNEL)).fetchone():
                     self.deliver.stop()
                     return
             guild=self.bot.get_guild(GUILD_ID)
             if not guild or not guild.me:
                 return
-            guests=[ch for ch in guild.text_channels if ch.name=="guest-chat"]
+            channel=guild.get_channel(GUEST_CHANNEL)
             verify=[ch for ch in guild.text_channels if ch.name=="welcome-and-verify"]
             app=guild.get_channel(APP_CHANNEL)
-            if len(guests)!=1 or len(verify)!=1 or not isinstance(app,discord.TextChannel):
+            if not isinstance(channel,discord.TextChannel) or len(verify)!=1 or not isinstance(app,discord.TextChannel):
                 logger.warning("Guest recruitment notice withheld: channel mapping not unique")
                 return
-            channel=guests[0]
             perms=channel.permissions_for(guild.me)
             if not (perms.send_messages and perms.read_message_history):
                 return
@@ -67,7 +67,7 @@ class GuestRecruitmentNotice(commands.Cog):
             if confirmed.author.id!=self.bot.user.id or confirmed.content!=text:
                 raise RuntimeError("Guest recruitment notice readback mismatch")
             with closing(sqlite3.connect("wom_multi.db",timeout=15)) as c,c:
-                c.execute("INSERT OR IGNORE INTO guest_recruitment_deliveries VALUES (?,?,?)",(KEY,channel.id,msg.id))
+                c.execute("INSERT OR REPLACE INTO guest_recruitment_deliveries VALUES (?,?,?)",(KEY,channel.id,msg.id))
             logger.info("Guest recruitment notice confirmed channel=%s message=%s",channel.id,msg.id)
             self.deliver.stop()
         except Exception:
