@@ -287,7 +287,10 @@ class TrialKCEligibilityCog(commands.Cog):
         with closing(db()) as c,c:
             c.execute("CREATE TABLE IF NOT EXISTS trial_pathway_transitions (key TEXT PRIMARY KEY, episode_id INTEGER NOT NULL, old_pathway TEXT, new_pathway TEXT, changed_at TEXT, deadline TEXT, dm_status TEXT, report_id INTEGER)")
             done=c.execute("SELECT * FROM trial_pathway_transitions WHERE key=?",(key,)).fetchone()
-        if done and done[6] and done[7]:
+        with closing(db()) as c,c:
+            c.execute("CREATE TABLE IF NOT EXISTS trial_pathway_hub_notices (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
+            hub_notice=c.execute("SELECT message_id FROM trial_pathway_hub_notices WHERE key=?",(key,)).fetchone()
+        if done and done[6] and done[7] and hub_notice:
             return
         if not guild.chunked:
             await guild.chunk(cache=True)
@@ -345,6 +348,33 @@ class TrialKCEligibilityCog(commands.Cog):
         if not done or await self.pathway(guild,member,row)!="rpp":
             return
         deadline=dt.datetime.fromisoformat(done[5])
+        # Confirm the transition is active and refresh the consolidated report
+        # before delivering the one-time, member-specific hub announcement.
+        if not hub_notice:
+            progress_cog=self.bot.get_cog("TrialProgressCog")
+            hub=guild.get_channel(HUB)
+            if progress_cog and isinstance(hub,discord.TextChannel) and hub.name=="trial-member-hub":
+                mark_dirty()
+                if await progress_cog.publish(force=True):
+                    content=(
+                        f"{member.mention} {check()} **Trial Pathway Updated**\n"
+                        "You've been switched to the **Raid Prep Program (RPP)**. "
+                        "Your existing KC and completed CAs carry over.\n"
+                        f"**New deadline:** <t:{int(deadline.timestamp())}:D>\n"
+                        "Use `!rpp` for program details and proof requirements, and `!reqs` for full membership requirements."
+                    )
+                    notice_msg=None
+                    async for candidate in hub.history(limit=100,after=dt.datetime.fromisoformat(done[4])-dt.timedelta(seconds=1)):
+                        if candidate.author.id==self.bot.user.id and candidate.content==content:
+                            notice_msg=candidate
+                            break
+                    if notice_msg is None:
+                        notice_msg=await hub.send(content,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
+                    confirmed=await hub.fetch_message(notice_msg.id)
+                    if confirmed.author.id==self.bot.user.id and confirmed.content==content:
+                        with closing(db()) as c,c:
+                            c.execute("INSERT OR IGNORE INTO trial_pathway_hub_notices VALUES (?,?)",(key,notice_msg.id))
+                        logger.info("SirGrotesque RPP hub notice confirmed message=%s episode=%s",notice_msg.id,eid)
         if not done[6]:
             text=f"**Novus Trial Pathway Updated**\nStaff have moved you to the Raid Prep Program (RPP), giving you a more structured route to full membership. Your new deadline is <t:{int(deadline.timestamp())}:D>. Existing progress counts. Please review the RPP requirements and contact staff for mentor guidance."
             try:
