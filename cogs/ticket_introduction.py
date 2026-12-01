@@ -14,9 +14,10 @@ from cogs.ticket_access_cog import GUILD_ID, reminder_db
 logger = logging.getLogger("WOMBot")
 MISC = 1532957347507601419
 LEARN = 1560642906518331402
+RAID_ELDER = 1560644228420341770
 CATEGORY_SUFFIXES = {
     1560643746188632205: "application",
-    1560644228420341770: "raid-elder",
+    RAID_ELDER: "raid-elder",
     1560643971623944203: "pvm-diary",
 }
 NAMING_CATEGORIES = frozenset((MISC, LEARN, *CATEGORY_SUFFIXES))
@@ -46,6 +47,23 @@ INTROS = {
         "• Description of the incident\n"
         "• Relevant screenshots or proof"),
 }
+RAID_ELDER_INTRO = (
+    "raid-elder", "Raid Elder Application", 0xDA373C,
+    "Thank you for applying to become a **Raid Elder**.\n\n"
+    "Your application will be reviewed by staff. If selected to move forward, we’ll coordinate one or more **trial teaching runs**.\n\n"
+    "Trial runs will be **spectated and evaluated** based on raid knowledge, current strategies, communication, and overall teaching ability.\n\n"
+    "We’ll follow up with next steps once your application has been reviewed.",
+)
+
+
+def introduction_for(category, label):
+    if category == MISC:
+        return INTROS.get(label)
+    if category == RAID_ELDER:
+        return RAID_ELDER_INTRO
+    return None
+
+
 LEARNERS = {
     "hmt": "hmt", "hard mode theatre of blood": "hmt",
     "theatre of blood hard mode": "hmt", "hard mode tob": "hmt", "tob hard mode": "hmt",
@@ -104,6 +122,9 @@ class TicketIntroductionCog(commands.Cog):
             conn.execute("CREATE TABLE IF NOT EXISTS ticket_intro_config (id INTEGER PRIMARY KEY CHECK(id=1), enabled_at TEXT NOT NULL)")
             conn.execute("INSERT OR IGNORE INTO ticket_intro_config VALUES (1,?)", (dt.datetime.now(dt.timezone.utc).isoformat(),))
             self.enabled_at = dt.datetime.fromisoformat(conn.execute("SELECT enabled_at FROM ticket_intro_config WHERE id=1").fetchone()[0])
+            conn.execute("CREATE TABLE IF NOT EXISTS ticket_intro_category_config (category_id INTEGER PRIMARY KEY, enabled_at TEXT NOT NULL)")
+            conn.execute("INSERT OR IGNORE INTO ticket_intro_category_config VALUES (?,?)", (RAID_ELDER, dt.datetime.now(dt.timezone.utc).isoformat()))
+            self.raid_elder_enabled_at = dt.datetime.fromisoformat(conn.execute("SELECT enabled_at FROM ticket_intro_category_config WHERE category_id=?", (RAID_ELDER,)).fetchone()[0])
             conn.execute("CREATE TABLE IF NOT EXISTS ticket_intro_delivery (channel_id INTEGER PRIMARY KEY, intro_id INTEGER, renamed INTEGER NOT NULL DEFAULT 0)")
         self.recover.start()
 
@@ -115,18 +136,26 @@ class TicketIntroductionCog(commands.Cog):
                 and channel.category_id in NAMING_CATEGORIES
                 and not channel.permissions_for(channel.guild.default_role).view_channel)
 
+    def intro_due(self, channel):
+        if channel.category_id == MISC:
+            return channel.created_at >= self.enabled_at
+        if channel.category_id == RAID_ELDER:
+            return channel.created_at >= self.raid_elder_enabled_at
+        return False
+
     async def process(self, channel):
         if not self.eligible(channel):
             return
         async with self.lock:
             with closing(reminder_db()) as conn:
                 row = conn.execute("SELECT intro_id,renamed FROM ticket_intro_delivery WHERE channel_id=?", (channel.id,)).fetchone()
-            intro_due = channel.category_id == MISC and channel.created_at >= self.enabled_at
+            intro_due = self.intro_due(channel)
             if row and row[1] and (not intro_due or row[0]):
                 return
             channel = await channel.guild.fetch_channel(channel.id)
             if not self.eligible(channel):
                 return
+            intro_due = self.intro_due(channel)
             data = metadata(channel.topic)
             if not data:
                 return
@@ -159,7 +188,10 @@ class TicketIntroductionCog(commands.Cog):
                 previous = next((m for m in messages if m.author.id == self.bot.user.id
                     and any(e.footer.text == FOOTER for e in m.embeds)), None)
                 if not previous:
-                    _, title, color, description = INTROS[label]
+                    intro = introduction_for(channel.category_id, label)
+                    if intro is None:
+                        return
+                    _, title, color, description = intro
                     embed = discord.Embed(title=f"NOVUS | {title}", color=color, description=description)
                     embed.set_footer(text=FOOTER)
                     previous = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
@@ -167,7 +199,7 @@ class TicketIntroductionCog(commands.Cog):
                 with closing(reminder_db()) as conn, conn:
                     conn.execute("INSERT INTO ticket_intro_delivery VALUES (?,?,?) ON CONFLICT(channel_id) DO UPDATE SET intro_id=excluded.intro_id",
                                  (channel.id, intro_id, int(renamed)))
-                logger.info("Misc ticket introduction delivered channel=%s type=%s message=%s", channel.id, label, intro_id)
+                logger.info("Ticket introduction delivered channel=%s type=%s message=%s", channel.id, label, intro_id)
             if not renamed and bot_perms.manage_channels:
                 desired = ticket_name(number, member, suffix)
                 if channel.name != desired:
