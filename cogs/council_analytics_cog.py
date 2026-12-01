@@ -9,6 +9,7 @@ import statistics
 from collections import Counter, defaultdict
 from contextlib import closing
 from zoneinfo import ZoneInfo
+from urllib.parse import urlparse, unquote
 
 import discord
 from discord.ext import commands, tasks
@@ -846,10 +847,84 @@ class CouncilAnalyticsCog(commands.Cog):
                 "top_raiders":top_gain_members(raids),
                 "coverage_accounts":len(covered),"owners":len(owners)}
 
+    async def recover_november_dashboard_files(self,message):
+        """Recover existing chart PNGs from Discord attachments or image CDN."""
+        allowed_hosts={"cdn.discordapp.com","media.discordapp.net","cdn.discordapp.net"}
+        def chart_name(url):
+            name=unquote(urlparse(str(url or "")).path.rsplit("/",1)[-1])
+            if name.startswith("novus-") and name.endswith(".png"):
+                return name
+            return None
+        def safe_image_url(url):
+            u=urlparse(str(url or ""))
+            return (u.scheme=="https" and u.hostname in allowed_hosts and
+                    not u.username and not u.password and u.path.startswith("/attachments/"))
+        attachments={a.filename:a for a in message.attachments}
+        chart_embeds=[e for e in message.embeds if e.image.url or e.image.proxy_url]
+        if not chart_embeds:
+            named=[a for a in message.attachments if a.filename.startswith("novus-") and a.filename.endswith(".png")]
+            if not named:
+                raise RuntimeError("Original dashboard images unavailable")
+            chart_embeds=[]
+            result=[]
+            for a in named:
+                data=await a.read()
+                if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise RuntimeError("Council dashboard attachment is not a PNG")
+                result.append((a.filename,data))
+            return result
+        # Council confirmed the simplified report has these three charts in
+        # this order. Use the filename when available, otherwise this known
+        # layout only when all three image cards exist.
+        fallback_names=("novus-roster-v3.png","novus-pvm-v3.png","novus-runeprofile-v3.png")
+        result=[]
+        for index,embed in enumerate(chart_embeds):
+            urls=[str(u) for u in (embed.image.url,embed.image.proxy_url) if u]
+            filename=next((n for u in urls if (n:=chart_name(u))),None)
+            if filename is None and len(chart_embeds)==3:
+                filename=fallback_names[index]
+            if filename is None:
+                raise RuntimeError("Dashboard image identity unavailable")
+            if filename in {name for name,_ in result}:
+                raise RuntimeError("Duplicate dashboard image identity")
+            attachment=attachments.get(filename)
+            if attachment is None:
+                # Discord may rename an uploaded file. Match its URL path.
+                paths={urlparse(u).path for u in urls if safe_image_url(u)}
+                attachment=next((a for a in message.attachments if urlparse(str(a.url)).path in paths),None)
+            data=None
+            if attachment is not None:
+                try:
+                    data=await attachment.read()
+                except discord.HTTPException:
+                    logger.warning("Council attachment read failed; attempting embedded image")
+            if not data or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                for url in urls:
+                    if not safe_image_url(url):
+                        continue
+                    try:
+                        async with self.bot.http_session.get(url,timeout=30,allow_redirects=False) as response:
+                            if response.status!=200:
+                                continue
+                            buf=bytearray()
+                            async for chunk in response.content.iter_chunked(65536):
+                                buf.extend(chunk)
+                                if len(buf)>10*1024*1024:
+                                    raise RuntimeError("Council dashboard image exceeds recovery limit")
+                            if buf.startswith(b"\x89PNG\r\n\x1a\n"):
+                                data=bytes(buf)
+                                break
+                    except Exception:
+                        logger.warning("Council embedded chart CDN recovery failed")
+            if not data or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError("Original dashboard image download unavailable")
+            result.append((filename,data))
+        return result
+
     async def backfill_monthly_pvm_leaders(self,guild,channel):
         """Add November leaders retroactively without altering original totals/charts."""
         key="2026-11"
-        revision="november-top10-pvm-recovery-v3-2026-12-01"
+        revision="november-top10-pvm-recovery-v4-2026-12-01"
         if getattr(self,"_november_leaders_confirmed",False):
             return
         saved=query("SELECT message_id,metrics_json FROM council_monthly_reports WHERE report_key=?",(key,))
@@ -862,9 +937,7 @@ class CouncilAnalyticsCog(commands.Cog):
         summary=next((e.copy() for e in message.embeds if e.title==title or (e.footer.text=="Novus Sync - Council Report" and e.title)),None)
         if summary is None:
             raise RuntimeError("Monthly report summary missing")
-        original=[a for a in message.attachments if a.filename.startswith("novus-") and a.filename.endswith(".png")]
-        if not original:
-            raise RuntimeError("Original dashboard attachments unavailable")
+
         end=dt.datetime(2026,12,1,tzinfo=ET)
         old=json.loads(saved[0][1])
         if old.get("top_pvmers") and "top_raiders" in old and (old.get("top_pvm_coverage") or old.get("coverage_accounts")):
@@ -886,12 +959,9 @@ class CouncilAnalyticsCog(commands.Cog):
         files=[]
         cards=[]
         try:
-            for attachment in original:
-                data=await attachment.read()
-                if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-                    raise RuntimeError("Council dashboard attachment is not a PNG")
-                files.append(discord.File(io.BytesIO(data),filename=attachment.filename))
-                cards.append(discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+attachment.filename))
+            for filename,data in await self.recover_november_dashboard_files(message):
+                files.append(discord.File(io.BytesIO(data),filename=filename))
+                cards.append(discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+filename))
             if self.council_channel(guild)!=channel:
                 raise RuntimeError("Council channel privacy changed")
             filenames=[f.filename for f in files]
@@ -914,7 +984,7 @@ class CouncilAnalyticsCog(commands.Cog):
                     or sum(bool(e.image.url) for e in confirmed.embeds[1:])!=len(cards)
                     or [e.title for e in confirmed.embeds[1:]]!=[e.title for e in ordered]
                     or [(f.name,f.value) for e in confirmed.embeds if e.title=="Monthly PvM Leaders" for f in e.fields]!=[(f.name,f.value) for f in leader.fields]
-                    or [a.filename for a in confirmed.attachments]!=filenames
+                    or any(not str(e.image.url).startswith("https://") for e in confirmed.embeds[1:] if e.title!="Monthly PvM Leaders")
                     or any(e.title=="Key context" for e in confirmed.embeds)
                     or [(f.name,f.value) for f in confirmed.embeds[0].fields]!=[(f.name,f.value) for f in summary.fields]):
                 raise RuntimeError("Monthly PvM leaderboard readback mismatch")
@@ -925,6 +995,14 @@ class CouncilAnalyticsCog(commands.Cog):
                 conn.execute("UPDATE council_monthly_reports SET metrics_json=? WHERE report_key=?",(json.dumps(old),key))
                 conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
             self._november_leaders_confirmed=True
+            # Remove only this bot’s obsolete repair notices after success.
+            for diagnostic_key,diagnostic_id in query("SELECT key,value FROM council_analytics_meta WHERE key LIKE 'november-pvm-diagnostic-%'"):
+                try:
+                    diagnostic=await channel.fetch_message(int(diagnostic_id))
+                    if diagnostic.author.id==self.bot.user.id and diagnostic.content.startswith("November PvM leaderboard recovery:"):
+                        await diagnostic.delete()
+                except discord.HTTPException:
+                    pass
             logger.info("November PvM leaders added message=%s pvm=%s raids=%s",message.id,rankings["top_pvmers"],rankings["top_raiders"])
         finally:
             for file in files:
@@ -1026,7 +1104,7 @@ class CouncilAnalyticsCog(commands.Cog):
                     # Never expose exception text (which may contain sensitive data).
                     category=(str(exc) if isinstance(exc,RuntimeError) and str(exc) in {
                         "Monthly report record missing","Monthly report summary missing",
-                        "Original dashboard attachments unavailable","Council leaderboard WOM group unavailable",
+                        "Original dashboard attachments unavailable","Original dashboard images unavailable","Original dashboard image download unavailable","Dashboard image identity unavailable","Duplicate dashboard image identity","Council leaderboard WOM group unavailable",
                         "Council WOM group unavailable","Council leaderboard WOM roster unavailable",
                         "Council leaderboard WOM monthly gains unavailable",
                         "Council leaderboard has no comparable positive WOM data",
