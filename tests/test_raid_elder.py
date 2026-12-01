@@ -1,5 +1,5 @@
 import unittest
-from cogs.raid_elder_cog import criteria,tally,requested_raids,rubric
+from cogs.raid_elder_cog import criteria,tally,requested_raids,rubric,evaluation_pages,resume_page
 
 class ElderTests(unittest.TestCase):
     def test_count(self):
@@ -31,3 +31,13 @@ class ElderTests(unittest.TestCase):
         for i in range(9):
             v[str(i)]="0"
         self.assertEqual(tally("tob",v)[3],"Do Not Approve")
+
+    def test_encounter_pages(self):
+        pages=evaluation_pages("tob")
+        self.assertEqual([i for _,_,_,indices in pages for i in indices],list(range(43)))
+        self.assertLessEqual(len(pages),25)
+        for section,_,_,indices in pages:
+            self.assertLessEqual(len(indices),3)
+            self.assertTrue(all(criteria("tob")[i][0]==section for i in indices))
+        self.assertEqual(resume_page("tob",{}),0)
+        self.assertEqual(resume_page("tob",{str(i):"1" for i in range(6)}),2)

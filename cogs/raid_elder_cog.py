@@ -36,6 +36,23 @@ SCORING = ("✅ = 1 point · ⚠️ = 0.5 · ❌ = 0 · N/A = excluded\n"
 def criteria(raid):
     return [(section,item.rstrip("*"),item.endswith("*")) for section,items in TEMPLATES[raid][1] for item in items]
 
+def evaluation_pages(raid):
+    # Three rating selects, one jump select, one button row fit Discord's
+    # five action rows. Keep each page within one encounter.
+    pages=[]
+    offset=0
+    for section,items in TEMPLATES[raid][1]:
+        count=(len(items)+2)//3
+        for part in range(count):
+            indices=tuple(range(offset+part*3,offset+min(part*3+3,len(items))))
+            pages.append((section,part+1,count,indices))
+        offset+=len(items)
+    return pages
+
+def resume_page(raid,values):
+    return next((index for index,(_,_,_,indices) in enumerate(evaluation_pages(raid))
+                 if any(str(i) not in values for i in indices)),0)
+
 def requested_raids(content):
     m=re.search(r"(?im)^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?Raids?\s+You\s+Wish\s+to\s+Teach[ \t]*:[ \t]*(?:\*\*)?[ \t]*(?:\n[ \t]*)?([^\n]+)",content or "")
     if not m:
@@ -170,7 +187,7 @@ class Start(discord.ui.View):
                 return await deny(i,"This is not an active Raid Elder evaluation.")
             if r["decision"]:
                 return await deny(i,"This evaluation is already finalized. Staff can review the posted result.")
-            v=Editor(self.cog,self.raid,i.channel_id,i.user.id,0)
+            v=Editor(self.cog,self.raid,i.channel_id,i.user.id,resume_page(self.raid,r['ratings']))
             await i.followup.send(embed=v.embed(),view=v,ephemeral=True)
 
 class Editor(discord.ui.View):
@@ -178,9 +195,11 @@ class Editor(discord.ui.View):
         super().__init__(timeout=900)
         self.cog,self.raid,self.channel,self.user,self.page=cog,raid,channel,user,page
         self.items=criteria(raid)
-        self.pages=(len(self.items)+3)//4
+        self.sections=evaluation_pages(raid)
+        self.pages=len(self.sections)
+        self.section,self.part,self.parts,self.indices=self.sections[page]
         self.values=record(channel,raid)["ratings"]
-        for row,index in enumerate(range(page*4,min(page*4+4,len(self.items)))):
+        for row,index in enumerate(self.indices):
             section,label,na=self.items[index]
             menu=discord.ui.Select(placeholder=f"{section}: {label}"[:100],row=row,options=[
                 discord.SelectOption(label=title,value=value,default=self.values.get(str(index))==value)
@@ -197,6 +216,19 @@ class Editor(discord.ui.View):
                     await self.render(i,self.page)
             menu.callback=rate
             self.add_item(menu)
+        options=[]
+        for page_index,(section,part,parts,indices) in enumerate(self.sections):
+            completed=sum(str(idx) in self.values for idx in indices)
+            label=section+(f" ({part}/{parts})" if parts>1 else "")
+            options.append(discord.SelectOption(label=label,value=str(page_index),
+                description=f"{completed}/{len(indices)} rated",
+                emoji="✅" if completed==len(indices) else "⚠️" if completed else None,
+                default=page_index==page))
+        jump=discord.ui.Select(placeholder="Jump to Encounter",row=3,options=options)
+        async def jump_to(i):
+            await self.render(i,int(jump.values[0]))
+        jump.callback=jump_to
+        self.add_item(jump)
         for label,delta in (("Previous",-1),("Next",1)):
             b=discord.ui.Button(label=label,row=4,style=discord.ButtonStyle.secondary,disabled=not 0<=page+delta<self.pages)
             async def nav(i,change=delta):
@@ -212,10 +244,15 @@ class Editor(discord.ui.View):
             return False
         return True
     def embed(self):
-        e=discord.Embed(title="NOVUS | Staff Evaluation",color=0x55C9E9,description=f"**{TEMPLATES[self.raid][0]}** · Page {self.page+1}/{self.pages}\n**{len(self.values)}/{len(self.items)}** rated. Progress saves automatically.")
-        for index in range(self.page*4,min(self.page*4+4,len(self.items))):
-            section,label,_=self.items[index]
-            e.add_field(name=f"{index+1}. {section}",value=label+"\n**"+RATINGS.get(self.values.get(str(index)),"Not rated")+"**",inline=False)
+        section_indices=[idx for idx,(section,_,_) in enumerate(self.items) if section==self.section]
+        section_done=sum(str(idx) in self.values for idx in section_indices)
+        e=discord.Embed(title="NOVUS | Staff Evaluation",color=0x55C9E9,
+            description=f"**{TEMPLATES[self.raid][0]}**\n**{self.section.upper()}** · Part {self.part}/{self.parts}\n"
+                        f"Encounter: {section_done}/{len(section_indices)} rated · Overall: **{len(self.values)}/{len(self.items)}**\n"
+                        "Progress saves automatically.")
+        for index in self.indices:
+            _,label,_=self.items[index]
+            e.add_field(name=f"{index+1}. {label}",value=RATINGS.get(self.values.get(str(index)),"Not rated"),inline=False)
         score=tally(self.raid,self.values)
         if score:
             e.add_field(name="Calculated recommendation",value=f"{score[0]:g}/{score[1]} · {score[2]:.2f}% · {score[3]}",inline=False)
