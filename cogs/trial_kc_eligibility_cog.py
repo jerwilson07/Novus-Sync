@@ -105,6 +105,94 @@ class TrialKCEligibilityCog(commands.Cog):
         self.pathway_maintenance.cancel()
         self.rpp_daily.cancel()
 
+    @app_commands.command(name="rpp", description="Check your personal Raid Prep Program progress")
+    @app_commands.checks.cooldown(1, 60.0, key=lambda i: (i.guild_id, i.user.id))
+    async def rpp(self, interaction: discord.Interaction):
+        if interaction.guild_id != GUILD or not isinstance(interaction.user,discord.Member):
+            await interaction.response.send_message("Use this command in the Novus Discord server.",ephemeral=True)
+            return
+        member=interaction.user
+        if not is_trial(member) and not any(r.id in (ROLE_IDS["verified"],ROLE_IDS["member"]) for r in member.roles):
+            await interaction.response.send_message("Verify your RuneScape account with /rsn before checking RPP progress.",ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            payload=await self.wom_payload(member)
+            if not payload or not payload.get("name"):
+                await interaction.followup.send(f"{STATUS_WARNING} Your WOM account or snapshot could not be verified. Check your RSN and update your profile on Wise Old Man, then try again.",ephemeral=True)
+                return
+            # Same shared, rate-limited RuneProfile endpoint and RPP task matching
+            # as the daily RPP progress checks; no role or pathway modifications.
+            rp=self.bot.get_cog("RuneProfileCog")
+            task_data=None
+            if rp:
+                try:
+                    task_data=await rp.task_data(payload["name"])
+                except Exception:
+                    logger.exception("Personal RPP CA lookup unavailable member=%s",member.id)
+            progress=rpp_progress(payload.get("values"),task_data)
+            values=payload.get("values",{})
+            total,_=kc_qualification(values)
+            all_raids_known=all(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
+            any_raids_known=any(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
+            total_text=(f"{total:,} total" if all_raids_known else f"{total:,} confirmed (partial)" if any_raids_known else "Unverified")
+            fmt=lambda v:f"{v:,}" if type(v) is int and v>=0 else "?"
+            pathway,start,deadline=await self.trial_timing(interaction.guild,member) if is_trial(member) else (None,None,None)
+            description=f"**RSN:** {discord.utils.escape_markdown(payload['name'])}"
+            if pathway=="rpp":
+                description+="\n**Pathway:** Raid Prep Program"
+                description+=f"\n**Deadline:** <t:{int(deadline.timestamp())}:D>" if deadline else "\n**Deadline:** Awaiting verification"
+            else:
+                description+="\nPersonal checklist • Not a change to your trial pathway."
+            all_kc=all(t["status"]=="baseline_met" for t in progress["kc"])
+            all_ca=progress["ca_completed"]==progress["ca_total"]
+            embed=discord.Embed(title="✦ Novus RPP • Your Progress",description=description,
+                color=discord.Color.green() if all_kc and all_ca else discord.Color.blurple(),timestamp=dt.datetime.now(dt.timezone.utc))
+            embed.add_field(name="Raid KC",value=f"**{total_text}**\n"+"\n".join(f"{n}: {fmt(values.get(k))}" for n,k in RAIDS),inline=True)
+            embed.add_field(name="RPP Boss Progress",value="\n".join(
+                f"{rpp_benchmark_icon(t['kc'],t['minimum'],t['upper'])} {t['name']}: {fmt(t['kc'])}/{t['minimum'] if t['minimum']==t['upper'] else str(t['minimum'])+'–'+str(t['upper'])}"
+                for t in progress["kc"]),inline=True)
+            from cogs.runeprofile_cog import parse_tasks
+            parsed=parse_tasks(task_data)
+            profile=f"{check()} Profile synced • {parsed[0] or 'No tier'} • {parsed[1]:,} CA points" if parsed else f"{STATUS_WARNING} CA data unverified. Sync the RuneProfile plugin and try again."
+            all_known=all(t["status"] in ("complete","incomplete") for t in progress["ca"])
+            ca_count=f"{progress['ca_completed']}/{progress['ca_total']}" if all_known else f"{progress['ca_completed']} confirmed / {progress['ca_total']}"
+            embed.add_field(name="RuneProfile",value=f"{profile}\nRequired CAs: **{ca_count}**",inline=False)
+            embed.add_field(name="Required CA Tasks",value="\n".join(
+                f"{check() if t['status']=='complete' else STATUS_X if t['status']=='incomplete' else STATUS_WARNING} {t['name']}"
+                for t in progress["ca"]),inline=False)
+            embed.add_field(name="Manual Proof / Mentor Review",value="\n".join(
+                f"• {task}" for task in progress["manual_proof_required"])+
+                "\nSubmit recorded proof or obtain mentor verification. These tasks are not automatically tracked.",inline=False)
+            snapshot=payload.get("snapshot")
+            try:
+                snapshot_time=dt.datetime.fromisoformat(snapshot.replace("Z","+00:00"))
+                if snapshot_time.tzinfo is None:
+                    snapshot_time=snapshot_time.replace(tzinfo=dt.timezone.utc)
+                snapshot_label=f"<t:{int(snapshot_time.timestamp())}:R>"
+            except (ValueError,TypeError,AttributeError):
+                snapshot_label="Timestamp unavailable"
+            embed.add_field(name="Data & Next Steps",value=f"WOM snapshot: {snapshot_label}. Update WOM and sync RuneProfile after completing tasks.\n"+
+                (f"{check()} Automated benchmarks met. Submit proof for staff review." if all_kc and all_ca else "Use !rpp for the full guide. Staff approval and manual proof remain required."),inline=False)
+            embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
+            embed.set_footer(text="Novus Sync - Raid Prep Program")
+            from cogs.trial_progress_cog import LINK
+            view=discord.ui.View(timeout=None)
+            view.add_item(discord.ui.Button(label="Apply for Full Membership",url=LINK))
+            await interaction.followup.send(embed=embed,view=view,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            logger.exception("Personal RPP check failed member=%s",member.id)
+            await interaction.followup.send(f"{STATUS_WARNING} Your progress could not be checked right now. Please try again later.",ephemeral=True)
+
+    @rpp.error
+    async def rpp_error(self,interaction: discord.Interaction,error: app_commands.AppCommandError):
+        if isinstance(error,app_commands.CommandOnCooldown):
+            await interaction.response.send_message(f"Try again in {max(1,int(error.retry_after)+1)} seconds. This protects WOM and RuneProfile from repeated requests.",ephemeral=True)
+        else:
+            logger.error("RPP command error: %s",error)
+            if not interaction.response.is_done():
+                await interaction.response.send_message("The RPP check could not be completed.",ephemeral=True)
+
     @app_commands.command(name="trialpathway", description="Classify a current Trial Member for progress reports")
     @app_commands.choices(pathway=[
         app_commands.Choice(name="KC Progression", value="kc"),
