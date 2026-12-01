@@ -837,9 +837,9 @@ class CouncilAnalyticsCog(commands.Cog):
                 file.close()
 
     async def revise_november_membership_dashboard(self,guild,channel):
-        """Revise the Membership and Member progression PNGs only."""
+        """Revise Membership and Member progression and omit Recruitment & trials."""
         key="2026-11"
-        revision="november-membership-and-progression-simplified-2026-12-01"
+        revision="november-simplified-no-recruitment-2026-12-01"
         if query("SELECT value FROM council_analytics_meta WHERE key=?",(revision,)):
             return
         saved=query("SELECT message_id FROM council_monthly_reports WHERE report_key=?",(key,))
@@ -853,7 +853,7 @@ class CouncilAnalyticsCog(commands.Cog):
         original=[a for a in message.attachments if a.filename.startswith("novus-") and a.filename.endswith(".png")]
         if summary is None or not original:
             return
-        if not any(a.filename.startswith(("novus-roster-","novus-progression-")) for a in original):
+        if not any(a.filename.startswith(("novus-roster-","novus-progression-","novus-recruitment-v")) for a in original):
             return
         end=dt.datetime(2026,12,1,tzinfo=ET)
         _,_,data=await self.build(guild,previous_month(end),end,key)
@@ -863,6 +863,8 @@ class CouncilAnalyticsCog(commands.Cog):
         cards=[]
         try:
             for attachment in original:
+                if attachment.filename.startswith("novus-recruitment-v"):
+                    continue
                 if attachment.filename.startswith(("novus-roster-","novus-progression-")):
                     name="roster" if attachment.filename.startswith("novus-roster-") else "progression"
                     replacement=replacements.get(name)
@@ -1003,11 +1005,6 @@ def render_dashboards(d):
     board("roster","Membership","Account movement",[
         bar("WOM account movements",[("Joined",d["wom_joins"]),("Left",d["wom_leaves"])],GREEN) if d["wom_complete"] or d["wom_joins"] or d["wom_leaves"] else None,
         ],"Account movement counts are not unique member joins or departures.")
-    board("recruitment","Recruitment & trials","Tracked application and trial outcomes",[
-        bar("Classified recruitment",[("Applications",d["opened"]),("Approvals",d["approved"])]) if d["opened"] or d["approved"] or d["complete"] else None,
-        bar("Observed trial outcomes",[("Active",d["active"]),("Vouch graduation",d["passed"] or (0 if d["complete"] else None)),("Other pathway",d["other"] or (0 if d["complete"] else None)),("Unclassified",d["unknown"] or (0 if d["complete"] else None)),("Closed",d["departed"] or (0 if d["complete"] else None))]),
-        bar("Completed pathways",[({"standard":"200+ KC","alternative":"100+ KC + cape","rpp":"RPP","raidtrial":"Raid Trial"}.get(k,k),v) for k,v in d.get("paths",{}).items() if v],GREEN),
-        ],"Observed outcomes only; unclassified historical records are excluded.")
     board("pvm","PvM activity","Observed WOM kill-count gains",[
         bar("Raid KC gained (all modes)",sorted(d["raids"].items(),key=lambda x:-(x[1] or 0)),GREEN,True),
         bar("Top non-raid bosses",list(d["bosses"].items())[:5]),
