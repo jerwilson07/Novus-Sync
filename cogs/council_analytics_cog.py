@@ -234,9 +234,12 @@ class CouncilAnalyticsCog(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
         self.last_snapshot=None
+        self._november_repair_lock=asyncio.Lock()
         self.tick.start()
+        self.november_leader_repair.start()
     def cog_unload(self):
         self.tick.cancel()
+        self.november_leader_repair.cancel()
     def council_channel(self,guild):
         channel=guild.get_channel(CHANNEL)
         if not isinstance(channel,discord.TextChannel) or channel.name.casefold()!="council-chat" or channel.permissions_for(guild.default_role).view_channel:
@@ -846,37 +849,35 @@ class CouncilAnalyticsCog(commands.Cog):
     async def backfill_monthly_pvm_leaders(self,guild,channel):
         """Add November leaders retroactively without altering original totals/charts."""
         key="2026-11"
-        revision="november-top10-pvm-recovery-v2-2026-12-01"
+        revision="november-top10-pvm-recovery-v3-2026-12-01"
         if getattr(self,"_november_leaders_confirmed",False):
             return
         saved=query("SELECT message_id,metrics_json FROM council_monthly_reports WHERE report_key=?",(key,))
         if not saved:
-            return
+            raise RuntimeError("Monthly report record missing")
         message=await channel.fetch_message(saved[0][0])
         title="✦ December 1 Council Report | November 2026 Review"
         if message.author.id!=self.bot.user.id or not self.report_matches(message,key,title) or self.council_channel(guild)!=channel:
             raise RuntimeError("Council report identity/privacy mismatch")
-        summary=next((e.copy() for e in message.embeds if e.title==title),None)
+        summary=next((e.copy() for e in message.embeds if e.title==title or (e.footer.text=="Novus Sync - Council Report" and e.title)),None)
         if summary is None:
-            return
+            raise RuntimeError("Monthly report summary missing")
         original=[a for a in message.attachments if a.filename.startswith("novus-") and a.filename.endswith(".png")]
         if not original:
-            return
+            raise RuntimeError("Original dashboard attachments unavailable")
         end=dt.datetime(2026,12,1,tzinfo=ET)
         old=json.loads(saved[0][1])
-        previous=query("SELECT value FROM council_analytics_meta WHERE key IN (?,?,?)",
-            (revision,"november-top10-pvm-before-activity-2026-12-01","november-top10-pvm-gains-2026-12-01"))
-        if previous and old.get("top_pvmers") and "top_raiders" in old:
+        if old.get("top_pvmers") and "top_raiders" in old and (old.get("top_pvm_coverage") or old.get("coverage_accounts")):
             coverage=old.get("top_pvm_coverage",{})
             rankings={**old,"coverage_accounts":coverage.get("accounts",old.get("coverage_accounts",0)),"owners":coverage.get("owners",old.get("owners",0))}
         else:
             rankings=await self.monthly_leader_data(guild,previous_month(end),end)
         if not rankings.get("coverage_accounts"):
-            return
+            raise RuntimeError("No comparable monthly WOM account coverage")
         remove_monthly_pvm_fields(summary)
         leader=monthly_pvm_card(rankings,backfill=True)
         if leader is None:
-            return
+            raise RuntimeError("No positive monthly PvM gains")
         # Preserve computed rankings even if a Discord edit or readback fails.
         old.update({k:rankings[k] for k in ("top_pvmers","top_raiders")})
         old["top_pvm_coverage"]={"accounts":rankings["coverage_accounts"],"owners":rankings["owners"],"backfilled":True}
@@ -892,8 +893,10 @@ class CouncilAnalyticsCog(commands.Cog):
                 files.append(discord.File(io.BytesIO(data),filename=attachment.filename))
                 cards.append(discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+attachment.filename))
             if self.council_channel(guild)!=channel:
-                return
+                raise RuntimeError("Council channel privacy changed")
             filenames=[f.filename for f in files]
+            if not any(f.filename.startswith("novus-pvm-") for f in files):
+                raise RuntimeError("PvM dashboard attachment missing")
             ordered=place_monthly_pvm_card(cards,files,leader)
             # A revision marker alone cannot prove that later edits preserved the card.
             def layout_ok(msg):
@@ -901,7 +904,8 @@ class CouncilAnalyticsCog(commands.Cog):
                 return (len(current)==len(ordered)+1
                     and [e.title for e in current[1:]]==[e.title for e in ordered]
                     and any(e.title=="Monthly PvM Leaders" and [(f.name,f.value) for f in e.fields]==[(f.name,f.value) for f in leader.fields] for e in current)
-                    and not any(f.name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Monthly PvM coverage") for f in current[0].fields))
+                    and not any(f.name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Monthly PvM coverage") for f in current[0].fields)
+                    and sum(bool(e.image.url) for e in current[1:])==len(cards))
             if not layout_ok(message):
                 await message.edit(embeds=[summary]+ordered,attachments=files,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(message.id)
@@ -991,6 +995,70 @@ class CouncilAnalyticsCog(commands.Cog):
             for _,buf in images:
                 buf.close()
 
+    @tasks.loop(minutes=5)
+    async def november_leader_repair(self):
+        if getattr(self,"_november_leaders_confirmed",False):
+            self.november_leader_repair.stop()
+            return
+        async with self._november_repair_lock:
+            guild=self.bot.get_guild(GUILD)
+            if not guild:
+                return
+            try:
+                if not guild.chunked:
+                    await guild.chunk(cache=True)
+                channel=self.council_channel(guild)
+                if channel is None or not guild.chunked:
+                    logger.warning("Council leaderboard repair blocked by privacy or incomplete member cache")
+                    return
+                # Each legacy migration is isolated. Its failure must never stop
+                # the independent leaderboard update.
+                for migration in (self.remove_november_key_context,self.revise_november_membership_dashboard):
+                    try:
+                        await migration(guild,channel)
+                    except Exception:
+                        logger.exception("Council legacy report migration failed; continuing leaderboard recovery")
+                try:
+                    await self.backfill_monthly_pvm_leaders(guild,channel)
+                except Exception as exc:
+                    logger.exception("November leaderboard independent recovery failed")
+                    # One private diagnostic per failure category, not a new report.
+                    # Never expose exception text (which may contain sensitive data).
+                    category=(str(exc) if isinstance(exc,RuntimeError) and str(exc) in {
+                        "Monthly report record missing","Monthly report summary missing",
+                        "Original dashboard attachments unavailable","Council leaderboard WOM group unavailable",
+                        "Council WOM group unavailable","Council leaderboard WOM roster unavailable",
+                        "Council leaderboard WOM monthly gains unavailable",
+                        "Council leaderboard has no comparable positive WOM data",
+                        "No comparable monthly WOM account coverage","No positive monthly PvM gains",
+                        "PvM dashboard attachment missing","Monthly PvM leaderboard readback mismatch",
+                        "Council report identity/privacy mismatch","Council channel privacy changed",
+                        "Council dashboard attachment is not a PNG"
+                    } else type(exc).__name__)
+                    if self.council_channel(guild)!=channel:
+                        return
+                    key="november-pvm-diagnostic-v3:"+category
+                    if not query("SELECT value FROM council_analytics_meta WHERE key=?",(key,)):
+                        text=f"November PvM leaderboard recovery: **{category}**. Existing Council report preserved."
+                        msg=None
+                        async for candidate in channel.history(limit=50):
+                            if candidate.author.id==self.bot.user.id and candidate.content==text:
+                                msg=candidate
+                                break
+                        if msg is None:
+                            msg=await channel.send(text,allowed_mentions=discord.AllowedMentions.none())
+                        with closing(db()) as conn,conn:
+                            conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(key,str(msg.id)))
+                if getattr(self,"_november_leaders_confirmed",False):
+                    self.november_leader_repair.stop()
+            except Exception:
+                logger.exception("November leaderboard repair worker failed")
+
+    @november_leader_repair.before_loop
+    async def before_november_leader_repair(self):
+        await self.bot.wait_until_ready()
+        await asyncio.sleep(35)
+
     @tasks.loop(minutes=15)
     async def tick(self):
         try:
@@ -1020,9 +1088,8 @@ class CouncilAnalyticsCog(commands.Cog):
             if boundary>=dt.datetime(2026,12,1,tzinfo=ET) and local>=boundary.replace(hour=12):
                 start=previous_month(boundary)
                 await self.deliver(guild,channel,start,boundary,start.strftime("%Y-%m"))
-            await self.remove_november_key_context(guild,channel)
-            await self.revise_november_membership_dashboard(guild,channel)
-            await self.backfill_monthly_pvm_leaders(guild,channel)
+            # The report repair worker owns these message edits so they cannot race.
+            # New monthly delivery remains independent.
         except Exception:
             logger.exception("Council analytics report cycle failed")
     @tick.before_loop
