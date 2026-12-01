@@ -386,7 +386,7 @@ class VerificationReviewButton(discord.ui.DynamicItem[discord.ui.Button], templa
             return
         # The explicitly labelled button is the staff member's confirmation.
         # Stale Remind buttons must not silently become direct-send controls.
-        if self.item.label != "Send requested DM":
+        if self.item.label not in ("Send requested DM", "Send DM"):
             await interaction.response.send_message("Use the updated verification review card.", ephemeral=True)
             return
         await bot.send_verification_reminder(
@@ -535,13 +535,13 @@ class WOMBot(
         return result
 
     async def verification_review_post(self):
-        key = "novus_verification_staff_review_20261201_v10"
+        key = "novus_verification_staff_review_20261201_v11"
         with sqlite3.connect(DB_PATH) as conn:
             if conn.execute("SELECT 1 FROM bot_stats WHERE key=?", (key,)).fetchone():
                 return
             previous = conn.execute(
-                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?,?,?,?,?) ORDER BY key DESC",
-                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,10))
+                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?,?,?,?,?,?) ORDER BY key DESC",
+                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,11))
             ).fetchall()
         guild = self.get_guild(self.VERIFICATION_GUILD)
         if guild is None or guild.get_role(self.VERIFICATION_ROLE) is None:
@@ -601,16 +601,15 @@ class WOMBot(
         message_ids = []
         for page, group in enumerate(pages, 1):
             heading = f"## {title}" + (f" · Page {page}/{len(pages)}" if len(pages)>1 else "")
-            intro = (f"{heading}\n**{len(members)} without Verified · {len(prior)} prior records**\n\n"
-                     "Help guests who may have missed RSN verification with a friendly reminder. "
-                     "Direct them to <#1533538493714792539>. "
-                     "Click Send requested DM only if the guest requested assistance. No repeat reminders.")
+            intro = (f"{heading}\n**{len(members)} unverified · {len(prior)} prior records**\n"
+                     "Send a DM only for requested verification help. No repeat reminders.\n"
+                     "-# <#1533538493714792539>")
             container = discord.ui.Container(discord.ui.TextDisplay(intro),
                                              discord.ui.Separator(),
                                              accent_colour=discord.Colour.blue())
             for member in group:
                 status = statuses[member.id]
-                button = VerificationReviewButton(member.id, "Send requested DM")
+                button = VerificationReviewButton(member.id, "Send DM")
                 self.apply_verification_button_status(button.item, "prior record" if member.id in prior else (status[0] if status else None))
                 line = self.verification_display_name(member)
                 if member.id in prior:
@@ -656,7 +655,7 @@ class WOMBot(
             button.label, button.style = styles.get(status, ("Attempted", discord.ButtonStyle.secondary))
             button.disabled = True
         else:
-            button.label = "Send requested DM"
+            button.label = "Send DM"
             button.style = discord.ButtonStyle.secondary
             button.disabled = False
 
