@@ -68,6 +68,40 @@ def rpp_benchmark_icon(kc, minimum, upper):
         return STATUS_X
     return STATUS_WARNING
 
+def rpp_display_fields(values, progress, parsed, *, profile_missing=False):
+    """One presentation standard for personal and staff RPP progress embeds."""
+    known=[values.get(key) for _,key in RAIDS]
+    valid=[kc for kc in known if type(kc) is int and kc>=0]
+    total=f"{sum(valid):,}" if valid else "Unverified"
+    if valid and len(valid)!=len(known):
+        total+=" confirmed (partial)"
+    fmt=lambda kc:f"{kc:,}" if type(kc) is int and kc>=0 else "?"
+    boss_lines=[]
+    for boss in progress["kc"]:
+        low,high=boss["minimum"],boss["upper"]
+        target=str(low) if low==high else f"{low}–{high}"
+        boss_lines.append(f"{rpp_benchmark_icon(boss['kc'],low,high)} {boss['name']}: {fmt(boss['kc'])}/{target}")
+    if parsed:
+        tier,points=parsed
+        profile=f"{tier} Tier CA - {points:,} points" if tier else f"CA tier not reached - {points:,} points"
+    else:
+        profile=f"{STATUS_WARNING} Profile not found. Sync RuneProfile." if profile_missing else f"{STATUS_WARNING} CA data unverified. Sync RuneProfile."
+    verified=all(t["status"] in ("complete","incomplete") for t in progress["ca"])
+    completed=progress["ca_completed"]
+    ca_total=progress["ca_total"]
+    ca_text=f"{completed}/{ca_total}" if verified else f"{completed}/{ca_total} confirmed (partial)"
+    ca_lines=[f"{check() if t['status']=='complete' else STATUS_X if t['status']=='incomplete' else STATUS_WARNING} {t['name']}" for t in progress["ca"]]
+    return [
+        (f"Raid KC - {total}","\n".join(f"{name}: {fmt(values.get(key))}" for name,key in RAIDS),True),
+        ("RPP Boss Progress","\n".join(boss_lines),True),
+        ("RuneProfile",f"{profile}\nRequired CAs: **{ca_text}**",False),
+        ("Required CA Tasks","\n".join(ca_lines),False),
+    ]
+
+def add_rpp_display_fields(embed, values, progress, parsed, *, profile_missing=False):
+    for name,value,inline in rpp_display_fields(values,progress,parsed,profile_missing=profile_missing):
+        embed.add_field(name=name,value=value,inline=inline)
+
 def trial_deadline(started, pathway):
     if started is None or pathway not in ("kc", "rpp", "raidtrial"):
         return None
@@ -132,11 +166,6 @@ class TrialKCEligibilityCog(commands.Cog):
                     logger.exception("Personal RPP CA lookup unavailable member=%s",member.id)
             progress=rpp_progress(payload.get("values"),task_data)
             values=payload.get("values",{})
-            total,_=kc_qualification(values)
-            all_raids_known=all(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
-            any_raids_known=any(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
-            total_text=(f"{total:,}" if all_raids_known else f"{total:,} confirmed (partial)" if any_raids_known else "Unverified")
-            fmt=lambda v:f"{v:,}" if type(v) is int and v>=0 else "?"
             pathway,start,deadline=await self.trial_timing(interaction.guild,member) if is_trial(member) else (None,None,None)
             description=member.mention
             if pathway=="rpp":
@@ -148,19 +177,8 @@ class TrialKCEligibilityCog(commands.Cog):
             all_ca=progress["ca_completed"]==progress["ca_total"]
             embed=discord.Embed(title="✦ Novus RPP • Your Progress",description=description,
                 color=discord.Color.green() if all_kc and all_ca else discord.Color.blurple(),timestamp=dt.datetime.now(dt.timezone.utc))
-            embed.add_field(name=f"Raid KC - {total_text}",value="\n".join(f"{n}: {fmt(values.get(k))}" for n,k in RAIDS),inline=True)
-            embed.add_field(name="RPP Boss Progress",value="\n".join(
-                f"{rpp_benchmark_icon(t['kc'],t['minimum'],t['upper'])} {t['name']}: {fmt(t['kc'])}/{t['minimum'] if t['minimum']==t['upper'] else str(t['minimum'])+'–'+str(t['upper'])}"
-                for t in progress["kc"]),inline=True)
             from cogs.runeprofile_cog import parse_tasks
-            parsed=parse_tasks(task_data)
-            profile=f"{parsed[0]} Tier CA - {parsed[1]:,} points" if parsed and parsed[0] else f"CA tier not reached - {parsed[1]:,} points" if parsed else f"{STATUS_WARNING} CA data unverified. Sync the RuneProfile plugin and try again."
-            all_known=all(t["status"] in ("complete","incomplete") for t in progress["ca"])
-            ca_count=f"{progress['ca_completed']}/{progress['ca_total']}" if all_known else f"{progress['ca_completed']} confirmed / {progress['ca_total']}"
-            embed.add_field(name="RuneProfile",value=f"{profile}\nRequired CAs: **{ca_count}**",inline=False)
-            embed.add_field(name="Required CA Tasks",value="\n".join(
-                f"{check() if t['status']=='complete' else STATUS_X if t['status']=='incomplete' else STATUS_WARNING} {t['name']}"
-                for t in progress["ca"]),inline=False)
+            add_rpp_display_fields(embed,values,progress,parse_tasks(task_data))
             embed.add_field(name="Manual Proof / Mentor Review",value="\n".join(
                 f"• {task}" for task in progress["manual_proof_required"])+
                 "\nSubmit recorded proof or obtain mentor verification. These tasks are not automatically tracked.",inline=False)
@@ -582,27 +600,13 @@ class TrialKCEligibilityCog(commands.Cog):
                 tasks_payload=None
         progress=rpp_progress(payload.get("values"),tasks_payload)
         values=payload.get("values",{})
-        total,_=kc_qualification(values)
-        known=any(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
-        total_text=f"{total:,}" if known and all(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS) else f"{total:,} confirmed (partial)" if known else "Unverified"
-        fmt=lambda v: str(v) if type(v) is int and v>=0 else "?"
-        completed=sum(t["status"]=="complete" for t in progress["ca"])
-        verified=all(t["status"] in ("complete","incomplete") for t in progress["ca"])
-        if profile_status==404:
-            profile=f"{STATUS_WARNING} Profile not found; install/sync RuneProfile."
-        else:
-            from cogs.runeprofile_cog import parse_tasks
-            parsed=parse_tasks(tasks_payload)
-            profile=f"{parsed[0]} Tier CA - {parsed[1]:,} points" if parsed and parsed[0] else f"CA tier not reached - {parsed[1]:,} points" if parsed else f"{STATUS_WARNING} CA data unverified."
-        ca_text=f"{completed}/{progress['ca_total']}" if verified else f"{completed} confirmed / {progress['ca_total']} (task data incomplete)"
+        from cogs.runeprofile_cog import parse_tasks
+        parsed=parse_tasks(tasks_payload)
         channel=guild.get_channel(MOD_CHAT_ID)
         if not isinstance(channel,discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
             return
         embed=discord.Embed(title="Novus RPP • Pathway Updated",description=f"{member.mention}\nKC Progression → Raid Prep Program\n**Deadline:** <t:{int(deadline.timestamp())}:D>",color=discord.Color.green(),timestamp=now)
-        embed.add_field(name=f"Raid KC - {total_text}",value="\n".join(f"{n}: {fmt(values.get(k))}" for n,k in RAIDS),inline=True)
-        embed.add_field(name="RPP Boss Progress",value="\n".join(f"{rpp_benchmark_icon(x['kc'],x['minimum'],x['upper'])} {x['name']}: {fmt(x['kc'])}/{x['minimum'] if x['minimum']==x['upper'] else str(x['minimum'])+'–'+str(x['upper'])}" for x in progress["kc"]),inline=True)
-        embed.add_field(name="RuneProfile",value=f"{profile}\nRequired CAs: **{ca_text}**",inline=False)
-        embed.add_field(name="Required CA Tasks",value="\n".join(f"{check() if t['status']=='complete' else STATUS_WARNING if t['status']!='incomplete' else STATUS_X} {t['name']}" for t in progress["ca"]),inline=False)
+        add_rpp_display_fields(embed,values,progress,parsed,profile_missing=profile_status==404)
         embed.add_field(name="WOM Snapshot",value=str(payload.get("snapshot") or "Unverified"),inline=False)
         with closing(db()) as c:
             dm_status=c.execute("SELECT dm_status FROM trial_pathway_transitions WHERE key=?",(key,)).fetchone()[0]
@@ -620,7 +624,7 @@ class TrialKCEligibilityCog(commands.Cog):
         with closing(db()) as c,c:
             c.execute("UPDATE trial_pathway_transitions SET report_id=? WHERE key=?",(msg.id,key))
         mark_dirty()
-        logger.info("SirGrotesque RPP verified report=%s total=%s profile=%s CAs=%s",msg.id,total_text,profile_status,ca_text)
+        logger.info("SirGrotesque RPP verified report=%s raid_kc=%s profile=%s CAs=%s/%s",msg.id,kc_qualification(values)[0],profile_status,progress["ca_completed"],progress["ca_total"])
 
     async def verified_start(self, guild, member, row):
         with closing(db()) as conn:
