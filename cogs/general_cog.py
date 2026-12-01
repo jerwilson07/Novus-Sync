@@ -173,26 +173,58 @@ class GeneralCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
 
-    @app_commands.command(name="help", description="How to set up the bot")
+    @app_commands.command(name="help", description="View Novus commands and resources")
+    @app_commands.guild_only()
     async def help_cmd(self, interaction: discord.Interaction):
-        embed = discord.Embed(title="Setup Guide", color=discord.Color.green())
-        embed.add_field(name="1. Wise Old Man Setup", value="Your clan must use the **[WOM Runelite Plugin](https://runelite.net/plugin-hub/show/wom-utils)**. After configuring the plugin, open the Clan Chat tab in-game and click \"Sync WOM Group\" to ensure ranks are up to date on the website.", inline=False)
-        embed.add_field(name="2. Find Group ID", value="Go to your group page on https://wiseoldman.net/. The ID is the numbers at the end of the URL (e.g., `.../groups/1234`; your Group ID would be 1234).", inline=False)
-        embed.add_field(name="3. Organise Roles", value="Ensure that this bot's role is above the Discord roles you wish to assign.", inline=False)
-        embed.add_field(name="4. Commands", value="`/groupid [id]` - Set your clan ID\n"
-                                                  "`/logchannel #channel` - Set a channel to log role changes\n"
-                                                  "`/linkuser @user [rsn]` - Link/Update a member\n"
-                                                  "`/unlinkuser @user` - Unlink a member\n"
-                                                  "`/linkrole [wom_role] [discord_role]` - Map WOM Group Role to Discord Role\n"
-                                                  "`/unlinkrole [wom_role]` - Remove a role mapping\n"
-                                                  "`/nickname on/off` - Toggle forcing member nicknames to their RSN\n"
-                                                  "`/reminder off/3d/..` - Set inactivity reminder timer\n"
-                                                  "`/notifyplayers on/off` - Toggle role change DMs for all players\n"
-                                                  "`/notifyme on/off` - Toggle personal role change DMs\n"
-                                                  "`/playerlist` - View linked players\n"
-                                                  "`/checkuser @user` - Check a user's linked RSN\n"
-                                                  "`/info` - View configuration and sync status", inline=False)
-        embed.add_field(name="Need further help?", value="[Join the support Discord](https://discord.gg/T6j59QC2kh)\n[List of WOM Group Roles](https://docs.wiseoldman.net/api/groups/group-type-definitions#object-membership)", inline=False)
+        embed = discord.Embed(
+            title="NOVUS | Command Directory",
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(
+            name="Membership & Verification",
+            value=(
+                "`/rsn` • Verify or update your OSRS username.\n"
+                "`/notifyme` • Manage role-change DMs.\n"
+                "`!reqs` • Membership requirements and trial pathways."
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="PvM & Progression",
+            value=(
+                "`/diary` • View your PvM Diary progress.\n"
+                "`/mypbs` • View your approved PBs and points.\n"
+                "`/pbviewproof` • Open archived PB proof.\n"
+                "`/pbproof` • Attach replacement proof when needed.\n"
+                "`/vouch` • Vouch for a Trial Member after raiding together.\n"
+                "`!pbrules` • PB rules and scoring."
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="Community",
+            value=(
+                "`!rules` • Community rules.\n"
+                "`!splits` • Split and FFA policy.\n"
+                "<#1537889319220551753> • Membership information.\n"
+                "<#1558346492144656465> • Raid instruction.\n"
+                "<#1533481323883401216> • Support and applications."
+            ),
+            inline=False,
+        )
+        if has_novus_command_permission(interaction.user):
+            embed.add_field(
+                name="Staff",
+                value=(
+                    "`/commands` • Staff command directory.\n"
+                    "`/approve` • Approve a membership application.\n"
+                    "`/trialpathway` • Classify a Trial Member.\n"
+                    "`/vouches` • Review recorded vouches.\n"
+                    "`/ticket add` / `/ticket remove` • Manage ticket access."
+                ),
+                inline=False,
+            )
+        embed.set_footer(text="Novus Sync")
         await notice(interaction, False, embed=embed, ephemeral=True)
 
     @app_commands.command(name="checkuser", description="Check the RSN linked to a Discord user")
