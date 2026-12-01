@@ -199,7 +199,7 @@ class VerifyCog(commands.Cog):
             view.add_item(discord.ui.Button(
                 label="Join Novus",
                 emoji="📋",
-                url=f"https://discord.com/channels/{guild.id}/1537889319220551753",
+                url=f"https://discord.com/channels/{guild.id}/1537889319220551753/1577123551306186765",
             ))
         embed = discord.Embed(title=title, description=description, color=discord.Color.green())
         embed.set_footer(text="Novus Sync - Verification")
