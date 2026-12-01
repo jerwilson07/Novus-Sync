@@ -124,7 +124,10 @@ async def grant_elder_role(channel, applicant_id, raid, evaluator_id):
     return role
 
 def marker(raid):
-    return "Novus Sync | Raid Elder rubric | "+raid
+    return "Raid Elder Trial Report | "+{"cox":"CoX","tob":"ToB"}[raid]
+
+def rubric_marker_matches(footer,raid):
+    return footer in (marker(raid),"Novus Sync | Raid Elder rubric | "+raid)
 
 def rubric(raid):
     title,groups=TEMPLATES[raid]
@@ -387,8 +390,8 @@ class ElderCog(commands.Cog):
             if (channel.id,raid) not in self.upgraded:
                 try:
                     old=await channel.fetch_message(r["rubric_id"])
-                    if old.author.id==self.bot.user.id and any(e.footer.text==marker(raid) for e in old.embeds):
-                        if any(e.title!="NOVUS | Raid Elder Trial" for e in old.embeds):
+                    if old.author.id==self.bot.user.id and any(rubric_marker_matches(e.footer.text,raid) for e in old.embeds):
+                        if any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) for e in old.embeds):
                             await old.edit(embed=overview(raid),view=Start(self,raid))
                         self.upgraded.add((channel.id,raid))
                 except discord.NotFound:
@@ -396,12 +399,12 @@ class ElderCog(commands.Cog):
             return
         msg=None
         async for m in channel.history(limit=100):
-            if m.author.id==self.bot.user.id and any(e.footer.text==marker(raid) for e in m.embeds):
+            if m.author.id==self.bot.user.id and any(rubric_marker_matches(e.footer.text,raid) for e in m.embeds):
                 msg=m
                 break
         if not msg:
             msg=await channel.send(embed=overview(raid),view=Start(self,raid),allowed_mentions=discord.AllowedMentions.none())
-        elif any(e.title!="NOVUS | Raid Elder Trial" for e in msg.embeds):
+        elif any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) for e in msg.embeds):
             await msg.edit(embed=overview(raid),view=Start(self,raid))
         self.upgraded.add((channel.id,raid))
         with closing(reminder_db()) as conn,conn:
