@@ -144,7 +144,7 @@ def overview(raid):
     title,_=TEMPLATES[raid]
     e=discord.Embed(
         title="NOVUS | Raid Elder Trial",
-        color=0x55C9E9,
+        color=0xDA373C,
         description=f"Thanks for your interest in teaching **{title}**!\n\n"
                     "Staff will review your application and, if selected, coordinate a trial teaching run. "
                     "You'll be evaluated on raid mechanics, role proficiency, communication and teaching ability.\n\n"
@@ -299,7 +299,7 @@ class Editor(discord.ui.View):
     def embed(self):
         section_indices=[idx for idx,(section,_,_) in enumerate(self.items) if section==self.section]
         section_done=sum(str(idx) in self.values for idx in section_indices)
-        e=discord.Embed(title="NOVUS | Staff Evaluation",color=0x55C9E9,
+        e=discord.Embed(title="NOVUS | Staff Evaluation",color=0xDA373C,
             description=f"**{TEMPLATES[self.raid][0]}**\n**{self.section.upper()}** · Part {self.part}/{self.parts}\n"
                         f"Encounter: {section_done}/{len(section_indices)} rated · Overall: **{len(self.values)}/{len(self.items)}**\n"
                         "Progress saves automatically.")
@@ -393,7 +393,7 @@ class ElderCog(commands.Cog):
                 try:
                     old=await channel.fetch_message(r["rubric_id"])
                     if old.author.id==self.bot.user.id and any(rubric_marker_matches(e.footer.text,raid) for e in old.embeds):
-                        if any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) for e in old.embeds):
+                        if any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) or e.color!=discord.Color(0xDA373C) for e in old.embeds):
                             await old.edit(embed=overview(raid),view=Start(self,raid))
                         self.upgraded.add((channel.id,raid))
                 except discord.NotFound:
@@ -406,7 +406,7 @@ class ElderCog(commands.Cog):
                 break
         if not msg:
             msg=await channel.send(embed=overview(raid),view=Start(self,raid),allowed_mentions=discord.AllowedMentions.none())
-        elif any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) for e in msg.embeds):
+        elif any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) or e.color!=discord.Color(0xDA373C) for e in msg.embeds):
             await msg.edit(embed=overview(raid),view=Start(self,raid))
         self.upgraded.add((channel.id,raid))
         with closing(reminder_db()) as conn,conn:
