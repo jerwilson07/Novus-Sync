@@ -12,7 +12,7 @@ import discord
 from discord.ext import commands,tasks
 from novus_roles import ROLE_IDS
 from cogs.application_cog import GUILD,EXTRAS,RAIDS
-from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB
+from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB,rpp_benchmark_icon
 from cogs.vouches_cog import is_trial,get_vouches
 from cogs.tasks_cog import COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID
 from novus_logging import check
@@ -198,7 +198,8 @@ class TrialProgressCog(commands.Cog):
                     ca=[t for t in progress["ca"] if t["boss"].casefold().removeprefix("the ")==boss["name"].casefold() or (boss["name"]=="Corrupted Gauntlet" and t["boss"]=="Corrupted Hunllef")]
                     kc=boss["kc"] if payload and fresh(payload,now) else None
                     limit=str(boss["minimum"]) if boss["minimum"]==boss["upper"] else f"{boss['minimum']}-{boss['upper']}"
-                    line=f"▫️ {boss['name']}: {kc if kc is not None else '?'}/{limit} KC"
+                    icon=rpp_benchmark_icon(kc,boss['minimum'],boss['upper'])
+                    line=f"{icon} {boss['name']}: {kc if kc is not None else '?'}/{limit} KC"
                     if ca:
                         line+=f" • {sum(t['status']=='complete' for t in ca)}/{len(ca)} CAs"
                     detail+="\n"+line
