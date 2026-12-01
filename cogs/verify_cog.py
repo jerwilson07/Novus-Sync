@@ -197,7 +197,7 @@ class VerifyCog(commands.Cog):
                 "Ready to join Novus? Review our requirements and submit an application."
             )
             view.add_item(discord.ui.Button(
-                label="Info & Apply",
+                label="Join Novus",
                 emoji="📋",
                 url=f"https://discord.com/channels/{guild.id}/1537889319220551753",
             ))
