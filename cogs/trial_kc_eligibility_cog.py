@@ -84,6 +84,8 @@ class TrialKCEligibilityCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         initialize()
+        from trial_lifecycle import init as init_lifecycle
+        init_lifecycle()
         self._audit_cache = None
         self._preview_done = False
         self.pathway_maintenance.start()
@@ -311,7 +313,8 @@ class TrialKCEligibilityCog(commands.Cog):
             return None, None, None
         pathway = await self.pathway(guild,member,row)
         start = await self.verified_start(guild,member,row)
-        return pathway, start, trial_deadline(start,pathway)
+        from trial_lifecycle import effective_deadline
+        return pathway, start, effective_deadline(row['episode_id'], trial_deadline(start,pathway))
 
     async def wom_payload(self, member):
         # Trial eligibility is read-only and does not require in-game clan
