@@ -54,7 +54,7 @@ def deadline_text(deadline,now):
     days=(deadline.astimezone(ET).date()-now.astimezone(ET).date()).days
     stamp=f"<t:{int(deadline.timestamp())}:D>"
     if deadline<=now:
-        return f"✖️ Deadline passed • {stamp}"
+        return f"⚠️ Deadline passed • {stamp} • Awaiting staff review"
     if days<=3:
         return f"⚠️ {max(0,days)} days left • {stamp}"
     return f"{days} days left • {stamp}"
@@ -134,6 +134,7 @@ class TrialProgressCog(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
         self.progress_emojis={}
+        self.publish_lock=asyncio.Lock()
         init()
         self.run.start()
 
@@ -349,13 +350,26 @@ class TrialProgressCog(commands.Cog):
     @tasks.loop(minutes=10)
     async def run(self):
         await self.migrate_previous_reports()
+        await self.publish()
+
+    async def publish(self, force=False):
+        async with self.publish_lock:
+            return await self._publish(force)
+
+    async def _publish(self, force=False):
         now=dt.datetime.now(dt.timezone.utc)
-        if not due(now):
+        scheduled=due(now)
+        if not scheduled and not force:
             return
         day=now.astimezone(ET).date().isoformat()
         try:
             with closing(db()) as c:
                 delivered=c.execute("SELECT message_id FROM trial_progress_deliveries WHERE day=?",(day,)).fetchone()
+                if force and not scheduled and not delivered:
+                    latest=c.execute("SELECT day,message_id FROM trial_progress_deliveries ORDER BY day DESC LIMIT 1").fetchone()
+                    if latest:
+                        day,mid=latest
+                        delivered=(mid,)
             guild=self.bot.get_guild(GUILD)
             tc=self.bot.get_cog("TrialKCEligibilityCog")
             if not guild or not tc or not guild.me:
@@ -368,23 +382,29 @@ class TrialProgressCog(commands.Cog):
                 return
             existing=None
             if delivered:
-                await self.simplify_existing_footer(hub,day,delivered[0])
-                await self.revise_progress_style(hub,day,delivered[0])
-                if not guild.chunked:
-                    await guild.chunk(cache=True)
-                if guild.chunked:
-                    await self.revise_sirgrotesque(guild,tc,hub,now)
-                    await self.revise_membership_link(guild,hub,now)
-                existing=await hub.fetch_message(delivered[0])
+                if not force:
+                    await self.simplify_existing_footer(hub,day,delivered[0])
+                    await self.revise_progress_style(hub,day,delivered[0])
+                    if not guild.chunked:
+                        await guild.chunk(cache=True)
+                    if guild.chunked:
+                        await self.revise_sirgrotesque(guild,tc,hub,now)
+                        await self.revise_membership_link(guild,hub,now)
+                try:
+                    existing=await hub.fetch_message(delivered[0])
+                except discord.NotFound:
+                    with closing(db()) as c,c:
+                        c.execute("DELETE FROM trial_progress_deliveries WHERE day=? AND message_id=?",(day,delivered[0]))
+                    return
                 if existing.author.id!=self.bot.user.id or not existing.content.startswith(f"## {TITLE}\n"):
                     return
-                if not any(t in existing.content for t in ("Progress temporarily unavailable","Checks incomplete")):
-                    return
+                if not force and not any(t in existing.content for t in ("Progress temporarily unavailable","Checks incomplete")):
+                    return True
             roles=[guild.get_role(r) for r in (COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID)]
             if any(r is None for r in roles):
                 logger.warning("Trial progress staff role mapping unavailable")
                 return
-            if any(not r.mentionable for r in roles) and not perms.mention_everyone:
+            if existing is None and scheduled and any(not r.mentionable for r in roles) and not perms.mention_everyone:
                 logger.warning("Trial progress staff ping permission unavailable")
                 return
             if not guild.chunked:
@@ -395,8 +415,8 @@ class TrialProgressCog(commands.Cog):
             if len(trial_roles)!=1:
                 return
             members=[m for m in trial_roles[0].members if not m.bot and is_trial(m)]
-            if not members:
-                return
+            if not members and not (force and existing):
+                return True
             footer=report_footer(day)
             # Recover a successfully posted report after a restart.
             async for msg in hub.history(limit=100 if existing is None else 0):
@@ -405,7 +425,10 @@ class TrialProgressCog(commands.Cog):
                     and any(line in (footer,footer+" • Full progress attached") or line.startswith("-# "+legacy_marker(day)) for line in msg.content.splitlines())):
                     with closing(db()) as c,c:
                         c.execute("INSERT OR IGNORE INTO trial_progress_deliveries VALUES (?,?)",(day,msg.id))
-                    return
+                    if not force:
+                        return True
+                    existing=msg
+                    break
             sections={k:[] for k in ("kc","rpp","raidtrial","unknown")}
             snapshots=[]
             verified_members=[]
@@ -429,10 +452,12 @@ class TrialProgressCog(commands.Cog):
             if failures:
                 logger.warning("Trial progress report withheld: %s member checks failed; will retry",failures)
                 return
-            if not verified_members:
-                return
+            if not verified_members and not (force and existing):
+                return True
             headings={"kc":"KC Progression","rpp":"Raid Prep Program","raidtrial":"Raid Trial","unknown":"Pending Classification"}
             content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"
+            if not verified_members:
+                content+="\nNo active trials.\n"
             for key,entries in sections.items():
                 if entries:
                     content+=f"\n### {headings[key]}\n"+"\n\n".join(entries)+"\n"
@@ -454,19 +479,21 @@ class TrialProgressCog(commands.Cog):
                 if existing:
                     msg=await existing.edit(content=header,attachments=[file],allowed_mentions=discord.AllowedMentions.none())
                 else:
-                    msg=await hub.send(header,file=file,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False))
+                    msg=await hub.send(header,file=file,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False) if scheduled else discord.AllowedMentions.none())
             else:
                 if existing:
                     msg=await existing.edit(content=content,attachments=[],allowed_mentions=discord.AllowedMentions.none())
                 else:
-                    msg=await hub.send(content,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False))
+                    msg=await hub.send(content,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False) if scheduled else discord.AllowedMentions.none())
             confirmed=await hub.fetch_message(msg.id)
             if confirmed.author.id!=self.bot.user.id or footer not in confirmed.content:
                 raise RuntimeError("Trial progress report readback mismatch")
             with closing(db()) as c,c:
                 c.execute("INSERT OR IGNORE INTO trial_progress_deliveries VALUES (?,?)",(day,msg.id))
-                c.executemany("INSERT OR REPLACE INTO trial_progress_ca VALUES (?,?)",snapshots)
-            logger.info("Novus trial progress posted day=%s message=%s members=%s",day,msg.id,len(verified_members))
+                if not force or existing is None:
+                    c.executemany("INSERT OR REPLACE INTO trial_progress_ca VALUES (?,?)",snapshots)
+            logger.info("Novus trial progress %s day=%s message=%s members=%s","updated" if existing else "posted",day,msg.id,len(verified_members))
+            return True
         except Exception:
             logger.exception("Novus trial progress report failed")
 
