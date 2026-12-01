@@ -757,6 +757,12 @@ class WOMBot(
                         edits += 1
                 logger.info("Verification review count: tracked=%s unverified=%s prior=%s pages_updated=%s",
                             len(tracked), len(remaining), len(prior), edits)
+                # Reconcile missed role events (including verifications before
+                # success notices were introduced). The cohort was unverified
+                # when collected; the notice also requires a saved sent result.
+                for member in current.values():
+                    if any(role.id == self.VERIFICATION_ROLE for role in member.roles):
+                        await self.record_verification_reminder_success(member)
             except Exception:
                 logger.exception("Verification review count refresh failed")
 
@@ -942,6 +948,8 @@ class WOMBot(
             row_status = "left"
         except discord.HTTPException:
             row_status = status
+        if row_status == "verified" and status == "sent":
+            await self.record_verification_reminder_success(latest)
         await self.refresh_verification_row(member.id, row_status, self.verification_display_name(member))
         notice = await interaction.channel.send(
             f"Verification invitation to {self.verification_display_name(member)}: **{status}** (staff: {interaction.user.mention}).",
