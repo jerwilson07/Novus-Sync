@@ -5397,7 +5397,7 @@ class TasksCog(commands.Cog):
 
     @app_commands.command(
         name="trials",
-        description="Show current Trial Members and time remaining in their 30-day trial."
+        description="Show current Trial Members and their pathway-specific deadlines."
     )
     async def trials_command(
         self,
@@ -5637,9 +5637,10 @@ class TasksCog(commands.Cog):
                     f"**Overdue by {abs(days_remaining)} day(s)**"
                 )
 
+            pathway_label = {"kc": "KC Progression", "rpp": "Raid Prep Program", "raidtrial": "Raid Trial"}.get(entry["pathway"], entry["pathway"])
             lines.append(
                 f"{identity}\n"
-                f"Pathway: {entry['pathway']} | Started: `{entry['joined'].astimezone(ZoneInfo('America/New_York')).date()}` | "
+                f"Pathway: {pathway_label} | Started: `{entry['joined'].astimezone(ZoneInfo('America/New_York')).date()}` | "
                 f"Ends: `{entry['ends'].date()}` | {status_text}"
             )
 
