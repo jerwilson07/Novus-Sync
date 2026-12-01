@@ -34,7 +34,12 @@ class ReviewView(discord.ui.View):
         self.cog = cog
         self.extend.disabled = self.conclude.disabled = disabled
         if url:
-            self.add_item(discord.ui.Button(label="Review Application",url=url,row=0))
+            extend,conclude=self.extend,self.conclude
+            self.remove_item(extend)
+            self.remove_item(conclude)
+            self.add_item(discord.ui.Button(label="Review Application" if url!=LINK else "Application Panel",url=url,row=0))
+            self.add_item(extend)
+            self.add_item(conclude)
 
     @discord.ui.button(label="Extend Trial",style=discord.ButtonStyle.secondary,custom_id="novus:trial:lifecycle:extend:v1",row=0)
     async def extend(self, interaction, button):
@@ -73,30 +78,47 @@ class TrialLifecycleCog(commands.Cog):
     def cog_unload(self):
         self.scan.cancel()
 
-    def application_url(self,guild,member):
+    async def application_url(self,guild,member):
         """Use an existing, still-open applicant ticket; never create a parallel ticket."""
-        from cogs.application_cog import TEST_CHANNEL
+        from cogs.application_cog import TEST_CHANNEL, REPORT_TITLES
+        current=episode(member.id)
+        eid=current["episode_id"] if current else None
         with closing(store.db()) as c:
             rows=c.execute("""SELECT r.channel_id,r.message_id FROM application_kc_reports r
                 LEFT JOIN application_final_approvals a ON a.channel_id=r.channel_id AND a.message_id=r.message_id
+                LEFT JOIN application_trial_offers o ON o.channel_id=r.channel_id AND o.report_id=r.message_id
                 WHERE r.applicant_id=? AND r.channel_id!=? AND a.channel_id IS NULL
-                ORDER BY r.message_id DESC""",(member.id,TEST_CHANNEL)).fetchall()
+                ORDER BY CASE WHEN o.episode_id=? THEN 0 ELSE 1 END,r.message_id DESC""",(member.id,TEST_CHANNEL,eid)).fetchall()
         for row in rows:
             channel=guild.get_channel(row[0])
             if isinstance(channel,discord.TextChannel) and channel.category_id==APPLICATION_CATEGORY_ID and channel.permissions_for(member).view_channel:
-                return f"https://discord.com/channels/{guild.id}/{channel.id}/{row[1]}"
+                try:
+                    report=await channel.fetch_message(row[1])
+                except discord.HTTPException:
+                    continue
+                if report.author.id==self.bot.user.id and report.embeds and report.embeds[0].title in REPORT_TITLES:
+                    return report.jump_url
         return LINK
 
-    def dm_view(self,guild,member):
+    async def dm_view(self,guild,member):
         view=discord.ui.View(timeout=None)
-        url=self.application_url(guild,member)
+        url=await self.application_url(guild,member)
         view.add_item(discord.ui.Button(label="Open Application" if url!=LINK else "Apply for Full Membership",url=url))
         return view
 
-    async def dm(self,member,text,*,application=False):
+    async def dm(self,member,text,*,application=False,since=None):
         try:
-            await member.send(text,view=self.dm_view(member.guild,member) if application else None,
-                              allowed_mentions=discord.AllowedMentions.none())
+            channel=await member.create_dm()
+            # Recover a sent DM if the process restarted before recording it.
+            # The deadline/decision timestamp prevents suppressing a future trial.
+            try:
+                async for message in channel.history(limit=50,after=since):
+                    if message.author.id==self.bot.user.id and message.content==text:
+                        return "sent"
+            except discord.HTTPException:
+                pass
+            view=await self.dm_view(member.guild,member) if application else None
+            await channel.send(text,view=view,allowed_mentions=discord.AllowedMentions.none())
             return "sent"
         except discord.Forbidden:
             logger.info("Trial lifecycle DM blocked member=%s",member.id)
@@ -214,8 +236,11 @@ class TrialLifecycleCog(commands.Cog):
                 return
         roles=[guild.get_role(r) for r in STAFF_MENTIONS]
         roles=[r for r in roles if r]
+        url=await self.application_url(guild,member)
+        if url==LINK:
+            embed.add_field(name="Application",value="No open application ticket found. Member can use the regular application panel.",inline=False)
         msg=await channel.send(" ".join(r.mention for r in roles),embed=embed,
-                               view=ReviewView(self,self.application_url(guild,member)),
+                               view=ReviewView(self,url),
                                allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False))
         store.patch(row,staff_message=msg.id)
         logger.info("Trial expiration review delivered episode=%s member=%s message=%s",row["episode_id"],member.id,msg.id)
@@ -256,7 +281,7 @@ class TrialLifecycleCog(commands.Cog):
                 text=None
             else:
                 text=None
-            status=await self.dm(member,text) if text else "not_required"
+            status=await self.dm(member,text,since=store.parse(row["decided_at"])-dt.timedelta(seconds=1)) if text else "not_required"
             if status:
                 store.patch(row,decision_dm=status)
         if row["staff_final"]:
@@ -290,7 +315,8 @@ class TrialLifecycleCog(commands.Cog):
             if field.name=="Status":
                 embed.set_field_at(i,name="Status",value=status,inline=False)
                 break
-        url=self.application_url(guild,member) if member else LINK
+        # Preserve the original application mapping on the resolved review.
+        url=next((getattr(component,"url",None) for row_components in msg.components for component in row_components.children if getattr(component,"url",None)),LINK)
         await msg.edit(embed=embed,view=ReviewView(self,url,disabled=True),allowed_mentions=discord.AllowedMentions.none())
         store.patch(row,staff_final=1)
 
@@ -329,13 +355,13 @@ class TrialLifecycleCog(commands.Cog):
         instruction=(" Your progress is ready for staff review. Use the existing application to continue." if ready else
                      " Staff will review your progress and contact you about next steps.")
         if soon and not due and not row["reminder"]:
-            status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Ending Soon**\nYour {PATHS[pathway]} ends {deadline_tag(deadline)}."+instruction,application=ready)
+            status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Ending Soon**\nYour {PATHS[pathway]} ends {deadline_tag(deadline)}."+instruction,application=ready,since=deadline-dt.timedelta(hours=24,minutes=1))
             if status:
                 store.patch(row,reminder=status)
                 store.mark_dirty()
         if due:
             if not row["expired_dm"]:
-                status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Expired**\nYour {PATHS[pathway]} ended {deadline_tag(deadline)}. Your trial access remains active while staff review your progress."+instruction,application=ready)
+                status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Expired**\nYour {PATHS[pathway]} ended {deadline_tag(deadline)}. Your trial access remains active while staff review your progress."+instruction,application=ready,since=deadline-dt.timedelta(minutes=1))
                 if status:
                     store.patch(row,expired_dm=status)
                     store.mark_dirty()
@@ -423,7 +449,7 @@ class TrialLifecycleCog(commands.Cog):
     @scan.before_loop
     async def ready(self):
         await self.bot.wait_until_ready()
-        await asyncio.sleep(100)
+        await asyncio.sleep(30)
 
     @commands.Cog.listener()
     async def on_member_update(self,before,after):
