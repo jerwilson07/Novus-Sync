@@ -66,7 +66,7 @@ class VerifyView(discord.ui.View):
         self.cog = cog
 
     @discord.ui.button(
-        label="Click Here to Verify Your RSN",
+        label="Verify Your RSN",
         emoji=check(),
         style=discord.ButtonStyle.success,
         custom_id="novus:verify:rsn:v1",
@@ -284,7 +284,8 @@ class VerifyCog(commands.Cog):
             return False
         for embed in message.embeds:
             title = (embed.title or "").casefold()
-            if any(text in title for text in ("welcome to novus", "verify your rsn", "spread the love")):
+            if (any(text in title for text in ("welcome to novus", "verify your rsn", "spread the love"))
+                    or any(text in title for text in ("novus | welcome", "novus | rsn verification", "novus | server invite"))):
                 return True
         return False
 
