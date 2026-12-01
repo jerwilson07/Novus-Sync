@@ -14,6 +14,12 @@ from cogs.ticket_access_cog import GUILD_ID, reminder_db
 logger = logging.getLogger("WOMBot")
 MISC = 1532957347507601419
 LEARN = 1560642906518331402
+CATEGORY_SUFFIXES = {
+    1560643746188632205: "application",
+    1560644228420341770: "raid-elder",
+    1560643971623944203: "pvm-diary",
+}
+NAMING_CATEGORIES = frozenset((MISC, LEARN, *CATEGORY_SUFFIXES))
 FOOTER = "Novus Sync | Ticket Introduction"
 INTROS = {
     "become staff": ("staff", "Staff Application", 0x5865F2,
@@ -79,7 +85,7 @@ def suffix_for(category, label):
         return INTROS[label][0] if label in INTROS else None
     if category == LEARN:
         return LEARNERS.get(label)
-    return None
+    return CATEGORY_SUFFIXES.get(category)
 
 
 def opening(message):
@@ -106,7 +112,7 @@ class TicketIntroductionCog(commands.Cog):
 
     def eligible(self, channel):
         return (isinstance(channel, discord.TextChannel) and channel.guild.id == GUILD_ID
-                and channel.category_id in (MISC, LEARN)
+                and channel.category_id in NAMING_CATEGORIES
                 and not channel.permissions_for(channel.guild.default_role).view_channel)
 
     async def process(self, channel):
