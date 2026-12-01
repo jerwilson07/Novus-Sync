@@ -530,13 +530,13 @@ class WOMBot(
                 and any(r.id in self.VERIFICATION_STAFF for r in interaction.user.roles))
 
     async def verification_review_post(self):
-        key = "novus_verification_staff_review_20261201_v7"
+        key = "novus_verification_staff_review_20261201_v8"
         with sqlite3.connect(DB_PATH) as conn:
             if conn.execute("SELECT 1 FROM bot_stats WHERE key=?", (key,)).fetchone():
                 return
             previous = conn.execute(
-                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?,?) ORDER BY key DESC",
-                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,7))
+                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?,?,?) ORDER BY key DESC",
+                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,8))
             ).fetchall()
         guild = self.get_guild(self.VERIFICATION_GUILD)
         if guild is None or guild.get_role(self.VERIFICATION_ROLE) is None:
@@ -583,7 +583,7 @@ class WOMBot(
 
         # One record per Discord user ID, never expand linked RSNs or alts.
         by_id = {m.id: m async for m in guild.fetch_members(limit=None) if self.verification_candidate(m)}
-        members = sorted(by_id.values(), key=lambda m: (m.name.casefold(), m.id))
+        members = sorted(by_id.values(), key=lambda m: ((m.nick or m.name).casefold(), m.id))
         with sqlite3.connect(DB_PATH) as conn:
             statuses = {m.id: conn.execute("SELECT value FROM bot_stats WHERE key=?",
                 (f"novus_verification_invitation:{guild.id}:{m.id}",)).fetchone() for m in members}
@@ -625,9 +625,10 @@ class WOMBot(
 
     @staticmethod
     def verification_display_name(member):
-        # Discord account username only; never a guild nickname, global display name or RSN.
-        name = discord.utils.escape_markdown(discord.utils.escape_mentions(member.name))
-        return "@" + name.replace("\n", " ").replace("\r", " ")[:200]
+        # Display one server nickname (or Discord username) per Discord user ID.
+        # A nickname containing multiple RSNs is a single label, never multiple recipients.
+        name = discord.utils.escape_markdown(discord.utils.escape_mentions(member.nick or member.name))
+        return name.replace("\n", " ").replace("\r", " ")[:200]
 
     @staticmethod
     def apply_verification_button_status(button, status):
