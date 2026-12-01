@@ -1,5 +1,5 @@
 import unittest
-from cogs.raid_elder_cog import criteria,tally,requested_raids,rubric,evaluation_pages,resume_page
+from cogs.raid_elder_cog import criteria,tally,requested_raids,rubric,evaluation_pages,resume_page,requires_elder_role
 
 class ElderTests(unittest.TestCase):
     def test_count(self):
@@ -41,3 +41,10 @@ class ElderTests(unittest.TestCase):
             self.assertTrue(all(criteria("tob")[i][0]==section for i in indices))
         self.assertEqual(resume_page("tob",{}),0)
         self.assertEqual(resume_page("tob",{str(i):"1" for i in range(6)}),2)
+
+    def test_role_grant_guard(self):
+        self.assertTrue(requires_elder_role({"decision":"Approve","details":{"test":False}}))
+        self.assertFalse(requires_elder_role({"decision":"Approve","details":{"test":True}}))
+        self.assertFalse(requires_elder_role({"decision":"Approve","details":{}}))
+        for decision in ("Additional Trial","Do Not Approve",None):
+            self.assertFalse(requires_elder_role({"decision":decision,"details":{"test":False}}))

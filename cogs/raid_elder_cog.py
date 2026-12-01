@@ -8,6 +8,7 @@ import discord
 from discord.ext import commands, tasks
 from cogs.ticket_access_cog import GUILD_ID, is_staff, reminder_db
 from cogs.ticket_introduction import RAID_ELDER, metadata, opening
+from novus_roles import ROLE_IDS
 
 logger = logging.getLogger("WOMBot")
 TEMPLATES = {"tob": ("Theatre of Blood", (
@@ -74,6 +75,28 @@ def tally(raid, values):
     pct=points*100/count
     recommendation=DECISIONS[0] if points*100>=90*count else DECISIONS[1] if points*100>=80*count else DECISIONS[2]
     return points,count,pct,recommendation
+
+def requires_elder_role(record):
+    # Test previews and non-approvals never mutate Discord roles.
+    return record["decision"] == "Approve" and record["details"].get("test") is False
+
+async def grant_elder_role(channel, applicant_id, raid, evaluator_id):
+    """Grant only the canonical Raid Elder role and confirm via a fresh read."""
+    member=await channel.guild.fetch_member(applicant_id)
+    if member.bot or is_staff(member):
+        raise ValueError("Applicant is a bot or current staff member; role grant withheld")
+    role=channel.guild.get_role(ROLE_IDS["raid elder"])
+    if role is None:
+        raise ValueError("Canonical Raid Elder role is missing")
+    if role.id not in {r.id for r in member.roles}:
+        me=channel.guild.me
+        if not me or not me.guild_permissions.manage_roles or not role.is_assignable():
+            raise ValueError("Novus Sync cannot manage the Raid Elder role; check role hierarchy and permissions")
+        await member.add_roles(role,reason=f"Novus Raid Elder {raid} approval by {evaluator_id}")
+        member=await channel.guild.fetch_member(applicant_id)
+    if role.id not in {r.id for r in member.roles}:
+        raise ValueError("Raid Elder role grant could not be verified")
+    return role
 
 def marker(raid):
     return "Novus Sync | Raid Elder rubric | "+raid
@@ -308,8 +331,14 @@ class Confirm(discord.ui.View):
             details=dict(self.details,test=is_staff(applicant))
             with closing(reminder_db()) as conn,conn:
                 conn.execute("UPDATE elder_eval SET decision=?,details=? WHERE channel_id=? AND raid=? AND decision IS NULL",(self.decision,json.dumps(details),self.channel,self.raid))
-            await self.cog.publish(i.channel,self.raid)
-            await i.followup.send("Final decision recorded and report published." if not details["test"] else "Test decision recorded and test report published. No actual approval or role change.",ephemeral=True)
+            try:
+                await self.cog.publish(i.channel,self.raid)
+            except (discord.HTTPException, ValueError):
+                logger.exception("Raid Elder decision saved; publication pending channel=%s raid=%s",self.channel,self.raid)
+                await i.followup.send("Decision saved, but role assignment or publication could not be verified. Check bot permissions and role hierarchy. Sync will retry while the ticket remains open.",ephemeral=True)
+                self.stop()
+                return
+            await i.followup.send(("Final decision recorded, Raid Elder role verified, and report published." if self.decision=="Approve" else "Final decision recorded and report published.") if not details["test"] else "Test decision recorded and test report published. No actual approval or role change.",ephemeral=True)
             self.stop()
 
 class ElderCog(commands.Cog):
@@ -359,6 +388,15 @@ class ElderCog(commands.Cog):
             return
         score=tally(raid,r["ratings"])
         d=r["details"]
+        if r["decision"]=="Approve":
+            if not score or score[3]!="Approve" or not isinstance(d.get("test"),bool):
+                raise ValueError("Approval score or test status could not be validated")
+            if requires_elder_role(r):
+                applicant=await owner(channel)
+                if not applicant or applicant.id!=r["applicant"]:
+                    raise ValueError("Ticket applicant could not be verified for role grant")
+                await grant_elder_role(channel,r["applicant"],raid,d["evaluator"])
+                logger.info("Raid Elder role verified channel=%s applicant=%s raid=%s",channel.id,r["applicant"],raid)
         prefix="TEST | " if d.get("test") else ""
         tag=f"Novus Sync | Elder result | {channel.id}:{raid}"
         existing=None
