@@ -332,7 +332,7 @@ def welcome_text(guild):
         "support-hub", "pb-leaderboard", "tob-guide", "toa-guide", "tfa-guide",
     )
     tokens = {}
-    channel_ids = {"join-novus": 1537889319220551753, "support-hub": 1533481323883401216, "tob-guide": 1545859377586511964, "toa-guide": 1548732915196764261, "tfa-guide": 1562300923823263764}
+    channel_ids = {"raid-academy": 1558346492144656465, "join-novus": 1537889319220551753, "support-hub": 1533481323883401216, "tob-guide": 1545859377586511964, "toa-guide": 1548732915196764261, "tfa-guide": 1562300923823263764}
     for name in channel_names:
         if name in channel_ids:
             tokens[name.replace("-", "_")] = f"<#{channel_ids[name]}>"
