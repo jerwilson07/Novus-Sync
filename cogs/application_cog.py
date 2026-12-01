@@ -13,6 +13,8 @@ from urllib.parse import quote, unquote, urlsplit
 
 import discord
 from novus_logging import check, notice, LoggedView
+from cogs.ticket_access_cog import MEE6_ID, ticket_open_state
+from cogs.ticket_introduction import metadata
 from discord.ext import commands, tasks
 
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID
@@ -104,6 +106,33 @@ def form_content(channel_id, report_id):
     if get_form_prompt(channel_id):
         return None
     return APPLICATION_SUBMITTED if form_submission(channel_id, report_id) else APPLICATION_INTRO
+
+def choose_application_owner(candidate_ids, saved_id=None, topic_id=None, trusted_opening=False):
+    """Never infer the applicant from the identity of an invited participant."""
+    ids=set(candidate_ids)
+    if saved_id is not None:
+        if topic_id is not None and topic_id!=saved_id:
+            return None
+        return saved_id if saved_id in ids else None
+    if topic_id is not None:
+        if topic_id not in ids:
+            return None
+        return topic_id if trusted_opening or len(ids)==1 else None
+    return next(iter(ids)) if len(ids)==1 else None
+
+async def application_ticket_opening(channel):
+    """Use the original configured ticket bot's controls, not a later message."""
+    async for message in channel.history(limit=30,oldest_first=True):
+        age=(message.created_at-channel.created_at).total_seconds()
+        if age>600:
+            break
+        if age<0 or message.author.id!=MEE6_ID or not message.author.bot:
+            continue
+        labels={str(getattr(child,"label","")).strip().casefold()
+                for row in message.components for child in row.children}
+        if {"close","delete"}<=labels:
+            return message
+    return None
 
 def get_report(channel_id):
     with closing(db()) as conn:
@@ -909,6 +938,8 @@ class ApplicationCog(commands.Cog):
             logger.exception("Application KC verification lookup failed")
 
     async def resolve_applicant(self, channel):
+        if channel.guild.id!=GUILD or channel.category_id!=CATEGORY or channel.permissions_for(channel.guild.default_role).view_channel:
+            return None,None
         candidates = []
         for target, overwrite in channel.overwrites.items():
             if overwrite.view_channel is not True:
@@ -925,14 +956,31 @@ class ApplicationCog(commands.Cog):
                 continue
             if not member.bot:
                 candidates.append(member)
-        if len(candidates) != 1:
-            return None, None
-        member = candidates[0]
+        recorded=get_report(channel.id)
+        info=metadata(channel.topic)
+        topic_id=info[2] if info else None
+        original=None
+        if len(candidates)>1 and not recorded:
+            original=await application_ticket_opening(channel)
+        selected=choose_application_owner(
+            [m.id for m in candidates],
+            saved_id=recorded[0] if recorded else None,
+            topic_id=topic_id,
+            trusted_opening=bool(original and ticket_open_state(original)),
+        )
+        if selected is None:
+            return None,None
         try:
-            member = await channel.guild.fetch_member(member.id)
+            member = await channel.guild.fetch_member(selected)
         except discord.HTTPException:
             return None, None
+        perms=channel.permissions_for(member)
+        if member.bot or not (perms.view_channel and perms.send_messages):
+            return None,None
         if not any(r.id == ROLE_IDS["verified"] for r in member.roles):
+            # Never broaden automatic RSN verification to ambiguous invitations.
+            if len(candidates)!=1:
+                return None,None
             rsn = await self.auto_verify_applicant(channel, member)
             return (member.id, rsn) if rsn else (None, None)
         with closing(db()) as conn:
@@ -2273,6 +2321,12 @@ class ApplicationCog(commands.Cog):
         perms=channel.permissions_for(member)
         if not (perms.view_channel and perms.send_messages):
             return
+        original=await application_ticket_opening(channel)
+        if not original or not ticket_open_state(original):
+            return
+        info=metadata(channel.topic)
+        if info and info[2]!=applicant_id:
+            return
         text=(f"<@{applicant_id}> Just a reminder to complete your Novus application when you have a chance. "
               "Use **Complete Application** above to submit your details and gear screenshots. "
               "If you need help, let staff know here.")
@@ -2288,7 +2342,20 @@ class ApplicationCog(commands.Cog):
                     return
             if form_submission(channel.id,report.id) or final_approval(channel.id,report.id):
                 return
-            sent=await channel.send(text,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False))
+            live=await channel.guild.fetch_channel(channel.id)
+            if (live.category_id!=CATEGORY or live.permissions_for(live.guild.default_role).view_channel
+                    or not live.permissions_for(member).view_channel or not live.permissions_for(member).send_messages):
+                return
+            info=metadata(live.topic)
+            if info and info[2]!=applicant_id:
+                return
+            try:
+                original=await live.fetch_message(original.id)
+            except discord.NotFound:
+                return
+            if not ticket_open_state(original):
+                return
+            sent=await live.send(text,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
         with closing(db()) as conn,conn:
             conn.execute("INSERT OR IGNORE INTO application_inactivity_reminders VALUES (?,?,?)",(channel.id,report.id,sent.id))
         logger.info("Application 24-hour reminder recorded channel=%s report=%s message=%s",channel.id,report.id,sent.id)
