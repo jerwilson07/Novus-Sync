@@ -21,109 +21,344 @@ log=logging.getLogger(__name__)
 # Keep duo and trio methods distinct, avoid asserting hypothetical drops as facts.
 THREADS=[
  [
- ("Raider","Trio Maiden: 15 proc, healthy leaking S1. Two scythes into Dinh's. Can we stop speccing Maiden herself and calling it crab control?"),
- ("Sync","Primary crab gets two splats below target cap. Maiden gets one. Cast DC with the Dinh's, not before. This is not a philosophical question."),
- ("Apex","My ZCB skip depends on your crabs dying, not your ability to deliver a seminar on them."),
- ("Raider","Then stop scything the 50s when she's in the mager's proc range. Bro is speedrunning a 24 proc.")
- ],[
- ("Apex","If we get a 21 at Maiden I'm resetting my expectations, not necessarily the raid."),
- ("Raider","One scythe then Dinh's on frozen S2/N2, 3 or back of clump. Recoverable if spawns cooperate."),
- ("Sync","For moneys, clean the healthy loose 50s when appropriate. A reset strat with three people refusing to reset is just an expensive money raid.")
- ],[
- ("Sync","Guardian: Arceuus Ralos and surge, DC off SW inert for double kisten on down. Lunar backs up if fewer than three splats. Please consult your own spellbook."),
- ("Apex","If Lunar has to Ralos backup, one kisten and 3t gator fix. I am begging you not to freestyle the spec allocation."),
- ("Raider","Horn buff, maul Smorks. And yes, full range before the ZCB. Wearing Torva with a crossbow is a fashion choice, not a rotation.")
- ],[
- ("Raider","Moia insta ZCB, DC off your assigned binders and ZCB enrage. If you're somehow sitting on 100 spec, double kisten."),
- ("Apex","At Xarth I'm sending ZCB then kisten for skip. Arceuus backs up Ralos if fewer than two splats."),
- ("Sync","Death charge at Xarth only if the Arceuus player needed that Ralos. Apparently spec energy is a finite resource. Devastating news.")
- ],[
- ("Apex","Ocellus P1 ZCB, bow auto, ZCB. If Arceuus Ralos missed, replace the second ZCB with Ralos and stop speccing until P3."),
- ("Sync","P3 maul first hit. Kisten at 90+ spec or imminent untether. Otherwise bank 90 for P4."),
- ("Raider","P4 first ranged hit ZCB, surge and kisten outside the 2t part. If you finish with spec left, congratulations on your savings account.")
- ],[
- ("Raider","Two-down Bloat. Stop hitting him between downs when he's under 40% and gifting us five more ticks of cardio."),
- ("Apex","On a 31 down: six scythes and chally. On 30: claw, five scythes, chally. Surely the corner tile isn't part of your DPS rotation."),
- ("Sync","The last reduced-defence hit is tick 1. Your seventh scythe is a statement of intent, not damage.")
- ],[
- ("Apex","Duo SBS windmill and trio 2d Bloat are not the same conversation. The guide is not a pick-and-mix."),
- ("Raider","Four-tick SBS stall, p-neck timing. Two hits for one fewer neck if executed properly."),
- ("Sync","If the first hit never went off, you clicked SBS too early. If you got dragged, too late. A very narrow interval for creative expression.")
- ],[
- ("Raider","Trio Nylo, 12 melee big dead before post-cap. If it's alive don't pretend you have permission to pop every 17 big."),
- ("Sync","Room state decides the play. If the 12 is dead and both 17 mage bigs are dead, we can be aggressive on 18s."),
- ("Apex","My favourite 255 tech is not turning wave 18 into a collection log of living nylos.")
- ],[
- ("Apex","Ranger: on tick after 29 west flashers, pipe 30 west big and chin south doubles. Target the eastern one."),
- ("Raider","If 29 stalled and you're waiting on spawn, first tick pipe 30 then run four tiles back for the chin."),
- ("Sync","Please leave the 28s that expire in cleanup. They do not count as a personal grievance.")
- ],[
- ("Sync","Melee Nylo: fill 6-8 ticks before the 26 big. Popping it too early can put its splits ahead of the 20-22 expiries."),
- ("Raider","Exactly. Camp the relevant 29 splits rather than padding damage on stuff that's about to expire."),
- ("Apex","I call hitting an expiring nylo a cosmetic PB. Looks busy. Achieves nothing.")
- ],[
- ("Raider","Mage: wave 22 east dies in one Ayak, you've got 12 ticks to fill if first tick. Two Ayaks, nine ticks."),
- ("Apex","Ayak/pipe fills on 24 and 25 into the next prefire. Room full? Clean instead of pretending the script is sacred."),
- ("Sync","Walk closer to the targets on cleanup for projectile travel. Apparently shooting from another postcode is not a speed strat.")
- ],[
- ("Apex","Tome spec on Nylo is effectively nine ticks. Still need another 3t spec or lose a tick to align post-cap."),
- ("Sync","East 26/27 bigs are a proposed use, not a solved rotation. LB and death charge can preserve 100 spec for boss if routed early enough."),
- ("Raider","New tech is great. New tech with six live splits and a stalled 28 is an unpaid beta test.")
- ],[
- ("Raider","Sote maze: off on 3 from second-last row, check the rest of the team first. Every extra tick risks a four-tick cycle."),
- ("Apex","Runner goes first. If you need a guided tour of the maze, perhaps don't advertise GM resets."),
- ("Sync","If someone is behind, wait or follow the actual path. R agging your teammate to save zero ticks is quite an achievement.".replace("R agging","Ragging"))
- ],[
- ("Sync","Sote specs: mage 1/3, ranger 2/3, melee 1/2. Venge only when the orbs allow a safe prayer swap."),
- ("Apex","Heal Other your teammate if the death ball is about to kill them. I would like to finish the raid."),
- ("Raider","Imagine losing a maze skip because the two people on Lunar are treating Heal Other as decorative.")
- ],[
- ("Apex","Xarpus trio: mage maul/Ralos, range maul/claw, melee maul/Ralos. If one maul lands, melee re-maul and adapt."),
- ("Raider","Zero mauls? Everyone re-maul. Do not start narrating the RNG while he's still full defence."),
- ("Sync","Exhumes: mage NE, range NW, melee SW. Rebalance coverage as one player occupies a spawn. Three people on the same tile is not a coverage strategy.")
- ],[
- ("Raider","Duo Verzik: pre-P1 melee thrall, mage thrall for P2. Red-X SBS after third scythe where appropriate."),
- ("Apex","And not before the first crab set or late enough that another set might spawn. Please don't invent a new floor tile."),
- ("Sync","Venge does not work on P1/P2. Save it for P3. I am once again asking for the correct phase.")
- ],[
- ("Apex","Verzik tank before webs has an eight-tick window. Chally spec or swift blade into scythe instead of an eight-tick scythe gap."),
- ("Raider","You can have a perfect web transition and still lose it all to a crab if your team cannot boak."),
- ("Sync","Reallocating death charge to the teammate who hasn't gotten theirs is teamwork. Taking both is not a personal best.")
- ],[
- ("Sync","Nex: 5t stall her 4t autos without dropping your own 5t attacks. Follow-stall is the lower-DPS fallback."),
- ("Raider","Finally. And don't stack up for choke four hits after smoke dash. We've got enough reasons to eat already."),
- ("Apex","The best Nex trip is the one where nobody has to tele. Splits are not improved by donating your contribution to the floor.")
- ],[
- ("Raider","MP2: last smoke special choke means darkness first. Last smoke dash means shadow smash first. Don't melee blind into darkness."),
- ("Apex","Melee P2 until 'Embrace darkness', range until 'Fear the shadow'. Pretty significant difference between aggressive and deceased."),
- ("Sync","Flick missiles on projectile arrival timing, not launch. Nex is not obligated to behave like every other boss in the game.")
- ],[
- ("Apex","P5 Nex mage-skip: after third melee, extend the stall to six ticks or more, red-X center tile. Not a random extra step-under."),
- ("Raider","Five-tick stalls for uptime, six-tick after the third melee for skip. Two different things."),
- ("Sync","If you stall her for ages and she dashes across the room, you have unlocked the advanced strategy of running after Nex.")
- ],[
- ("Raider","Duo Maiden SBS on the same tick as scythe gives you that extra input tick. Doing it one tick late leaves no movement buffer."),
- ("Sync","Ten-tick Maiden attacks, blood cooldown, coordinate the tank. A four-tick stall is only free if you actually fit it."),
- ("Apex","My duo partner calls every missed scythe 'SBS tech'. By that metric he's the best mager in the game.")
- ],[
- ("Apex","Bingo proposal: secure Doom uniques, Nex gear and a couple of raid tiles. No public standings, no panic grinding off somebody else's score."),
- ("Sync","Doom cloth, Eye or treads qualifies for that tile. The strategy notes for Doom weren't available, so I'm not taking your imaginary delve routing as gospel."),
- ("Raider","Fine. I'll do Doom while you two spend forty minutes discussing whether the 21 Nylo doubles were worth a Dinh's.")
+  [
+   "Apex",
+   "can we put sub 20 trio tob on the board or are we catering to the employed"
+  ],
+  [
+   "Raider",
+   "you are the one who dinhs'd maiden instead of the s1"
+  ],
+  [
+   "Sync",
+   "Crab control has been removed from Apex's CV."
+  ]
+ ],
+ [
+  [
+   "Raider",
+   "whoever is doing nex please 5t stall. i would like to see her hp bar move"
+  ],
+  [
+   "Apex",
+   "follow stall enthusiasts when the kill takes 11 business days"
+  ],
+  [
+   "Sync",
+   "At least the bank trip will be efficient."
+  ]
+ ],
+ [
+  [
+   "Sync",
+   "I've calculated the expected time to finish the phosani tile."
+  ],
+  [
+   "Apex",
+   "dont tell me"
+  ],
+  [
+   "Sync",
+   "Correct."
+  ]
+ ],
+ [
+  [
+   "Raider",
+   "if the 12 big lives at nylos i'm not listening to anyone talk about 255"
+  ],
+  [
+   "Apex",
+   "i was filling ticks"
+  ],
+  [
+   "Raider",
+   "on the 28s in cleanup? outstanding"
+  ]
+ ],
+ [
+  [
+   "Apex",
+   "im doing doom. nobody touch my car phase rocks"
+  ],
+  [
+   "Raider",
+   "double rockblock or double gravestone"
+  ],
+  [
+   "Sync",
+   "The acid is becoming a permanent feature of your account."
+  ]
+ ],
+ [
+  [
+   "Apex",
+   "calling dibs on the tbow drop"
+  ],
+  [
+   "Sync",
+   "You have been calling dibs for 400 raids."
+  ],
+  [
+   "Raider",
+   "he's on a very ambitious bowfa rebuild"
+  ]
+ ],
+ [
+  [
+   "Raider",
+   "who is doing the voidwaker gem"
+  ],
+  [
+   "Apex",
+   "sync surely. he's already skulled from robbing me of my pb"
+  ],
+  [
+   "Sync",
+   "I will be bringing a seed pod and realistic expectations."
+  ]
+ ],
+ [
+  [
+   "Apex",
+   "anyone for tfa? need people who know when to backup ralos"
+  ],
+  [
+   "Raider",
+   "you finished ocellus with 100 spec last raid"
+  ],
+  [
+   "Sync",
+   "Apex is saving for retirement."
+  ]
+ ],
+ [
+  [
+   "Raider",
+   "one of you just lost an entire sote maze cycle"
+  ],
+  [
+   "Apex",
+   "i was putting on my maul"
+  ],
+  [
+   "Sync",
+   "The maze did not require a gear switch."
+  ]
+ ],
+ [
+  [
+   "Apex",
+   "i think we should go for the nex tile first"
+  ],
+  [
+   "Raider",
+   "sure. are you finally doing mp2"
+  ],
+  [
+   "Apex",
+   "depends if the shadow phase respects my personal space"
+  ],
+  [
+   "Sync",
+   "It does not."
+  ]
+ ],
+ [
+  [
+   "Sync",
+   "Three hundred raid kc. I suggest we avoid counting wipes."
+  ],
+  [
+   "Raider",
+   "there goes apex's entire tob kc"
+  ],
+  [
+   "Apex",
+   "very funny. enjoy your next bloat down"
+  ]
+ ],
+ [
+  [
+   "Raider",
+   "can we get someone to do wintertodt"
+  ],
+  [
+   "Apex",
+   "this is a pvm clan"
+  ],
+  [
+   "Sync",
+   "The brazier does not care about your infernal cape."
+  ]
+ ],
+ [
+  [
+   "Apex",
+   "sub 27 colo tile is free"
+  ],
+  [
+   "Raider",
+   "then why is your sol pb a calendar event"
+  ],
+  [
+   "Sync",
+   "I have allocated the next two business days."
+  ]
+ ],
+ [
+  [
+   "Raider",
+   "anyone doing muspah"
+  ],
+  [
+   "Apex",
+   "i'll do it after this tob"
+  ],
+  [
+   "Sync",
+   "The venator shards are expected sometime in the next geological epoch."
+  ]
+ ],
+ [
+  [
+   "Apex",
+   "doom delve 12 for the board tonight"
+  ],
+  [
+   "Raider",
+   "stop summoning thralls if you're going deep then"
+  ],
+  [
+   "Sync",
+   "He's creating acid faster than he's doing damage."
+  ]
+ ],
+ [
+  [
+   "Apex",
+   "xarpus with zero mauls. classic"
+  ],
+  [
+   "Raider",
+   "re-maul before you write your memoir"
+  ],
+  [
+   "Sync",
+   "Expected defence reduction: none. Actual defence reduction: none."
+  ]
+ ],
+ [
+  [
+   "Sync",
+   "Reminder: splits by default."
+  ],
+  [
+   "Apex",
+   "i haven't seen a purple in weeks"
+  ],
+  [
+   "Raider",
+   "then you're already complying"
+  ]
+ ],
+ [
+  [
+   "Raider",
+   "who taught apex to sbs during verzik crabs"
+  ],
+  [
+   "Apex",
+   "i was red xing"
+  ],
+  [
+   "Sync",
+   "The red X was on the floor. So were you."
+  ]
+ ],
+ [
+  [
+   "Apex",
+   "i'm not taking another 21 maiden"
+  ],
+  [
+   "Raider",
+   "then cast dc with your dinhs and stop giving her free crabs"
+  ],
+  [
+   "Sync",
+   "Her catering service has been remarkably consistent."
+  ]
+ ],
+ [
+  [
+   "Raider",
+   "whoever keeps sending zcb into tfa without checking the ralos splats owes me a surge"
+  ],
+  [
+   "Apex",
+   "it was a calculated risk"
+  ],
+  [
+   "Sync",
+   "Calculation not found."
+  ]
+ ],
+ [
+  [
+   "Apex",
+   "can we skip the BA tile"
+  ],
+  [
+   "Raider",
+   "no. you have 40 high gambles to do"
+  ],
+  [
+   "Sync",
+   "The penance queen looks forward to your efficiency seminar."
+  ]
+ ],
+ [
+  [
+   "Raider",
+   "your bloat tick fix was a very interesting seventh scythe"
+  ],
+  [
+   "Apex",
+   "i was testing something"
+  ],
+  [
+   "Sync",
+   "Test result: floor."
+  ]
+ ],
+ [
+  [
+   "Apex",
+   "doom shield phase is just a suggestion if you have enough hp"
+  ],
+  [
+   "Raider",
+   "you have 99 hp and a lot of confidence"
+  ],
+  [
+   "Sync",
+   "The death coffer appreciates your contribution."
+  ]
  ]
 ]
 
 def schedule():
-    # Identical, date-seeded schedule in each process. Sporadic short exchanges.
-    rng=random.Random("Novus-Onyx-2026-12-01-v3")
-    topics=rng.sample(range(len(THREADS)),8)
-    at=START+timedelta(seconds=25)
+    # A few brief conversations spread across the local workday.
+    # No replay of the already posted overnight preview.
+    rng=random.Random("Novus-Onyx-2026-12-01-casual-v4")
+    topics=rng.sample(range(len(THREADS)),5)
     out=[]
     for i,topic in enumerate(topics):
-        if i==1:at=datetime(2026,12,1,13,0,tzinfo=timezone.utc)+timedelta(minutes=rng.randint(0,35))
-        elif i>1:at+=timedelta(minutes=rng.randint(62,115))
+        at=datetime(2026,12,1,13,30,tzinfo=timezone.utc)+timedelta(minutes=i*125+rng.randint(0,50))
         for j,(actor,content) in enumerate(THREADS[topic]):
-            if j:at+=timedelta(seconds=rng.randint(18,65))
-            out.append((i,j,at,actor,content))
+            if j:at+=timedelta(seconds=rng.randint(30,105))
+            out.append((i+1,j,at,actor,content))
     return out
 
 async def run_demo(bot,actor):
