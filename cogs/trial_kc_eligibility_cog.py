@@ -26,6 +26,12 @@ logger = logging.getLogger("WOMBot")
 HUB = TRIAL_HUB_ID
 ET = ZoneInfo("America/New_York")
 
+def rpp_pathway_notice(member_id,deadline):
+    return (f"<@{member_id}> {check()} **Trial Pathway Updated**\n"
+            "You've been switched to the **Raid Prep Program (RPP)**. Existing KC and completed CAs carry over.\n"
+            f"**New deadline:** <t:{int(deadline.timestamp())}:D>\n\n"
+            f"{RPP_GUIDANCE} • {KC_GUIDANCE}")
+
 def db():
     return sqlite3.connect("wom_multi.db", timeout=5)
 
@@ -451,6 +457,38 @@ class TrialKCEligibilityCog(commands.Cog):
         mark_dirty()
         logger.info("RPP tier wording and icons revised in place message=%s",message_id)
 
+    async def revise_rpp_pathway_notice(self,guild,done,hub_notice):
+        """Edit the recorded transition notice, never resend an old announcement."""
+        if not done or not hub_notice:
+            return
+        key="sirgrotesque-rpp-command-references-v2"
+        with closing(db()) as c,c:
+            c.execute("CREATE TABLE IF NOT EXISTS trial_display_revisions (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
+            if c.execute("SELECT 1 FROM trial_display_revisions WHERE key=?",(key,)).fetchone():
+                return
+            owner=c.execute("SELECT discord_id FROM trial_analytics_episodes WHERE episode_id=? AND guild_id=?",(done[1],GUILD)).fetchone()
+        if not owner or done[3]!="rpp":
+            return
+        did=owner[0]
+        hub=guild.get_channel(HUB)
+        if not isinstance(hub,discord.TextChannel) or hub.name!="trial-member-hub":
+            return
+        deadline=dt.datetime.fromisoformat(done[5])
+        msg=await hub.fetch_message(hub_notice[0])
+        if (msg.author.id!=self.bot.user.id or not msg.content.startswith(f"<@{did}> ")
+                or "**Trial Pathway Updated**" not in msg.content or "Raid Prep Program (RPP)" not in msg.content
+                or f"<t:{int(deadline.timestamp())}:D>" not in msg.content):
+            return
+        content=rpp_pathway_notice(did,deadline)
+        if msg.content!=content:
+            await msg.edit(content=content,allowed_mentions=discord.AllowedMentions.none())
+        confirmed=await hub.fetch_message(msg.id)
+        if confirmed.author.id!=self.bot.user.id or confirmed.content!=content:
+            return
+        with closing(db()) as c,c:
+            c.execute("INSERT OR IGNORE INTO trial_display_revisions VALUES (?,?)",(key,msg.id))
+        logger.info("RPP pathway notice command references verified message=%s",msg.id)
+
     async def apply_sirgrotesque_rpp_change(self,guild):
         """Council-requested Dec 1 transition; only the verified Nov 14 trial."""
         from trial_lifecycle import init as init_lifecycle, mark_dirty, stamp
@@ -466,6 +504,8 @@ class TrialKCEligibilityCog(commands.Cog):
             hub_notice=c.execute("SELECT message_id FROM trial_pathway_hub_notices WHERE key=?",(key,)).fetchone()
         if done and done[7]:
             await self.revise_sirgrotesque_benchmark_icons(guild,done[7])
+        if done and hub_notice:
+            await self.revise_rpp_pathway_notice(guild,done,hub_notice)
         if done and done[6] and done[7] and hub_notice:
             return
         if not guild.chunked:
@@ -532,17 +572,13 @@ class TrialKCEligibilityCog(commands.Cog):
             if progress_cog and isinstance(hub,discord.TextChannel) and hub.name=="trial-member-hub":
                 mark_dirty()
                 if await progress_cog.publish(force=True):
-                    content=(
-                        f"{member.mention} {check()} **Trial Pathway Updated**\n"
-                        "You've been switched to the **Raid Prep Program (RPP)**. "
-                        "Your existing KC and completed CAs carry over.\n"
-                        f"**New deadline:** <t:{int(deadline.timestamp())}:D>\n"
-                        "Use `!rpp` for requirements, `/rpp` for personal progress and `!reqs` for membership requirements."
-                    )
+                    content=rpp_pathway_notice(member.id,deadline)
                     notice_msg=None
                     async for candidate in hub.history(limit=100,after=dt.datetime.fromisoformat(done[4])-dt.timedelta(seconds=1)):
-                        if candidate.author.id==self.bot.user.id and candidate.content==content:
+                        if (candidate.author.id==self.bot.user.id and candidate.content.startswith(member.mention+" ") and "**Trial Pathway Updated**" in candidate.content and "Raid Prep Program (RPP)" in candidate.content and f"<t:{int(deadline.timestamp())}:D>" in candidate.content):
                             notice_msg=candidate
+                            if candidate.content!=content:
+                                await candidate.edit(content=content,allowed_mentions=discord.AllowedMentions.none())
                             break
                     if notice_msg is None:
                         notice_msg=await hub.send(content,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))

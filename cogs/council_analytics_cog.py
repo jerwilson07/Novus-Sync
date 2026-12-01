@@ -605,7 +605,7 @@ class CouncilAnalyticsCog(commands.Cog):
         metrics={"full":len(end_set) if end_set is not None else None,"raid_kc":raid_total if covered_accounts else None,"activity_members":len(active_players) if covered_accounts else None,"measured":len(measured_members),"coverage_accounts":len(covered_accounts),"owners":len(owners),"joins":kinds["joined"] if complete else None,"departures":kinds["departed"] if complete else None,"approved":approved if complete else None,"trial_passed":passed if complete and not unknown else None}
         if not lifetime and not preview:
             metrics["top_pvmers"]=top_gain_members(member_gains,limit=10)
-            metrics["top_raiders"]=top_gain_members(member_raid_gains)
+            metrics["top_raiders"]=top_gain_members(member_raid_gains,limit=10)
         detail=self.recruitment_detail(start,end) if not lifetime else {}
         metrics.update({"recruitment_approval_rate":observed_rate(converted,opened) if complete else None,
                         "approval_hours":detail.get("approval_hours") if complete else None,
@@ -844,7 +844,7 @@ class CouncilAnalyticsCog(commands.Cog):
         if not covered or not pvm:
             raise RuntimeError("Council leaderboard has no comparable positive WOM data")
         return {"top_pvmers":top_gain_members(pvm,limit=10),
-                "top_raiders":top_gain_members(raids),
+                "top_raiders":top_gain_members(raids,limit=10),
                 "coverage_accounts":len(covered),"owners":len(owners)}
 
     async def recover_november_dashboard_files(self,message):
@@ -924,7 +924,7 @@ class CouncilAnalyticsCog(commands.Cog):
     async def backfill_monthly_pvm_leaders(self,guild,channel):
         """Add November leaders retroactively without altering original totals/charts."""
         key="2026-11"
-        revision="november-top10-pvm-recovery-v4-2026-12-01"
+        revision="november-top10-both-leaders-v5-2026-12-01"
         if getattr(self,"_november_leaders_confirmed",False):
             return
         saved=query("SELECT message_id,metrics_json FROM council_monthly_reports WHERE report_key=?",(key,))
@@ -940,7 +940,7 @@ class CouncilAnalyticsCog(commands.Cog):
 
         end=dt.datetime(2026,12,1,tzinfo=ET)
         old=json.loads(saved[0][1])
-        if old.get("top_pvmers") and "top_raiders" in old and (old.get("top_pvm_coverage") or old.get("coverage_accounts")):
+        if old.get("top_pvmers") and "top_raiders" in old and old.get("leader_rank_limit")==10 and (old.get("top_pvm_coverage") or old.get("coverage_accounts")):
             coverage=old.get("top_pvm_coverage",{})
             rankings={**old,"coverage_accounts":coverage.get("accounts",old.get("coverage_accounts",0)),"owners":coverage.get("owners",old.get("owners",0))}
         else:
@@ -953,6 +953,7 @@ class CouncilAnalyticsCog(commands.Cog):
             raise RuntimeError("No positive monthly PvM gains")
         # Preserve computed rankings even if a Discord edit or readback fails.
         old.update({k:rankings[k] for k in ("top_pvmers","top_raiders")})
+        old["leader_rank_limit"]=10
         old["top_pvm_coverage"]={"accounts":rankings["coverage_accounts"],"owners":rankings["owners"],"backfilled":True}
         with closing(db()) as conn,conn:
             conn.execute("UPDATE council_monthly_reports SET metrics_json=? WHERE report_key=?",(json.dumps(old),key))
@@ -974,7 +975,7 @@ class CouncilAnalyticsCog(commands.Cog):
                 return (len(current)==len(ordered)+1
                     and [e.title for e in current[1:]]==[e.title for e in ordered]
                     and any(e.title=="Monthly PvM Leaders" and [(f.name,f.value) for f in e.fields]==[(f.name,f.value) for f in leader.fields] for e in current)
-                    and not any(f.name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Monthly PvM coverage") for f in current[0].fields)
+                    and not any(f.name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Top 10 Raiders • Monthly KC","Monthly PvM coverage") for f in current[0].fields)
                     and sum(bool(e.image.url) for e in current[1:])==len(cards))
             if not layout_ok(message):
                 await message.edit(embeds=[summary]+ordered,attachments=files,allowed_mentions=discord.AllowedMentions.none())
@@ -990,6 +991,7 @@ class CouncilAnalyticsCog(commands.Cog):
                 raise RuntimeError("Monthly PvM leaderboard readback mismatch")
             old=json.loads(saved[0][1])
             old.update({k:rankings[k] for k in ("top_pvmers","top_raiders")})
+            old["leader_rank_limit"]=10
             old["top_pvm_coverage"]={"accounts":rankings["coverage_accounts"],"owners":rankings["owners"],"backfilled":True}
             with closing(db()) as conn,conn:
                 conn.execute("UPDATE council_monthly_reports SET metrics_json=? WHERE report_key=?",(json.dumps(old),key))
@@ -1280,7 +1282,7 @@ def top_gain_members(gains,limit=3):
 
 def remove_monthly_pvm_fields(embed):
     for i in reversed(range(len(embed.fields))):
-        if embed.fields[i].name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Monthly PvM coverage"):
+        if embed.fields[i].name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Top 10 Raiders • Monthly KC","Monthly PvM coverage"):
             embed.remove_field(i)
 
 def monthly_pvm_card(metrics,backfill=False):
@@ -1296,15 +1298,14 @@ def monthly_pvm_card(metrics,backfill=False):
             result.append(f"**{rank}.** <@{row['member_id']}> • **{row['kc']:,} KC**")
         value="\n".join(result)
         return value if len(value)<=1024 else value[:1000].rsplit("\n",1)[0]+"\nAdditional tied members not shown."
-    for field,key in (("Top 10 PvMers • Monthly KC gained","top_pvmers"),("Top Raiders • Monthly KC","top_raiders")):
+    for field,key in (("Top 10 PvMers • Monthly KC gained","top_pvmers"),("Top 10 Raiders • Monthly KC","top_raiders")):
         rows=metrics.get(key,[])
         if rows:
-            embed.add_field(name=field,value=lines(rows),inline=False)
-    if metrics.get("top_pvmers") or metrics.get("top_raiders"):
-        coverage=f"Observed WOM gains • {metrics.get('coverage_accounts',0)}/{metrics.get('owners',0)} current linked accounts measured • mains + linked alts combined."
-        if backfill:
-            coverage+=" Rankings reconstructed from the original calendar month using current eligible links."
-        embed.add_field(name="Monthly PvM coverage",value=coverage,inline=False)
+            value=lines(rows)
+            # Add visible breathing room without an extra empty field.
+            if key=="top_pvmers" and metrics.get("top_raiders") and len(value)<=1022:
+                value+="\n\u2800"
+            embed.add_field(name=field,value=value,inline=False)
     return embed if embed.fields else None
 
 def place_monthly_pvm_card(cards,files,leader):
