@@ -1,4 +1,4 @@
-"""One-time staff-requested guest recruitment message, without mass mentions."""
+"""One-time staff-requested guest recruitment embed; edit existing post in place."""
 import datetime as dt
 import logging
 import sqlite3
@@ -14,6 +14,34 @@ GUEST_CHANNEL = 1533249910525395054
 APP_CHANNEL = 1537889319220551753
 APP_MESSAGE = 1577123551306186765
 REQUESTED = dt.datetime(2026,12,1,tzinfo=dt.timezone.utc)
+TITLE = "✦ Interested in Joining Novus?"
+FOOTER = "Novus Sync - Recruitment"
+
+def is_recruitment(message,bot_id):
+    if message.author.id != bot_id:
+        return False
+    if ("Interested in Joining Novus?" in message.content
+            and "Account Verification" in message.content
+            and "Membership Applications" in message.content):
+        return True
+    return any(e.title==TITLE and e.footer.text==FOOTER for e in message.embeds)
+
+def recruitment_payload(guild,bot_user,verify_url,app_url):
+    embed=discord.Embed(title=TITLE,
+        description="Whether you're here to hang out or looking for a long-term PvM clan, we'd love to have you get involved!",
+        color=discord.Color.blurple())
+    embed.set_thumbnail(url=(guild.icon or bot_user.display_avatar).url)
+    embed.add_field(name="Account Verification",
+        value="Verify your RuneScape account to get started.",inline=False)
+    embed.add_field(name="Membership Applications",
+        value="Use `!reqs` to view our membership requirements.\nNot quite there yet? Our trial pathways can help you work toward full membership.",inline=False)
+    embed.add_field(name="Need a hand?",
+        value="Feel free to reach out to staff with any questions.",inline=False)
+    embed.set_footer(text=FOOTER)
+    view=discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(label="Verify Account",url=verify_url,row=0))
+    view.add_item(discord.ui.Button(label="Apply for Membership",url=app_url,row=0))
+    return embed,view
 
 class GuestRecruitmentNotice(commands.Cog):
     def __init__(self,bot):
@@ -37,62 +65,58 @@ class GuestRecruitmentNotice(commands.Cog):
             if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID:
                 logger.error("Guest recruitment target is not the configured Novus text channel")
                 return
-            if delivered:
-                try:
-                    existing=await channel.fetch_message(delivered[0])
-                    if existing.author.id==self.bot.user.id and "Interested in Joining Novus?" in existing.content and str(APP_MESSAGE) in existing.content:
-                        logger.info("Guest recruitment already delivered: %s",existing.jump_url)
-                        self.deliver.stop()
-                        return
-                except discord.NotFound:
-                    pass
             verify=[ch for ch in guild.text_channels if ch.name=="welcome-and-verify"]
             if len(verify)!=1:
                 logger.warning("Guest recruitment withheld: verification channel not unique")
                 return
             perms=channel.permissions_for(guild.me)
-            if not (perms.send_messages and perms.read_message_history):
+            if not (perms.send_messages and perms.read_message_history and perms.embed_links):
                 logger.warning("Guest recruitment blocked by guest chat permissions")
                 return
-            # A moved/deleted application panel must not block the entire post.
-            # The canonical join-novus channel is a valid fallback.
+            verify_url=f"https://discord.com/channels/{guild.id}/{verify[0].id}"
             app_url=f"https://discord.com/channels/{guild.id}/{APP_CHANNEL}/{APP_MESSAGE}"
-            app=guild.get_channel(APP_CHANNEL)
-            if isinstance(app,discord.TextChannel):
-                try:
-                    panel=await app.fetch_message(APP_MESSAGE)
-                    app_url=panel.jump_url
-                except discord.HTTPException:
-                    logger.warning("Application panel not readable; using staff-confirmed message URL")
-            text=(
-                "## ✦ Interested in Joining Novus?\n\n"
-                "Whether you're here to hang out or looking for a long-term PvM clan, we encourage you to get involved!\n\n"
-                "**Account Verification**\n"
-                f"• [Verify your RuneScape account](https://discord.com/channels/{guild.id}/{verify[0].id}) to get started.\n\n"
-                "**Membership Applications**\n"
-                "• Use `!reqs` to view our membership requirements.\n"
-                "• Don't quite meet the requirements? We offer alternative trial pathways to help you get there.\n"
-                f"• [Apply for Membership]({app_url})\n\n"
-                "Feel free to reach out to staff with any questions!"
-            )
+            embed,view=recruitment_payload(guild,self.bot.user,verify_url,app_url)
             msg=None
-            async for candidate in channel.history(limit=100,after=REQUESTED):
-                if candidate.author.id==self.bot.user.id and "Interested in Joining Novus?" in candidate.content and "Account Verification" in candidate.content and "Membership Applications" in candidate.content:
-                    msg=candidate
-                    break
+            if delivered:
+                try:
+                    existing=await channel.fetch_message(delivered[0])
+                    if is_recruitment(existing,self.bot.user.id):
+                        msg=existing
+                    else:
+                        logger.error("Stored guest recruitment message failed identity check; refusing to overwrite")
+                        return
+                except discord.NotFound:
+                    pass
             if msg is None:
-                msg=await channel.send(text,allowed_mentions=discord.AllowedMentions.none(),suppress_embeds=True)
-            elif msg.content!=text:
-                await msg.edit(content=text,allowed_mentions=discord.AllowedMentions.none(),suppress=True)
+                async for candidate in channel.history(limit=100,after=REQUESTED):
+                    if is_recruitment(candidate,self.bot.user.id):
+                        msg=candidate
+                        break
+            expected=[("Verify Account",verify_url),("Apply for Membership",app_url)]
+            def correct(message):
+                if message.author.id!=self.bot.user.id or message.content or len(message.embeds)!=1 or message.flags.suppress_embeds:
+                    return False
+                actual=message.embeds[0]
+                fields=lambda e:[(f.name,f.value,f.inline) for f in e.fields]
+                buttons=[(b.label,b.url) for ar in message.components for b in ar.children if getattr(b,"url",None)]
+                return (actual.title==embed.title and actual.description==embed.description
+                    and actual.color==embed.color and actual.footer.text==FOOTER
+                    and fields(actual)==fields(embed) and bool(actual.thumbnail.url)
+                    and buttons==expected)
+            if msg is None:
+                msg=await channel.send(embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
+            elif not correct(msg):
+                # Explicitly unsuppress: the original text post suppressed link previews.
+                await msg.edit(content=None,embed=embed,view=view,suppress=False,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(msg.id)
-            if confirmed.author.id!=self.bot.user.id or confirmed.content!=text:
-                raise RuntimeError("Guest recruitment notice readback mismatch")
+            if not correct(confirmed):
+                raise RuntimeError("Guest recruitment embed readback mismatch")
             with closing(sqlite3.connect("wom_multi.db",timeout=15)) as c,c:
                 c.execute("INSERT OR REPLACE INTO guest_recruitment_deliveries VALUES (?,?,?)",(KEY,channel.id,msg.id))
-            logger.info("Guest recruitment notice confirmed channel=%s message=%s",channel.id,msg.id)
+            logger.info("Guest recruitment embed confirmed: %s",confirmed.jump_url)
             self.deliver.stop()
         except Exception:
-            logger.exception("Guest recruitment notice not confirmed")
+            logger.exception("Guest recruitment embed not confirmed")
 
     @deliver.before_loop
     async def ready(self):
