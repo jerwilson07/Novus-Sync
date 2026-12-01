@@ -714,6 +714,37 @@ class CouncilAnalyticsCog(commands.Cog):
         finally:
             for file in files:file.close()
 
+    async def remove_november_key_context(self,guild,channel):
+        """Remove only the requested text card, preserving the original charts and metrics."""
+        key="2026-11"
+        revision="remove-key-context-2026-12-01"
+        if query("SELECT value FROM council_analytics_meta WHERE key=?",(revision,)):
+            return
+        saved=query("SELECT message_id FROM council_monthly_reports WHERE report_key=?",(key,))
+        if not saved:
+            return
+        message=await channel.fetch_message(saved[0][0])
+        title="✦ December 1 Council Report | November 2026 Review"
+        if message.author.id!=self.bot.user.id or not self.report_matches(message,key,title):
+            raise RuntimeError("Council report identity mismatch")
+        if self.council_channel(guild)!=channel:
+            raise RuntimeError("Council privacy changed")
+        keep=[e for e in message.embeds if not (e.title=="Key context" and e.footer.text=="Novus Sync - Council Report")]
+        if not keep:
+            raise RuntimeError("No report embeds to preserve")
+        attachment_ids=[a.id for a in message.attachments]
+        if len(keep)!=len(message.embeds):
+            await message.edit(embeds=keep,attachments=message.attachments,allowed_mentions=discord.AllowedMentions.none())
+        confirmed=await channel.fetch_message(message.id)
+        if (not self.report_matches(confirmed,key,title)
+                or any(e.title=="Key context" for e in confirmed.embeds)
+                or len(confirmed.embeds)!=len(keep)
+                or [a.id for a in confirmed.attachments]!=attachment_ids):
+            raise RuntimeError("Council report revision readback mismatch")
+        with closing(db()) as conn,conn:
+            conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
+        logger.info("Council Key context removed; original dashboards retained message=%s",message.id)
+
     @tasks.loop(minutes=15)
     async def tick(self):
         try:
@@ -743,6 +774,7 @@ class CouncilAnalyticsCog(commands.Cog):
             if boundary>=dt.datetime(2026,12,1,tzinfo=ET) and local>=boundary.replace(hour=12):
                 start=previous_month(boundary)
                 await self.deliver(guild,channel,start,boundary,start.strftime("%Y-%m"))
+            await self.remove_november_key_context(guild,channel)
         except Exception:
             logger.exception("Council analytics report cycle failed")
     @tick.before_loop
@@ -859,51 +891,6 @@ def render_dashboards(d):
 def dashboard_message(embed,images,d):
     rp=d.get("runeprofile",{})
     m=d["metrics"]
-    notes=discord.Embed(title="Key context",color=discord.Color.dark_embed())
-    movement=f'Observed joins: {d["joins"]} • Departures: {d["departures"]}'+("" if d["complete"] else " (partial)")
-    notes.add_field(name="Member movements",value=movement,inline=False)
-    recruitment=[]
-    if d["opened"]:
-        recruitment.append(f'Applications approved: {pct(d["converted"],d["opened"])}')
-    if d["vouches"]:recruitment.append(f'Vouches: {d["vouches"]}')
-    if d["duration"] is not None:recruitment.append(f'Median confirmed trial: {d["duration"]:.1f} days')
-    if d["unknown_apps"]:recruitment.append(f'Historical unclassified tickets: {d["unknown_apps"]}')
-    if recruitment:notes.add_field(name="Recruitment & trials",value="\n".join(recruitment),inline=False)
-    retention=next((f.value for f in embed.fields if f.name=="Member Retention"),"")
-    retained=[line for line in retention.splitlines() if "retention:" in line and "Baseline establishing" not in line and "baseline establishing" not in line]
-    cohort=m.get("cohort_retention",{})
-    retained.extend(f'{days}-day new-member retention: {pct(v["retained"],v["measured"])}' for days,v in cohort.items() if v.get("measured"))
-    if retained:notes.add_field(name="Retention",value="\n".join(retained),inline=False)
-    pathways=m.get("pathway_retention",{}).get("30",{})
-    if pathways:
-        values=[f'{PATHWAYS[p]}: {pct(v["retained"],v["measured"])}' for p,v in pathways.items() if p in PATHWAYS and v.get("measured")]
-        if values:notes.add_field(name="30-day retention by pathway",value="\n".join(values),inline=False)
-    if d["diary"]:notes.add_field(name="Achievements",value=f'Observed PvM Diary awards: {d["diary"]}',inline=False)
-    modes=[f"{name}: {n:,}" for name,n in d.get("raid_modes",{}).items() if n is not None]
-    if modes:notes.add_field(name="Raid mode breakdown",value=" • ".join(modes),inline=False)
-    if rp.get("ca_count") or rp.get("clog_count"):
-        lines=[f'CA coverage: {rp["ca_count"]}/{rp["main_count"]} mains • collection coverage: {rp["clog_count"]}/{rp["main_count"]}']
-        if rp["median_points"] is not None:lines.append(f'Median CA points: {rp["median_points"]:,.0f}')
-        if rp["tasks_total"] is not None:lines.append(f'Completed CA tasks: {rp["tasks_total"]:,} ({rp["task_count"]} mains)')
-        if rp["clog_total"] is not None:lines.append(f'Collection slots: {rp["clog_total"]:,}/{rp["clog_possible"]:,} ({rp["clog_count"]} mains)')
-        for key,label in (("ca_delta","CA points"),("task_delta","CA tasks"),("clog_delta","Collection slots")):
-            if rp.get(key) is not None:lines.append(f'Observed {label} gained: +{rp[key]:,} ({rp[key+"_n"]} paired mains)')
-        if rp.get("tier_advances") is not None:lines.append(f'Observed CA tier advances: {rp["tier_advances"]}')
-        notes.add_field(name="RuneProfile progression",value="\n".join(lines),inline=False)
-        if rp["paired"] or rp["raid_paired"] or rp["clog_paired"]:
-            correlation=f'CA points vs boss/raid KC: Spearman ρ = {rp["rho"]:.2f} (n={rp["paired"]})' if rp["rho"] is not None else f'Paired main accounts: {rp["paired"]}; correlation not measurable'
-            cross=[correlation]
-            if rp["raid_rho"] is not None:cross.append(f'CA points vs raid KC: ρ = {rp["raid_rho"]:.2f} (n={rp["raid_paired"]})')
-            if rp["clog_rho"] is not None:cross.append(f'Collection completion vs boss/raid KC: ρ = {rp["clog_rho"]:.2f} (n={rp["clog_paired"]})')
-            activity=[f'{tier}: {v["engaged"]}/{v["n"]} active' for tier,v in rp["tier_activity"].items()]
-            if activity:cross.append(" • ".join(activity))
-            cross.append("Association only; not evidence of causation.")
-            notes.add_field(name="WOM × RuneProfile",value="\n".join(cross)[:1024],inline=False)
-    comparison=next((f.value for f in embed.fields if f.name=="Month-over-Month Comparison"),"")
-    comparison="\n".join(line for line in comparison.splitlines() if "not comparable" not in line and "reflect each report" not in line)
-    if d["prior"] and comparison:notes.add_field(name="Monthly comparison",value=comparison[:1024],inline=False)
-    notes.add_field(name="Data coverage",value="Missing history ≠ zero • Roster tracking began late Nov 2026 • RuneProfile uses recent verified mains and partial observed changes • PBs not integrated",inline=False)
-    notes.set_footer(text="Novus Sync - Council Report")
     embed.clear_fields()
     embed.description=f'**{d["period"]}**\nCurrent snapshot: **{d["full"]}** full members • **{d["trial"]}** trial members • **{d["wom"]}** WOM accounts\n'+("Month-to-date preview (not final)" if d.get("preview") else "Lifetime baseline" if d["lifetime"] else "Previous calendar month")+" • Council only"
     if m.get("raid_kc") is not None:embed.add_field(name="Raid KC gained",value=f'{m["raid_kc"]:,}',inline=True)
@@ -916,7 +903,7 @@ def dashboard_message(embed,images,d):
         card=discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+filename)
         charts.append(card)
         files.append(discord.File(img,filename=filename))
-    return embed,charts+[notes],files
+    return embed,charts,files
 
 async def setup(bot):
     init()
