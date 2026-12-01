@@ -2,6 +2,7 @@
 import asyncio
 import datetime as dt
 import logging
+import re
 from contextlib import closing
 
 import discord
@@ -12,7 +13,7 @@ from novus_roles import ROLE_IDS, GUILD_ID, MOD_CHAT_ID, APPLICATION_CATEGORY_ID
 from novus_logging import check, STATUS_WARNING, STATUS_X, notice
 from cogs.trial_kc_eligibility_cog import episode, trial_deadline
 from cogs.trial_progress_cog import LINK, REVIEW_LINK
-from cogs.vouches_cog import is_trial
+from cogs.vouches_cog import is_trial, get_vouches, REQUIRED_VOUCHES
 
 logger = logging.getLogger("WOMBot")
 FOOTER = "Novus Sync - Trial Management"
@@ -27,6 +28,61 @@ def deadline_tag(deadline):
 
 def staff(member):
     return any(r.id in STAFF_IDS for r in getattr(member,"roles",()))
+
+
+def vouch_count(guild_id,member_id,start,deadline,now):
+    if not start or not deadline:
+        return None
+    vouchers=set()
+    for record in get_vouches(guild_id,member_id):
+        try:
+            when=dt.datetime.fromisoformat(record[3].replace("Z","+00:00"))
+            if start<=when<=min(deadline,now):
+                vouchers.add(record[0])
+        except (TypeError,ValueError,AttributeError):
+            continue
+    return len(vouchers)
+
+def personalized_instruction(pathway,line,ready,due,count=None):
+    """Use only verified progress; never imply a missing-data value is zero."""
+    if pathway=="raidtrial" and count is not None:
+        if count>=REQUIRED_VOUCHES:
+            return (f"\n{check()} **{count}/{REQUIRED_VOUCHES} vouches received.** Your vouch requirement is met. Use the existing application for staff review.",True)
+        remaining=REQUIRED_VOUCHES-count
+        word="vouch" if remaining==1 else "vouches"
+        action=(" Contact staff about an extension before earning further vouches." if due else
+                " Continue raiding with Novus members who can submit a vouch using `/vouch` after observing your performance.")
+        return (f"\n**{count}/{REQUIRED_VOUCHES} required vouches received.** You need **{remaining} more {word}** to fulfill your Raid Trial requirements."+action+"\nOnce complete, use the existing membership application for staff review.",False)
+    if pathway=="rpp" and ready:
+        if line and "Automated RPP benchmarks met" in line:
+            return ("\n"+check()+" Automated RPP KC and CA benchmarks are met. Submit mentor/recorded proof with your application for staff review.",True)
+        if line and "Standard KC requirements met" in line:
+            return ("\n"+check()+" Standard KC requirements are met. You may apply for alternate-pathway consideration; RPP itself still requires mentor/recorded proof.",True)
+    if ready:
+        return ("\n"+check()+" Your progress is ready for staff review. Use the existing application to continue.",True)
+    if pathway=="kc" and line:
+        match=re.search(r"\*\*([\d,]+)/([\d,]+) raid KC\*\*",line)
+        if match:
+            total,target=(int(x.replace(",","")) for x in match.groups())
+            if total<target:
+                return (f"\n**{total:,}/{target:,} raid KC** completed; **{target-total:,} remaining** toward your current KC pathway. Use `!reqs` to review alternate requirements."+(" Contact staff about an extension." if due else ""),False)
+    if pathway=="rpp" and line:
+        details=[]
+        match=re.search(r"\*\*(\d+)/(\d+) required CAs\*\*",line)
+        if match:
+            done,total=map(int,match.groups())
+            details.append(f"**{done}/{total} required CAs confirmed**")
+        else:
+            details.append("RuneProfile CA progress needs verification.")
+        for boss,kc,low,high in re.findall(r"▫️ ([^:\n]+): (\d+|\?)/(\d+)(?:-(\d+))? KC",line):
+            if kc=="?":
+                details.append(f"{boss}: KC unverified")
+            elif int(kc)<int(low):
+                details.append(f"{boss}: {int(low)-int(kc)} more KC to minimum")
+            elif high and int(kc)<int(high):
+                details.append(f"{boss}: {kc}/{low}-{high} KC (mentor review)")
+        return ("\n"+"\n".join(details)+"\nMentor/recorded proof is still required. Use `!rpp` to review your remaining objectives."+(" Contact staff about an extension." if due else ""),False)
+    return ("\n"+STATUS_WARNING+" Current progress could not be verified. Staff will review your progress and contact you about next steps.",False)
 
 class ReviewView(discord.ui.View):
     def __init__(self, cog, url=None, disabled=False):
@@ -73,6 +129,8 @@ class TrialLifecycleCog(commands.Cog):
         self.lock=asyncio.Lock()
         self.last_eligibility={}
         store.init()
+        with closing(store.db()) as c,c:
+            c.execute('CREATE TABLE IF NOT EXISTS trial_personal_reminders (episode_id INTEGER NOT NULL, reminder_key TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(episode_id,reminder_key))')
         self.scan.start()
 
     def cog_unload(self):
@@ -352,18 +410,46 @@ class TrialLifecycleCog(commands.Cog):
                 logger.exception("Trial eligibility refresh failed member=%s",member.id)
         row=store.event(eid,deadline)
         ready=bool(row["eligible"])
-        instruction=(" Your progress is ready for staff review. Use the existing application to continue." if ready else
-                     " Staff will review your progress and contact you about next steps.")
+        count=vouch_count(guild.id,member.id,start,deadline,now) if pathway=="raidtrial" else None
+        instruction,ready=personalized_instruction(pathway,line,ready,due,count)
+        # One Council-requested catch-up for Ivyssa, scoped to her active
+        # episode today. Skip if a personalized deadline DM will be sent
+        # by the normal flow on this scan.
+        if (pathway=="raidtrial" and count is not None and count<REQUIRED_VOUCHES
+                and now.astimezone(dt.timezone(dt.timedelta(hours=-5))).date()==dt.date(2026,12,1)
+                and any(str(name).casefold()=="ivyssa" for name in (member.name,member.display_name))
+                and len([m for m in guild.members if is_trial(m) and any(str(n).casefold()=="ivyssa" for n in (m.name,m.display_name))])==1):
+            key="ivyssa-vouch-reminder-20261201"
+            with closing(store.db()) as c:
+                sent=c.execute("SELECT status FROM trial_personal_reminders WHERE episode_id=? AND reminder_key=?",(eid,key)).fetchone()
+            normal_due=(soon and not due and not row["reminder"]) or (due and not row["expired_dm"])
+            if not sent and not normal_due:
+                text=f"**{STATUS_WARNING} Raid Trial Reminder**\nYour Raid Trial {'ended' if due else 'ends'} {deadline_tag(deadline)}."+instruction
+                status=await self.dm(member,text,application=True,since=dt.datetime(2026,12,1,tzinfo=dt.timezone.utc))
+                if status:
+                    with closing(store.db()) as c,c:
+                        c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",(eid,key,status))
+                    logger.info("Ivyssa personalized vouch reminder episode=%s count=%s status=%s",eid,count,status)
+        # Persist the catch-up marker when the ordinary personalized DM is
+        # delivered, so it cannot generate a second message next scan.
+        async def record_personal(status):
+            if not status or pathway!="raidtrial" or not any(str(n).casefold()=="ivyssa" for n in (member.name,member.display_name)):
+                return
+            with closing(store.db()) as c,c:
+                c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",(eid,"ivyssa-vouch-reminder-20261201",status))
+
         if soon and not due and not row["reminder"]:
-            status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Ending Soon**\nYour {PATHS[pathway]} ends {deadline_tag(deadline)}."+instruction,application=ready,since=deadline-dt.timedelta(hours=24,minutes=1))
+            status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Ending Soon**\nYour {PATHS[pathway]} ends {deadline_tag(deadline)}."+instruction,application=(ready or pathway=="raidtrial"),since=deadline-dt.timedelta(hours=24,minutes=1))
             if status:
                 store.patch(row,reminder=status)
+                await record_personal(status)
                 store.mark_dirty()
         if due:
             if not row["expired_dm"]:
-                status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Expired**\nYour {PATHS[pathway]} ended {deadline_tag(deadline)}. Your trial access remains active while staff review your progress."+instruction,application=ready,since=deadline-dt.timedelta(minutes=1))
+                status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Expired**\nYour {PATHS[pathway]} ended {deadline_tag(deadline)}. Your trial access remains active while staff review your progress."+instruction,application=(ready or pathway=="raidtrial"),since=deadline-dt.timedelta(minutes=1))
                 if status:
                     store.patch(row,expired_dm=status)
+                    await record_personal(status)
                     store.mark_dirty()
             row=store.event(eid,deadline)
             if not row["staff_message"]:
