@@ -13,6 +13,7 @@ KEY = "guest-recruitment-20261201-v1"
 GUEST_CHANNEL = 1533249910525395054
 APP_CHANNEL = 1537889319220551753
 APP_MESSAGE = 1577123551306186765
+REQ_MESSAGE = 1577123503990243449
 REQUESTED = dt.datetime(2026,12,1,tzinfo=dt.timezone.utc)
 TITLE = "✦ Interested in Joining Novus?"
 FOOTER = "Novus Sync - Recruitment"
@@ -26,7 +27,7 @@ def is_recruitment(message,bot_id):
         return True
     return any(e.title==TITLE and e.footer.text==FOOTER for e in message.embeds)
 
-def recruitment_payload(guild,bot_user,verify_url,app_url):
+def recruitment_payload(guild,bot_user,verify_url,app_url,req_url):
     embed=discord.Embed(title=TITLE,
         description="Whether you're here to hang out or looking for a long-term PvM clan, we'd love to have you get involved!",
         color=discord.Color.blurple())
@@ -34,12 +35,13 @@ def recruitment_payload(guild,bot_user,verify_url,app_url):
     embed.add_field(name="Account Verification",
         value="Verify your RuneScape account to get started.",inline=False)
     embed.add_field(name="Membership Applications",
-        value="Use `!reqs` to view our membership requirements.\nNot quite there yet? Our trial pathways can help you work toward full membership.",inline=False)
+        value="Review our membership requirements below or use `!reqs`.\nNot quite there yet? Our trial pathways can help you work toward full membership.",inline=False)
     embed.add_field(name="Need a hand?",
         value="Feel free to reach out to staff with any questions.",inline=False)
     embed.set_footer(text=FOOTER)
     view=discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label="Verify Account",url=verify_url,row=0))
+    view.add_item(discord.ui.Button(label="Membership Requirements",url=req_url,row=0))
     view.add_item(discord.ui.Button(label="Apply for Membership",url=app_url,row=0))
     return embed,view
 
@@ -75,7 +77,8 @@ class GuestRecruitmentNotice(commands.Cog):
                 return
             verify_url=f"https://discord.com/channels/{guild.id}/{verify[0].id}"
             app_url=f"https://discord.com/channels/{guild.id}/{APP_CHANNEL}/{APP_MESSAGE}"
-            embed,view=recruitment_payload(guild,self.bot.user,verify_url,app_url)
+            req_url=f"https://discord.com/channels/{guild.id}/{APP_CHANNEL}/{REQ_MESSAGE}"
+            embed,view=recruitment_payload(guild,self.bot.user,verify_url,app_url,req_url)
             msg=None
             if delivered:
                 try:
@@ -92,7 +95,7 @@ class GuestRecruitmentNotice(commands.Cog):
                     if is_recruitment(candidate,self.bot.user.id):
                         msg=candidate
                         break
-            expected=[("Verify Account",verify_url),("Apply for Membership",app_url)]
+            expected=[("Verify Account",verify_url),("Membership Requirements",req_url),("Apply for Membership",app_url)]
             def correct(message):
                 if message.author.id!=self.bot.user.id or message.content or len(message.embeds)!=1 or message.flags.suppress_embeds:
                     return False
