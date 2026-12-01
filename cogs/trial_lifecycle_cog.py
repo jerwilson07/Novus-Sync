@@ -77,15 +77,28 @@ def personalized_instruction(pathway,line,ready,due,count=None):
         return ("\n"+"\n".join(details)+"\nMentor/recorded proof is still required. Use `/rpp` for your progress and `!rpp` for requirements."+(" Contact staff about an extension." if due else ""),False)
     return ("\n"+STATUS_WARNING+" Current progress could not be verified. Staff will review your progress and contact you about next steps.",False)
 
+def midpoint_due(pathway,start,deadline,now):
+    """One bounded check around the original trial midpoint; extensions do not restart it."""
+    if not start or not deadline or pathway not in PATHS:
+        return False
+    base=trial_deadline(start,pathway)
+    if not base or base<=start:
+        return False
+    midpoint=start+(base-start)/2
+    return midpoint<=now<midpoint+dt.timedelta(hours=48) and deadline-now>dt.timedelta(hours=48)
+
+
 def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None,marker=None):
     """Consistent member-facing card with contextual resources and next actions."""
-    titles={"soon":f"{STATUS_WARNING} Novus Trial • Ending Soon",
+    titles={"midpoint":"✦ Novus Trial • Midpoint Check",
+            "soon":f"{STATUS_WARNING} Novus Trial • Ending Soon",
             "expired":f"{STATUS_WARNING} Novus Trial • Deadline Passed",
             "status":"✦ Novus Trial • Status Update",
             "extended":f"{check()} Novus Trial • Extended",
             "concluded":"Novus Trial • Concluded",
             "approved":f"{check()} Novus Membership • Approved"}
     descriptions={
+        "midpoint":"Here’s where you stand halfway through your trial. Need help? Reach out to staff or a mentor.",
         "soon":"Your trial deadline is approaching.",
         "expired":"Trial access remains active while staff review your progress.",
         "status":"Are you still interested in completing your trial? Staff will review your response.",
@@ -103,7 +116,7 @@ def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None
         # Guidance is displayed once, separately from the progress summary.
         summary=re.sub(r" Use `/rpp` for your progress and `!rpp` for requirements\.| Use `!reqs` to review alternate requirements\.| `!raidtrial` Guide • `/vouch` Member vouches\.| `/rpp` My progress • `!rpp` Requirements\.","",progress.strip())
         embed.add_field(name="Progress",value=summary[:1024],inline=False)
-    if kind in ("soon","expired","status","extended"):
+    if kind in ("midpoint","soon","expired","status","extended"):
         if not progress:
             embed.add_field(name="Next Step",value="Review your current progress in the trial hub. Complete any remaining requirements before the deadline.",inline=False)
         embed.add_field(name="Useful Commands",value=pathway_guidance(pathway,active=True),inline=False)
@@ -611,8 +624,14 @@ class TrialLifecycleCog(commands.Cog):
         soon=left<=dt.timedelta(hours=24)
         # Raid Trial vouch checks are local. WOM/RPP eligibility is checked
         # hourly; deadline events always get a fresh report entry.
+        midpoint_pending=False
+        if midpoint_due(pathway,start,deadline,now):
+            with closing(store.db()) as c:
+                midpoint_pending=not c.execute(
+                    "SELECT 1 FROM trial_personal_reminders WHERE episode_id=? AND reminder_key=?",
+                    (eid,"midpoint-v1")).fetchone()
         previous=self.last_eligibility.get(eid)
-        need_progress=pathway=="raidtrial" or previous is None or now-previous>=dt.timedelta(hours=1) or (soon and not due and not row["reminder"]) or (due and (not row["expired_dm"] or not row["staff_message"]))
+        need_progress=midpoint_pending or pathway=="raidtrial" or previous is None or now-previous>=dt.timedelta(hours=1) or (soon and not due and not row["reminder"]) or (due and (not row["expired_dm"] or not row["staff_message"]))
         line=None
         if need_progress:
             try:
@@ -629,6 +648,26 @@ class TrialLifecycleCog(commands.Cog):
         ready=bool(row["eligible"])
         count=vouch_count(guild.id,member.id,start,deadline,now) if pathway=="raidtrial" else None
         instruction,ready=personalized_instruction(pathway,line,ready,due,count)
+        if midpoint_pending and (line is not None or count is not None):
+            status="not_needed" if ready else None
+            if not ready:
+                # Recheck membership, episode and pathway immediately before sending.
+                live=await guild.fetch_member(member.id)
+                active=episode(member.id)
+                live_path,live_start,live_deadline=await tc.trial_timing(guild,live)
+                if (is_trial(live) and active and active["episode_id"]==eid
+                        and live_path==pathway and live_start==start and live_deadline==deadline
+                        and midpoint_due(pathway,start,deadline,utcnow())):
+                    card=trial_notice_embed("midpoint",pathway,deadline,instruction,
+                        logo=(guild.icon or self.bot.user.display_avatar).url,
+                        marker=f"{FOOTER} • midpoint {eid}")
+                    status=await self.dm(live,f"Novus Trial Midpoint {eid}",application=True,embed=card,
+                        since=start)
+            if status:
+                with closing(store.db()) as c,c:
+                    c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",
+                        (eid,"midpoint-v1",status))
+                logger.info("Trial midpoint check episode=%s status=%s",eid,status)
         # One Council-requested catch-up for Ivyssa, scoped to her active
         # episode today. Skip if a personalized deadline DM will be sent
         # by the normal flow on this scan.
