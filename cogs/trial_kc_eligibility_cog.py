@@ -95,9 +95,9 @@ class TrialKCEligibilityCog(commands.Cog):
 
     @app_commands.command(name="trialpathway", description="Classify a current Trial Member for progress reports")
     @app_commands.choices(pathway=[
-        app_commands.Choice(name="KC requirements", value="kc"),
-        app_commands.Choice(name="Raids Prep Program", value="rpp"),
-        app_commands.Choice(name="Raid Trial (vouches)", value="raidtrial"),
+        app_commands.Choice(name="KC Progression", value="kc"),
+        app_commands.Choice(name="Raid Prep Program", value="rpp"),
+        app_commands.Choice(name="Raid Trial (3 vouches)", value="raidtrial"),
     ])
     @app_commands.describe(start_date="Optional verified Trial Member role assignment date (YYYY-MM-DD, Eastern)")
     async def trialpathway(self, interaction: discord.Interaction, member: discord.Member, pathway: app_commands.Choice[str], start_date: str = ""):
