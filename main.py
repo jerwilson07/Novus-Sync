@@ -468,6 +468,120 @@ class WOMBot(
                 conn.execute("INSERT OR REPLACE INTO bot_stats(key,value) VALUES (?,?)",(key,"complete"))
         logger.info("Novus Sync report footer migration edited=%s verified=%s failed=%s",edited,verified,failed)
 
+    # Staff-reviewed, individual verification assistance. No automatic DMs.
+    VERIFICATION_GUILD = 1532817291048124466
+    VERIFICATION_ROLE = 1533530993393401989
+    VERIFICATION_CHANNEL = 1533538493714792539
+    VERIFICATION_MOD_CHAT = 1532835276567613531
+    VERIFICATION_STAFF = {1532829195657285843, 1532830356875513906,
+                          1532830960062693396, 1533587986204069908}
+
+    def verification_candidate(self, member):
+        excluded = self.VERIFICATION_STAFF | {self.VERIFICATION_ROLE, 1534651761246212238}
+        return not member.bot and not any(role.id in excluded for role in member.roles)
+
+    async def verification_review_post(self):
+        key = "novus_verification_staff_review_20261201_v1"
+        with sqlite3.connect(DB_PATH) as conn:
+            if conn.execute("SELECT 1 FROM bot_stats WHERE key=?", (key,)).fetchone():
+                return
+        guild = self.get_guild(self.VERIFICATION_GUILD)
+        if guild is None or guild.get_role(self.VERIFICATION_ROLE) is None:
+            logger.warning("Verification review skipped: guild or Verified role unavailable")
+            return
+        channel = guild.get_channel(self.VERIFICATION_MOD_CHAT)
+        if channel is None or channel.permissions_for(guild.default_role).view_channel:
+            logger.warning("Verification review skipped: staff channel unavailable or public")
+            return
+        # A history check protects against duplicate posts after an interrupted write.
+        title = "NOVUS | Verification Review"
+        async for msg in channel.history(limit=100):
+            if msg.author.id == self.user.id and any(e.title == title for e in msg.embeds):
+                with sqlite3.connect(DB_PATH) as conn:
+                    conn.execute("INSERT OR IGNORE INTO bot_stats(key,value) VALUES (?,?)", (key, str(msg.id)))
+                return
+        members = [m async for m in guild.fetch_members(limit=None) if self.verification_candidate(m)]
+        members.sort(key=lambda m: (m.display_name.casefold(), m.id))
+        lines = [m.mention for m in members]
+        chunks = []
+        while lines:
+            chunk = ""
+            while lines and len(chunk) + len(lines[0]) + 1 <= 1000:
+                chunk += ("\n" if chunk else "") + lines.pop(0)
+            chunks.append(chunk)
+        embed = discord.Embed(
+            title=title, colour=discord.Colour.blue(),
+            description=f"**{len(members)} unverified guests**\n"
+                        "Staff: review the accounts below. For a guest who has requested "
+                        "verification assistance, use `/verificationreminder` and select their name. "
+                        "Confirm they requested assistance. The bot sends the verification link once; "
+                        "there are no automatic DMs or repeat invitations."
+        )
+        for i, chunk in enumerate(chunks[:5], 1):
+            embed.add_field(name=f"Unverified guests ({i}/{len(chunks)})" if len(chunks)>1 else "Unverified guests",
+                            value=chunk, inline=False)
+        if not chunks:
+            embed.add_field(name="Unverified guests", value="None found.", inline=False)
+        if len(chunks)>5:
+            embed.add_field(name="Coverage", value="List truncated; contact Council for remaining accounts.", inline=False)
+        msg = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("INSERT OR IGNORE INTO bot_stats(key,value) VALUES (?,?)", (key, str(msg.id)))
+        logger.info("Posted verification review: %s candidates, message %s", len(members), msg.id)
+
+    async def send_verification_reminder(self, interaction, member, requested):
+        guild = interaction.guild
+        if (guild is None or guild.id != self.VERIFICATION_GUILD
+                or interaction.channel_id != self.VERIFICATION_MOD_CHAT
+                or not isinstance(interaction.user, discord.Member)
+                or not any(r.id in self.VERIFICATION_STAFF for r in interaction.user.roles)):
+            await interaction.response.send_message("This command is restricted to Novus staff in #mod-chat.", ephemeral=True)
+            return
+        if not requested:
+            await interaction.response.send_message("Only send when the guest has requested verification assistance.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        if guild.get_role(self.VERIFICATION_ROLE) is None:
+            await interaction.followup.send("Verified role unavailable; no DM sent.", ephemeral=True)
+            return
+        try:
+            member = await guild.fetch_member(member.id)
+        except discord.HTTPException:
+            await interaction.followup.send("Unable to confirm this member; no DM sent.", ephemeral=True)
+            return
+        if not self.verification_candidate(member):
+            await interaction.followup.send("This account is no longer an eligible unverified guest.", ephemeral=True)
+            return
+        key = f"novus_verification_invitation:{guild.id}:{member.id}"
+        with sqlite3.connect(DB_PATH) as conn:
+            claimed = conn.execute("INSERT OR IGNORE INTO bot_stats(key,value) VALUES (?,?)", (key, "pending")).rowcount
+        if not claimed:
+            await interaction.followup.send("An invitation was already attempted for this guest. No duplicate sent.", ephemeral=True)
+            return
+        embed = discord.Embed(title="NOVUS | RSN Verification", colour=discord.Colour.green(),
+            description="Hey! We noticed you haven't verified your RSN yet!\n\n"
+            "Verifying gives you more complete access to our Discord's features, community channels, "
+            "PvM resources, and opportunities to connect with fellow players.\n\n"
+            "You don't need to be a clan member to verify, and there's no obligation to apply!\n\n"
+            f"Head over to <#{self.VERIFICATION_CHANNEL}> to get started. "
+            "We'd love to see you more involved in the Novus community!")
+        view = discord.ui.View()
+        view.add_item(discord.ui.Button(label="Verify RSN", style=discord.ButtonStyle.link,
+            url=f"https://discord.com/channels/{guild.id}/{self.VERIFICATION_CHANNEL}"))
+        status = "sent"
+        try:
+            await member.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+        except discord.Forbidden:
+            status = "closed DMs"
+        except discord.HTTPException:
+            status = "delivery unconfirmed"
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("UPDATE bot_stats SET value=? WHERE key=?", (status, key))
+        await interaction.followup.send(f"Verification invitation: {status}.", ephemeral=True)
+        await interaction.channel.send(
+            f"Verification invitation to {member.mention}: **{status}** (staff: {interaction.user.mention}).",
+            allowed_mentions=discord.AllowedMentions.none())
+
     async def on_ready(
         self
     ):
@@ -481,6 +595,9 @@ class WOMBot(
             "Bot is online and ready!"
         )
         start_check_migration(self)
+        if not getattr(self, "_verification_review_started", False):
+            self._verification_review_started = True
+            start_logged_task(self.verification_review_post(), name="verification-staff-review")
         from onyx_strategy_demo import run_demo
         start_logged_task(run_demo(self,"Sync"),name="onyx-strategy-demo")
 
@@ -942,6 +1059,12 @@ class WOMBot(
                 except Exception:
                     logger.exception("Failed to load cog %s", filename)
 
+        @self.tree.command(name="verificationreminder", description="Send requested verification assistance to one unverified guest")
+        @discord.app_commands.guild_only()
+        @discord.app_commands.describe(member="Unverified guest", requested="Confirm the guest requested verification assistance")
+        async def verificationreminder(interaction: discord.Interaction, member: discord.Member, requested: bool):
+            await self.send_verification_reminder(interaction, member, requested)
+
         # Keep the operational Novus staff commands visible while leaving
         # configuration/maintenance commands implemented but hidden.
         # /linkuser is a staff-only manual account-linking command.
@@ -961,6 +1084,7 @@ class WOMBot(
             "ticket",
             "rsn",
             "approve",
+            "verificationreminder",
         }
         registered_commands = self.tree.get_commands()
         registered_names = {command.name for command in registered_commands}
