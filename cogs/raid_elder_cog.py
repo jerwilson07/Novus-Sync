@@ -47,7 +47,9 @@ APPROVAL = (
 )
 SCORING = ("✅ = 1 point · ⚠️ = 0.5 · ❌ = 0 · N/A = excluded\n"
            "Points earned ÷ applicable criteria × 100\n\n"
-           "**90%+** Approve · **80% to below 90%** Additional Trial · **Below 80%** Do Not Approve\n"
+           "**90%+** | Approve\n"
+           "**80% to below 90%** | Additional Trial\n"
+           "**Below 80%** | Do Not Approve\n\n"
            )
 def scoring_for(raid):
     if raid=="cox":
