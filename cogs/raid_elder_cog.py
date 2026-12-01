@@ -1,5 +1,7 @@
 """Persistent Raid Elder evaluation, scoped to private MEE6 tickets."""
 import asyncio
+import datetime as dt
+from zoneinfo import ZoneInfo
 import json
 import logging
 import re
@@ -175,10 +177,39 @@ async def owner(channel):
 
 def record(channel,raid):
     with closing(reminder_db()) as conn:
-        row=conn.execute("SELECT applicant,rubric_id,ratings,decision,report_id,details FROM elder_eval WHERE channel_id=? AND raid=?",(channel,raid)).fetchone()
+        row=conn.execute("SELECT applicant,rubric_id,ratings,decision,report_id,details,attempt,scheduled_date,schedule_message_id FROM elder_eval WHERE channel_id=? AND raid=?",(channel,raid)).fetchone()
     if not row:
         return None
-    return dict(applicant=row[0],rubric_id=row[1],ratings=json.loads(row[2]),decision=row[3],report_id=row[4],details=json.loads(row[5] or "{}"))
+    return dict(applicant=row[0],rubric_id=row[1],ratings=json.loads(row[2]),decision=row[3],report_id=row[4],details=json.loads(row[5] or "{}"),attempt=row[6],scheduled_date=row[7],schedule_message_id=row[8])
+
+def initialize_evaluation_db(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS elder_eval (channel_id INTEGER, raid TEXT, applicant INTEGER NOT NULL, rubric_id INTEGER NOT NULL, ratings TEXT NOT NULL DEFAULT '{}', decision TEXT, report_id INTEGER, details TEXT, attempt INTEGER NOT NULL DEFAULT 1, scheduled_date TEXT, schedule_message_id INTEGER, PRIMARY KEY(channel_id,raid))")
+    columns={col[1] for col in conn.execute("PRAGMA table_info(elder_eval)")}
+    for name,kind in (("attempt","INTEGER NOT NULL DEFAULT 1"),("scheduled_date","TEXT"),("schedule_message_id","INTEGER")):
+        if name not in columns:
+            conn.execute(f"ALTER TABLE elder_eval ADD COLUMN {name} {kind}")
+    conn.execute("CREATE TABLE IF NOT EXISTS elder_eval_archive (channel_id INTEGER NOT NULL, raid TEXT NOT NULL, attempt INTEGER NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(channel_id,raid,attempt))")
+
+def today_et():
+    return dt.datetime.now(ZoneInfo("America/New_York")).date()
+
+def parse_trial_date(value, today=None):
+    today=today or today_et()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}",value.strip()):
+        raise ValueError("Use YYYY-MM-DD.")
+    day=dt.date.fromisoformat(value.strip())
+    if day<=today:
+        raise ValueError("Choose a future date.")
+    return day.isoformat()
+
+def schedule_retrial(conn,channel,raid,attempt,date):
+    row=conn.execute("SELECT applicant,rubric_id,ratings,decision,report_id,details,scheduled_date,schedule_message_id FROM elder_eval WHERE channel_id=? AND raid=? AND attempt=?",(channel,raid,attempt)).fetchone()
+    if not row or row[3]!="Additional Trial" or not row[4]:
+        return False
+    snapshot=dict(zip(("applicant","rubric_id","ratings","decision","report_id","details","scheduled_date","schedule_message_id"),row))
+    conn.execute("INSERT INTO elder_eval_archive VALUES (?,?,?,?)",(channel,raid,attempt,json.dumps(snapshot)))
+    conn.execute("UPDATE elder_eval SET attempt=attempt+1,ratings='{}',decision=NULL,report_id=NULL,details=NULL,scheduled_date=?,schedule_message_id=NULL WHERE channel_id=? AND raid=? AND attempt=?",(date,channel,raid,attempt))
+    return True
 
 async def deny(i,message):
     if i.response.is_done():
@@ -238,10 +269,83 @@ class Start(discord.ui.View):
             applicant=await owner(i.channel)
             if not r or not applicant or applicant.id!=r["applicant"] or i.message.id!=r["rubric_id"]:
                 return await deny(i,"This is not an active Raid Elder evaluation.")
+            if r["decision"]=="Additional Trial" and r["report_id"]:
+                return await i.followup.send(f"Trial {r['attempt']} is complete. Select a date for the next trial; the previous report will be preserved.",view=ScheduleTrial(self.cog,self.raid,i.channel_id,i.user.id,r["attempt"]),ephemeral=True)
             if r["decision"]:
                 return await deny(i,"This evaluation is already finalized. Staff can review the posted result.")
             v=Editor(self.cog,self.raid,i.channel_id,i.user.id,resume_page(self.raid,r['ratings']))
             await i.followup.send(embed=v.embed(),view=v,ephemeral=True)
+
+class ScheduleTrial(discord.ui.View):
+    def __init__(self,cog,raid,channel,user,attempt):
+        super().__init__(timeout=300)
+        self.cog,self.raid,self.channel,self.user,self.attempt=cog,raid,channel,user,attempt
+        days=[today_et()+dt.timedelta(days=n) for n in range(1,15)]
+        menu=discord.ui.Select(placeholder="Select next trial date (ET)",options=[
+            discord.SelectOption(label=day.strftime("%A, %b %d"),value=day.isoformat()) for day in days
+        ]+[discord.SelectOption(label="Other date",value="other")])
+        menu.callback=self.choose
+        self.menu=menu
+        self.add_item(menu)
+    async def interaction_check(self,i):
+        if not staff(i) or i.channel_id!=self.channel or i.user.id!=self.user:
+            await deny(i,"Only the initiating staff member can schedule this trial.")
+            return False
+        return True
+    async def choose(self,i):
+        value=self.menu.values[0]
+        if value=="other":
+            return await i.response.send_modal(CustomTrialDate(self))
+        await self.confirm_date(i,value)
+    async def confirm_date(self,i,value):
+        try:
+            date=parse_trial_date(value)
+        except ValueError as exc:
+            return await deny(i,str(exc))
+        await i.response.send_message(f"Schedule Trial {self.attempt+1} for **{date} (ET)**? Coordinate the exact time with the applicant in this ticket.",view=ConfirmSchedule(self,date),ephemeral=True)
+
+class CustomTrialDate(discord.ui.Modal,title="Schedule Additional Trial"):
+    date=discord.ui.TextInput(label="Trial date (YYYY-MM-DD, ET)",max_length=10,placeholder="2026-12-15")
+    def __init__(self,scheduler):
+        super().__init__()
+        self.scheduler=scheduler
+    async def on_submit(self,i):
+        if not await self.scheduler.interaction_check(i):
+            return
+        await self.scheduler.confirm_date(i,self.date.value)
+
+class ConfirmSchedule(discord.ui.View):
+    def __init__(self,scheduler,date):
+        super().__init__(timeout=300)
+        self.scheduler,self.date=scheduler,date
+    @discord.ui.button(label="Confirm Trial Date",style=discord.ButtonStyle.success)
+    async def confirm(self,i,button):
+        s=self.scheduler
+        if not await s.interaction_check(i):
+            return
+        await i.response.defer(ephemeral=True)
+        async with s.cog.lock:
+            r=record(s.channel,s.raid)
+            applicant=await owner(i.channel)
+            if not r or not applicant or applicant.id!=r["applicant"]:
+                return await deny(i,"Ticket applicant could not be verified.")
+            try:
+                date=parse_trial_date(self.date)
+            except ValueError as exc:
+                return await deny(i,str(exc))
+            with closing(reminder_db()) as conn,conn:
+                started=schedule_retrial(conn,s.channel,s.raid,s.attempt,date)
+            if not started:
+                return await deny(i,"The trial has already been scheduled or is not eligible.")
+            try:
+                await s.cog.publish_schedule(i.channel,s.raid)
+            except discord.HTTPException:
+                logger.exception("Raid Elder schedule notice pending channel=%s raid=%s",s.channel,s.raid)
+                await i.followup.send("Trial date saved. The ticket notice is pending and will be retried.",ephemeral=True)
+                return
+            await i.followup.send("Additional trial scheduled. Previous report preserved. Use Start / Resume Evaluation when ready.",ephemeral=True)
+            self.stop()
+            s.stop()
 
 class Editor(discord.ui.View):
     def __init__(self,cog,raid,channel,user,page):
@@ -251,7 +355,9 @@ class Editor(discord.ui.View):
         self.sections=evaluation_pages(raid)
         self.pages=len(self.sections)
         self.section,self.part,self.parts,self.indices=self.sections[page]
-        self.values=record(channel,raid)["ratings"]
+        current=record(channel,raid)
+        self.values=current["ratings"]
+        self.attempt=current["attempt"]
         for row,index in enumerate(self.indices):
             section,label,na=self.items[index]
             menu=discord.ui.Select(placeholder=f"{section}: {label}"[:100],row=row,options=[
@@ -260,8 +366,8 @@ class Editor(discord.ui.View):
             async def rate(i,idx=index,m=menu):
                 async with self.cog.lock:
                     r=record(self.channel,self.raid)
-                    if not r or r["decision"]:
-                        return await deny(i,"Evaluation already finalized.")
+                    if not r or r["decision"] or r["attempt"]!=self.attempt:
+                        return await deny(i,"This evaluation is no longer active. Use Start / Resume Evaluation.")
                     values=r["ratings"]
                     values[str(idx)]=m.values[0]
                     with closing(reminder_db()) as conn,conn:
@@ -295,12 +401,16 @@ class Editor(discord.ui.View):
         if not staff(i) or i.user.id!=self.user or i.channel_id!=self.channel:
             await deny(i,"This is a private staff evaluation.")
             return False
+        r=record(self.channel,self.raid)
+        if not r or r["attempt"]!=self.attempt or r["decision"]:
+            await deny(i,"This evaluation is no longer active. Use Start / Resume Evaluation.")
+            return False
         return True
     def embed(self):
         section_indices=[idx for idx,(section,_,_) in enumerate(self.items) if section==self.section]
         section_done=sum(str(idx) in self.values for idx in section_indices)
         e=discord.Embed(title="NOVUS | Staff Evaluation",color=0xDA373C,
-            description=f"**{TEMPLATES[self.raid][0]}**\n**{self.section.upper()}** · Part {self.part}/{self.parts}\n"
+            description=f"**{TEMPLATES[self.raid][0]}** · Trial {self.attempt}\n**{self.section.upper()}** · Part {self.part}/{self.parts}\n"
                         f"Encounter: {section_done}/{len(section_indices)} rated · Overall: **{len(self.values)}/{len(self.items)}**\n"
                         "Progress saves automatically.")
         for index in self.indices:
@@ -316,10 +426,10 @@ class Editor(discord.ui.View):
         self.stop()
     async def finish(self,i):
         r=record(self.channel,self.raid)
-        score=tally(self.raid,r["ratings"]) if r and not r["decision"] else None
+        score=tally(self.raid,r["ratings"]) if r and not r["decision"] and r["attempt"]==self.attempt else None
         if not score:
             return await deny(i,"Rate every criterion first.")
-        await i.response.send_modal(Review(self.cog,self.raid,self.channel,r["ratings"],score))
+        await i.response.send_modal(Review(self.cog,self.raid,self.channel,r["ratings"],score,self.attempt))
 
 class Review(discord.ui.Modal,title="Raid Elder Final Review"):
     role=discord.ui.TextInput(label="Role evaluated / KC / raid experience",max_length=200)
@@ -327,13 +437,17 @@ class Review(discord.ui.Modal,title="Raid Elder Final Review"):
     strengths=discord.ui.TextInput(label="Strengths",style=discord.TextStyle.paragraph,required=False,max_length=700)
     improvements=discord.ui.TextInput(label="Areas for improvement / encounter notes",style=discord.TextStyle.paragraph,required=False,max_length=900)
     decision=discord.ui.TextInput(label="Final decision (confirm or override)",max_length=40)
-    def __init__(self,cog,raid,channel,values,score):
+    def __init__(self,cog,raid,channel,values,score,attempt):
         super().__init__()
         self.cog,self.raid,self.channel,self.values,self.score=cog,raid,channel,values,score
+        self.attempt=attempt
         self.decision.default=score[3]
     async def on_submit(self,i):
         if not staff(i) or i.channel_id!=self.channel:
             return await deny(i,"Only staff may finalize evaluations.")
+        r=record(self.channel,self.raid)
+        if not r or r["attempt"]!=self.attempt or r["decision"] or r["ratings"]!=self.values:
+            return await deny(i,"Evaluation changed. Resume and review again.")
         decision=next((d for d in DECISIONS if d.casefold()==self.decision.value.strip().casefold()),None)
         if not decision:
             return await deny(i,"Use Approve, Additional Trial, or Do Not Approve.")
@@ -342,12 +456,13 @@ class Review(discord.ui.Modal,title="Raid Elder Final Review"):
         if decision!=self.score[3] and not self.improvements.value.strip():
             return await deny(i,"Explain the overridden recommendation in the improvement notes.")
         details={"role":self.role.value,"raiders":self.raiders.value,"strengths":self.strengths.value,"improvements":self.improvements.value,"evaluator":i.user.id}
-        await i.response.send_message(f"**{self.score[2]:.2f}%** · {decision}\nConfirm to publish the completed report and, if approved, the acceptance message.",view=Confirm(self.cog,self.raid,self.channel,i.user.id,self.values,decision,details),ephemeral=True)
+        await i.response.send_message(f"**{self.score[2]:.2f}%** · {decision}\nConfirm to publish the completed report and, if approved, the acceptance message.",view=Confirm(self.cog,self.raid,self.channel,i.user.id,self.values,decision,details,self.attempt),ephemeral=True)
 
 class Confirm(discord.ui.View):
-    def __init__(self,cog,raid,channel,user,values,decision,details):
+    def __init__(self,cog,raid,channel,user,values,decision,details,attempt):
         super().__init__(timeout=600)
         self.cog,self.raid,self.channel,self.user,self.values,self.decision,self.details=cog,raid,channel,user,values,decision,details
+        self.attempt=attempt
     @discord.ui.button(label="Confirm Final Decision",style=discord.ButtonStyle.success)
     async def confirm(self,i,button):
         if not staff(i) or i.channel_id!=self.channel or i.user.id!=self.user:
@@ -356,7 +471,7 @@ class Confirm(discord.ui.View):
         async with self.cog.lock:
             r=record(self.channel,self.raid)
             applicant=await owner(i.channel)
-            if not r or r["decision"] or r["ratings"]!=self.values or not applicant or applicant.id!=r["applicant"]:
+            if not r or r["decision"] or r["attempt"]!=self.attempt or r["ratings"]!=self.values or not applicant or applicant.id!=r["applicant"]:
                 return await deny(i,"Evaluation changed or ticket closed. Resume and review again.")
             details=dict(self.details,test=is_staff(applicant))
             with closing(reminder_db()) as conn,conn:
@@ -377,7 +492,7 @@ class ElderCog(commands.Cog):
         self.lock=asyncio.Lock()
         self.upgraded=set()
         with closing(reminder_db()) as conn,conn:
-            conn.execute("CREATE TABLE IF NOT EXISTS elder_eval (channel_id INTEGER, raid TEXT, applicant INTEGER NOT NULL, rubric_id INTEGER NOT NULL, ratings TEXT NOT NULL DEFAULT '{}', decision TEXT, report_id INTEGER, details TEXT, PRIMARY KEY(channel_id,raid))")
+            initialize_evaluation_db(conn)
         for raid in TEMPLATES:
             bot.add_view(Start(self,raid))
         self.recover.start()
@@ -412,6 +527,26 @@ class ElderCog(commands.Cog):
         with closing(reminder_db()) as conn,conn:
             conn.execute("INSERT OR IGNORE INTO elder_eval(channel_id,raid,applicant,rubric_id) VALUES (?,?,?,?)",(channel.id,raid,applicant.id,msg.id))
         logger.info("Raid Elder rubric delivered channel=%s raid=%s",channel.id,raid)
+    async def publish_schedule(self,channel,raid):
+        r=record(channel.id,raid)
+        if not r or not r["scheduled_date"] or r["schedule_message_id"]:
+            return
+        tag=f"Raid Elder Trial Schedule | {raid.upper()} | Trial {r['attempt']}"
+        existing=None
+        async for msg in channel.history(limit=100):
+            if msg.author.id==self.bot.user.id and any(e.footer.text==tag for e in msg.embeds):
+                existing=msg
+                break
+        if not existing:
+            day=dt.date.fromisoformat(r["scheduled_date"]).strftime("%A, %B %d, %Y")
+            e=discord.Embed(title="NOVUS | Additional Trial Scheduled",color=0xDA373C,
+                description=f"**{TEMPLATES[raid][0]}** · Trial {r['attempt']}\n**Date:** {day} (ET)\n\nPlease coordinate the exact time with staff in this ticket. Your previous evaluation remains available for reference.")
+            e.set_footer(text=tag)
+            existing=await channel.send(embed=e,allowed_mentions=discord.AllowedMentions.none())
+        with closing(reminder_db()) as conn,conn:
+            conn.execute("UPDATE elder_eval SET schedule_message_id=? WHERE channel_id=? AND raid=? AND attempt=?",(existing.id,channel.id,raid,r["attempt"]))
+        logger.info("Raid Elder trial scheduled channel=%s raid=%s attempt=%s date=%s",channel.id,raid,r["attempt"],r["scheduled_date"])
+
     async def publish(self,channel,raid):
         r=record(channel.id,raid)
         if not r or not r["decision"] or r["report_id"]:
@@ -428,7 +563,7 @@ class ElderCog(commands.Cog):
                 await grant_elder_role(channel,r["applicant"],raid,d["evaluator"])
                 logger.info("Raid Elder role verified channel=%s applicant=%s raid=%s",channel.id,r["applicant"],raid)
         prefix="TEST | " if d.get("test") else ""
-        tag=f"Novus Sync | Elder result | {channel.id}:{raid}"
+        tag=f"Novus Sync | Elder result | {channel.id}:{raid}" + (f":{r['attempt']}" if r["attempt"]>1 else "")
         existing=None
         async for m in channel.history(limit=100):
             if m.author.id==self.bot.user.id and any(e.footer.text==tag for e in m.embeds):
@@ -436,7 +571,7 @@ class ElderCog(commands.Cog):
                 break
         if not existing:
             e=discord.Embed(title="NOVUS | "+prefix+"Raid Elder Trial Result",color=0x248046 if r["decision"]=="Approve" else 0xDA373C,
-                description=f"**{TEMPLATES[raid][0]}**\nApplicant: <@{r['applicant']}>\nEvaluator: <@{d['evaluator']}>\nRole / KC: {d['role']}\nRaiders: {d['raiders'] or 'Not specified'}\n\n**{score[0]:g}/{score[1]} · {score[2]:.2f}%**\nCalculated recommendation: {score[3]}\n**Final decision: {r['decision']}**")
+                description=f"**{TEMPLATES[raid][0]}** · Trial {r['attempt']}\nApplicant: <@{r['applicant']}>\nEvaluator: <@{d['evaluator']}>\nRole / KC: {d['role']}\nRaiders: {d['raiders'] or 'Not specified'}\n\n**{score[0]:g}/{score[1]} · {score[2]:.2f}%**\nCalculated recommendation: {score[3]}\n**Final decision: {r['decision']}**")
             index=0
             for section,items in TEMPLATES[raid][1]:
                 lines=[]
@@ -485,6 +620,7 @@ class ElderCog(commands.Cog):
                     for raid in requested_raids(m.content):
                         await self.deliver(channel,raid,applicant)
             for raid in TEMPLATES:
+                await self.publish_schedule(channel,raid)
                 await self.publish(channel,raid)
     @commands.Cog.listener()
     async def on_message(self,m):

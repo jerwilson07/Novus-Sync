@@ -1,5 +1,8 @@
 import unittest
-from cogs.raid_elder_cog import criteria,tally,requested_raids,rubric,evaluation_pages,resume_page,requires_elder_role,rubric_text,scoring_for
+import sqlite3
+import datetime as dt
+import json
+from cogs.raid_elder_cog import criteria,tally,requested_raids,rubric,evaluation_pages,resume_page,requires_elder_role,rubric_text,scoring_for,initialize_evaluation_db,schedule_retrial,parse_trial_date
 
 class ElderTests(unittest.TestCase):
     def test_count(self):
@@ -84,3 +87,24 @@ class ElderTests(unittest.TestCase):
         self.assertEqual(tally("cox",v)[3],"Additional Trial")
         v["4"]="na"
         self.assertIsNone(tally("cox",v))
+
+    def test_schedule_retrial(self):
+        conn=sqlite3.connect(":memory:")
+        initialize_evaluation_db(conn)
+        conn.execute("INSERT INTO elder_eval(channel_id,raid,applicant,rubric_id,ratings,decision,report_id,details) VALUES (?,?,?,?,?,?,?,?)",(1,"cox",2,3,'{"0":"1"}',"Additional Trial",4,'{"evaluator":5}'))
+        self.assertTrue(schedule_retrial(conn,1,"cox",1,"2026-12-15"))
+        self.assertFalse(schedule_retrial(conn,1,"cox",1,"2026-12-16"))
+        row=conn.execute("SELECT attempt,ratings,decision,report_id,scheduled_date FROM elder_eval").fetchone()
+        self.assertEqual(row,(2,"{}",None,None,"2026-12-15"))
+        saved=json.loads(conn.execute("SELECT snapshot FROM elder_eval_archive").fetchone()[0])
+        self.assertEqual(saved["report_id"],4)
+        self.assertEqual(saved["ratings"],'{"0":"1"}')
+        self.assertFalse(schedule_retrial(conn,1,"cox",2,"2026-12-17"))
+        conn.close()
+
+    def test_schedule_date(self):
+        today=dt.date(2026,11,30)
+        self.assertEqual(parse_trial_date("2026-12-01",today),"2026-12-01")
+        for bad in ("2026-11-30","2026-11-29","2026-02-30","tomorrow"):
+            with self.assertRaises(ValueError):
+                parse_trial_date(bad,today)
