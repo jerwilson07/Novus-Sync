@@ -4912,19 +4912,25 @@ class TasksCog(commands.Cog):
             group_data.get("memberships", [])
         )
 
+        # Keep the coverage and actual changes visible; nonzero details
+        # appear in the sections below instead of repeating their counts.
         response = (
-            f"**Novus Sync Complete**\n\n"
-            f"Clan members: **{clan_members}**\n"
-            f"Linked primary members: **{checked}**\n"
-            f"Members changed: **{changed}**\n"
-            f"Automatic Discord tenure promotions: **{len(automatic_promotions)}**\n"
-            f"Inactive members cleaned: **{len(inactive_member_cleanups)}**\n"
-            f"Inactive trials cleaned: **{len(inactive_trial_cleanups)}**\n"
-            f"WOM primary-name updates: **{len(wom_name_updates)}**\n"
-            f"In-game promotions due today: **{len(due_today_promotions)}**\n"
-            f"In-game promotions overdue: **{len(overdue_promotions)}**\n"
-            f"WOM tenure mismatches: **{len(wom_mismatches)}**\n"
-            f"Missing WOM join date: **{len(missing_join_dates)}**"
+            "**Novus Sync Complete**\n\n"
+            f"Clan accounts: **{clan_members}** | Linked members checked: **{checked}**\n"
+            f"Members changed: **{changed}**"
+        )
+        logger.info(
+            "Manual sync guild=%s clan_accounts=%s checked=%s changed=%s "
+            "discord_promotions=%s inactive_members=%s inactive_trials=%s "
+            "name_updates=%s due_today=%s overdue=%s reported_mismatches=%s "
+            "missing_join_dates=%s mapping_issues=%s skipped=%s failures=%s "
+            "unlinked_full_accounts=%s linked_without_active_rsn=%s",
+            guild.id, clan_members, checked, changed, len(automatic_promotions),
+            len(inactive_member_cleanups), len(inactive_trial_cleanups),
+            len(wom_name_updates), len(due_today_promotions),
+            len(overdue_promotions), len(wom_mismatches), len(missing_join_dates),
+            len(mapping_issues), len(skipped_members), len(failed_members),
+            len(unlinked_full_wom_accounts), len(linked_members_without_active_rsn),
         )
 
         sections = []
@@ -5036,6 +5042,8 @@ class TasksCog(commands.Cog):
 
         if sections:
             response += "\n\n" + "\n\n".join(sections)
+        else:
+            response += "\nNo reportable follow-up items."
 
         if len(response) > 1950:
             response = (

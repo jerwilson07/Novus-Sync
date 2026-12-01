@@ -2146,14 +2146,26 @@ class ConfigCog(commands.Cog):
         history_checked = result.get("history_checked", 0)
         history_errors = result.get("history_lookup_errors", 0)
 
-        response = (
-            "**Novus Auto-Link Complete**\n\n"
-            f"New Discord members linked: **{len(linked_members)}**\n"
-            f"Stale primary links repaired: **{len(repaired_members)}**\n"
-            f"Alt links added: **{len(alt_links_added)}**\n"
-            f"Discord members still unmatched: **{len(unmatched_members)}**\n"
-            f"Full WOM accounts still unmatched: **{len(unmatched_wom_accounts)}**"
-        )
+        response = "**Novus Auto-Link Complete**"
+        summary = []
+        for label, items in (
+            ("New links", linked_members),
+            ("Repaired links", repaired_members),
+            ("Alt links added", alt_links_added),
+        ):
+            if items:
+                summary.append(f"{label}: **{len(items)}**")
+        if not summary:
+            summary.append("No link changes.")
+        if unmatched_members:
+            summary.append(f"Unmatched Discord members: **{len(unmatched_members)}**")
+        if unmatched_wom_accounts:
+            summary.append(f"Unmatched full WOM accounts: **{len(unmatched_wom_accounts)}**")
+        if not unmatched_members and not unmatched_wom_accounts:
+            summary.append("No unmatched accounts.")
+        if history_errors and not unmatched_wom_accounts:
+            summary.append(f"WOM history lookup errors: **{history_errors}**")
+        response += "\n\n" + "\n".join(summary)
 
         sections = []
 
