@@ -384,31 +384,13 @@ class VerificationReviewButton(discord.ui.DynamicItem[discord.ui.Button], templa
         if not bot.verification_staff_allowed(interaction):
             await interaction.response.send_message("Only Novus staff in #mod-chat can use this button.", ephemeral=True)
             return
-        member_id = self.member_id
-        view = discord.ui.View(timeout=120)
-        confirm = discord.ui.Button(label="Confirm request & send DM", style=discord.ButtonStyle.success)
-
-        async def send(confirm_interaction):
-            if confirm_interaction.user.id != interaction.user.id:
-                await confirm_interaction.response.send_message("This confirmation is not yours.", ephemeral=True)
-                return
-            await bot.send_verification_reminder(confirm_interaction, discord.Object(id=member_id), True)
-            view.stop()
-
-        confirm.callback = send
-        view.add_item(confirm)
-        try:
-            member = await interaction.guild.fetch_member(member_id)
-        except discord.HTTPException:
-            await interaction.response.send_message("Unable to confirm this Discord account; no DM sent.", ephemeral=True)
+        # The explicitly labelled button is the staff member's confirmation.
+        # Stale Remind buttons must not silently become direct-send controls.
+        if self.item.label != "Send requested DM":
+            await interaction.response.send_message("Use the updated verification review card.", ephemeral=True)
             return
-        if not bot.verification_candidate(member):
-            await interaction.response.send_message("This Discord account is no longer eligible.", ephemeral=True)
-            return
-        await interaction.response.send_message(
-            f"Send a one-time verification invitation to {bot.verification_display_name(member)}? "
-            "Confirm only if they requested verification assistance.",
-            view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        await bot.send_verification_reminder(
+            interaction, discord.Object(id=self.member_id), True, from_button=True)
 
 
 class WOMBot(
@@ -553,13 +535,13 @@ class WOMBot(
         return result
 
     async def verification_review_post(self):
-        key = "novus_verification_staff_review_20261201_v9"
+        key = "novus_verification_staff_review_20261201_v10"
         with sqlite3.connect(DB_PATH) as conn:
             if conn.execute("SELECT 1 FROM bot_stats WHERE key=?", (key,)).fetchone():
                 return
             previous = conn.execute(
-                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?,?,?,?) ORDER BY key DESC",
-                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,9))
+                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?,?,?,?,?) ORDER BY key DESC",
+                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,10))
             ).fetchall()
         guild = self.get_guild(self.VERIFICATION_GUILD)
         if guild is None or guild.get_role(self.VERIFICATION_ROLE) is None:
@@ -622,13 +604,13 @@ class WOMBot(
             intro = (f"{heading}\n**{len(members)} without Verified · {len(prior)} prior records**\n\n"
                      "Help guests who may have missed RSN verification with a friendly reminder. "
                      "Direct them to <#1533538493714792539>. "
-                     "Use Remind for requested assistance only. Review prior records before restoring roles; no repeat reminders.")
+                     "Click Send requested DM only if the guest requested assistance. No repeat reminders.")
             container = discord.ui.Container(discord.ui.TextDisplay(intro),
                                              discord.ui.Separator(),
                                              accent_colour=discord.Colour.blue())
             for member in group:
                 status = statuses[member.id]
-                button = VerificationReviewButton(member.id, "Remind")
+                button = VerificationReviewButton(member.id, "Send requested DM")
                 self.apply_verification_button_status(button.item, "prior record" if member.id in prior else (status[0] if status else None))
                 line = self.verification_display_name(member)
                 if member.id in prior:
@@ -674,7 +656,7 @@ class WOMBot(
             button.label, button.style = styles.get(status, ("Attempted", discord.ButtonStyle.secondary))
             button.disabled = True
         else:
-            button.label = "Remind"
+            button.label = "Send requested DM"
             button.style = discord.ButtonStyle.secondary
             button.disabled = False
 
@@ -727,7 +709,7 @@ class WOMBot(
         if member.guild.id == self.VERIFICATION_GUILD:
             await self.refresh_verification_row(member.id, "left", self.verification_display_name(member))
 
-    async def send_verification_reminder(self, interaction, member, requested):
+    async def send_verification_reminder(self, interaction, member, requested, *, from_button=False):
         guild = interaction.guild
         if not self.verification_staff_allowed(interaction):
             await interaction.response.send_message("This command is restricted to Novus staff in #mod-chat.", ephemeral=True)
@@ -735,7 +717,7 @@ class WOMBot(
         if not requested:
             await interaction.response.send_message("Only send when the guest has requested verification assistance.", ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=not from_button)
         if guild.get_role(self.VERIFICATION_ROLE) is None:
             await interaction.followup.send("Verified role unavailable; no DM sent.", ephemeral=True)
             return
@@ -786,7 +768,8 @@ class WOMBot(
             status = "delivery unconfirmed"
         with sqlite3.connect(DB_PATH) as conn:
             conn.execute("UPDATE bot_stats SET value=? WHERE key=?", (status, key))
-        await interaction.followup.send(f"Verification invitation: {status}.", ephemeral=True)
+        if not from_button:
+            await interaction.followup.send(f"Verification invitation: {status}.", ephemeral=True)
         # Prefer the latest role state if the guest verified during DM delivery.
         try:
             latest = await guild.fetch_member(member.id)
