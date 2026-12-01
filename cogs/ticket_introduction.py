@@ -47,21 +47,9 @@ INTROS = {
         "• Description of the incident\n"
         "• Relevant screenshots or proof"),
 }
-RAID_ELDER_INTRO = (
-    "raid-elder", "Raid Elder Application", 0xDA373C,
-    "Thank you for applying to become a **Raid Elder**.\n\n"
-    "Your application will be reviewed by staff. If selected to move forward, we’ll coordinate one or more **trial teaching runs**.\n\n"
-    "Trial runs will be **spectated and evaluated** based on raid knowledge, current strategies, communication, and overall teaching ability.\n\n"
-    "We’ll follow up with next steps once your application has been reviewed.",
-)
-
-
 def introduction_for(category, label):
-    if category == MISC:
-        return INTROS.get(label)
-    if category == RAID_ELDER:
-        return RAID_ELDER_INTRO
-    return None
+    # All non-Misc introductions remain managed by MEE6.
+    return INTROS.get(label) if category == MISC else None
 
 
 LEARNERS = {
@@ -122,9 +110,6 @@ class TicketIntroductionCog(commands.Cog):
             conn.execute("CREATE TABLE IF NOT EXISTS ticket_intro_config (id INTEGER PRIMARY KEY CHECK(id=1), enabled_at TEXT NOT NULL)")
             conn.execute("INSERT OR IGNORE INTO ticket_intro_config VALUES (1,?)", (dt.datetime.now(dt.timezone.utc).isoformat(),))
             self.enabled_at = dt.datetime.fromisoformat(conn.execute("SELECT enabled_at FROM ticket_intro_config WHERE id=1").fetchone()[0])
-            conn.execute("CREATE TABLE IF NOT EXISTS ticket_intro_category_config (category_id INTEGER PRIMARY KEY, enabled_at TEXT NOT NULL)")
-            conn.execute("INSERT OR IGNORE INTO ticket_intro_category_config VALUES (?,?)", (RAID_ELDER, dt.datetime.now(dt.timezone.utc).isoformat()))
-            self.raid_elder_enabled_at = dt.datetime.fromisoformat(conn.execute("SELECT enabled_at FROM ticket_intro_category_config WHERE category_id=?", (RAID_ELDER,)).fetchone()[0])
             conn.execute("CREATE TABLE IF NOT EXISTS ticket_intro_delivery (channel_id INTEGER PRIMARY KEY, intro_id INTEGER, renamed INTEGER NOT NULL DEFAULT 0)")
         self.recover.start()
 
@@ -137,11 +122,7 @@ class TicketIntroductionCog(commands.Cog):
                 and not channel.permissions_for(channel.guild.default_role).view_channel)
 
     def intro_due(self, channel):
-        if channel.category_id == MISC:
-            return channel.created_at >= self.enabled_at
-        if channel.category_id == RAID_ELDER:
-            return channel.created_at >= self.raid_elder_enabled_at
-        return False
+        return channel.category_id == MISC and channel.created_at >= self.enabled_at
 
     async def process(self, channel):
         if not self.eligible(channel):
