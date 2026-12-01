@@ -45,3 +45,23 @@ TRIAL_REQUIREMENTS = {
     "rpp": f"Complete RPP within {TRIAL_MONTHS} month, including proof.\n{RPP_GUIDANCE} • {KC_GUIDANCE}",
     "raidtrial": f"Obtain {REQUIRED_VOUCHES} unique member vouches within {RAID_TRIAL_DAYS//7} weeks.\n{RAID_GUIDANCE}",
 }
+
+TRIAL_HUB_URL = "https://discord.com/channels/1532817291048124466/1544747251983843349"
+
+def pathway_guidance(pathway, *, active=False):
+    commands=[KC_GUIDANCE]
+    if pathway=="rpp":
+        commands.append(RPP_GUIDANCE if active else "`!rpp` Program guide")
+    elif pathway=="raidtrial":
+        commands.append(RAID_GUIDANCE if active else "`!raidtrial` Trial guide")
+    return " • ".join(commands)
+
+def applicant_guidance(recommendation, *, active_pathway=None):
+    if active_pathway in PATHWAY_NAMES:
+        return pathway_guidance(active_pathway,active=True)
+    commands=[KC_GUIDANCE]
+    if "RPP" in recommendation:
+        commands.append("`!rpp` Program guide")
+    if "Raid Trial" in recommendation:
+        commands.append("`!raidtrial` Trial guide")
+    return " • ".join(commands)

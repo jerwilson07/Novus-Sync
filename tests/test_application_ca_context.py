@@ -30,7 +30,7 @@ class ApplicantCAContextTests(unittest.TestCase):
         values["theatre_of_blood"]=30
         evidence={"status":"verified","tier":"Master","points":1200,"completed_tasks":300,"tasks":{"data":[]}}
         ca,guide=applicant_ca_context(values,evidence)
-        self.assertIn("Master CA",ca)
+        self.assertIn("Master Tier CA",ca)
         self.assertIn("**Consider:** Raid Trial",guide)
         embed=report_embed("test",{"values":values,"runeprofile":evidence})
         fields={f.name:f.value for f in embed.fields}
@@ -64,6 +64,15 @@ class ApplicantCAContextTests(unittest.TestCase):
         self.assertIn("8/8 complete",ca)
         self.assertIn("**Suggested:** RPP",guide)
         self.assertIn("staff approval",guide)
+    def test_recommended_commands_are_role_appropriate(self):
+        from trial_policy import applicant_guidance
+        self.assertIn("!rpp",applicant_guidance("RPP"))
+        self.assertNotIn("/rpp",applicant_guidance("RPP"))
+        self.assertIn("/rpp",applicant_guidance("RPP",active_pathway="rpp"))
+        self.assertIn("!reqs",applicant_guidance("Raid Trial",active_pathway="raidtrial"))
+        self.assertIn("/vouch",applicant_guidance("Raid Trial",active_pathway="raidtrial"))
+        self.assertNotIn("/vouches",applicant_guidance("Raid Trial",active_pathway="raidtrial"))
+
     def test_legacy_gear_url_is_restricted_to_discord_attachments(self):
         import discord
         url="https://cdn.discordapp.com/attachments/12/34/gear-123-1.png?ex=abc"

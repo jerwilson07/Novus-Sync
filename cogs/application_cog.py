@@ -19,7 +19,7 @@ from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CA
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress
 from cogs.vouches_cog import get_vouches, add_vouch_feedback, is_trial, active_vouch_window
-from trial_policy import RAIDS, EXTRAS, STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, RAID_TRIAL_DAYS, TRIAL_MONTHS, PATHWAY_NAMES, TRIAL_REQUIREMENTS, KC_GUIDANCE, RPP_GUIDANCE, STAFF_RAID_GUIDANCE
+from trial_policy import RAIDS, EXTRAS, STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, RAID_TRIAL_DAYS, TRIAL_MONTHS, PATHWAY_NAMES, TRIAL_REQUIREMENTS, KC_GUIDANCE, RPP_GUIDANCE, STAFF_RAID_GUIDANCE, applicant_guidance, pathway_guidance
 
 logger = logging.getLogger("WOMBot")
 GUILD = GUILD_ID
@@ -459,7 +459,7 @@ def applicant_ca_context(values, evidence):
     known=sum(stage["status"]!="unverified" for stage in progress["kc"])
     if status=="verified":
         tier=evidence.get("tier") or "Below Easy"
-        ca=f"**{tier} CA** • {evidence['points']:,} points • {evidence['completed_tasks']} tasks"
+        ca=f"**{tier} Tier CA - {evidence['points']:,} points**" if tier!="Below Easy" else f"**CA tier not reached - {evidence['points']:,} points**"
         ca+=f"\n**RPP CAs:** {progress['ca_completed']}/{progress['ca_total']} complete"
         unknown=sum(t["status"] not in ("complete","incomplete") for t in progress["ca"])
         if unknown:
@@ -500,18 +500,18 @@ def applicant_ca_context(values, evidence):
     trial_bosses=[label for label,key in TRIAL_REFERENCE
                  if type(values.get(key)) is int and values[key]>0]
     advanced_ca=status=="verified" and evidence.get("tier") in ("Elite","Master","Grandmaster")
-    rpp_complete=status=="verified" and progress["ca_completed"]==progress["ca_total"] and met+ranges==len(progress["kc"])
+    rpp_complete=status=="verified" and progress["ca_completed"]==progress["ca_total"] and met==len(progress["kc"])
     rpp_progressed=progress["ca_completed"]>=4 or met+ranges>=5
     if observed_raid and remaining<=20:
         guide="**Suggested:** KC pathway" if raid_known and cape_known else "**Consider:** KC pathway (verify missing KC)"
     elif rpp_complete:
-        guide="**Suggested:** RPP (staff approval required)"
+        guide="**Suggested:** RPP (automated benchmarks met; proof and staff approval required)"
     elif rpp_progressed and known==len(progress["kc"]) and observed_raid and kc_remaining<remaining and (not advanced_ca or not (raid_total or trial_bosses or cape)):
         guide="**Consider:** RPP (existing progress)"
     elif (advanced_ca and (raid_total>0 or trial_bosses or cape)) or (raid_total>0 and trial_bosses):
-        guide="**Consider:** Raid Trial"
+        guide="**Consider:** Raid Trial (staff discretion)"
         if progress["ca_completed"]>=6 and met+ranges>=6:
-            guide="**Consider:** RPP or Raid Trial"
+            guide="**Consider:** RPP or Raid Trial (staff discretion)"
         if trial_bosses:
             guide+=" • "+", ".join(trial_bosses)
         elif advanced_ca:
@@ -608,7 +608,11 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         assessment = f"**Direct Entry:** {direct}\n{guide}"
         if trial is None:
             assessment += f"\n**KC / RPP Trial:** {TRIAL_MONTHS} month\n**Raid Trial:** {REQUIRED_VOUCHES} vouches / {RAID_TRIAL_DAYS//7} weeks"
+        if trial and trial.get("pathway") in PATHWAY_NAMES:
+            assessment += f"\n**Current pathway:** {PATHWAY_NAMES[trial['pathway']]}"
+        assessment += "\n-# Suggestions require staff confirmation."
         embed.add_field(name="Pathway Assessment",value=assessment,inline=False)
+        embed.add_field(name="Useful Commands",value=applicant_guidance(guide,active_pathway=trial.get("pathway") if trial else None),inline=False)
     if not qualified and trial is None:
         trial_rows = "\n".join(
             f"**{label}:** {fmt(key)}" + (" KC" if values.get(key) is not None else "")
@@ -1006,8 +1010,10 @@ class ApplicationCog(commands.Cog):
         if not is_trial(member):
             return None
         try:
-            window=await active_vouch_window(self.bot,channel.guild,member)
-            return {"count":len(get_vouches(GUILD,applicant_id,window)) if window else None,"legacy":False}
+            tc=self.bot.get_cog("TrialKCEligibilityCog")
+            pathway,start,deadline=await tc.trial_timing(channel.guild,member) if tc else (None,None,None)
+            window=await active_vouch_window(self.bot,channel.guild,member) if pathway=="raidtrial" else None
+            return {"count":len(get_vouches(GUILD,applicant_id,window)) if window else None,"legacy":False,"pathway":pathway}
         except sqlite3.Error:
             logger.exception("Trial vouch lookup failed applicant=%s", applicant_id)
             return {"count": None, "legacy": True}
@@ -1202,7 +1208,10 @@ class ApplicationCog(commands.Cog):
                 for i,field in enumerate(embeds[0].fields):
                     if field.name=="Application Status":
                         lines=[line for line in field.value.splitlines() if "**Trial membership granted**" not in line and not line.startswith("**Trial pathway:**")]
-                        lines.extend([f"{check()} **Trial membership granted** (by <@{offer[1]}>)",f"**Trial pathway:** {TRIAL_OFFER_PATHWAYS[offer[2]]}"])
+                        with closing(db()) as conn:
+                            current=conn.execute("SELECT pathway FROM trial_kc_pathways WHERE episode_id=?",(offer[4],)).fetchone()
+                        pathway=current[0] if current and current[0] in PATHWAY_NAMES else offer[2]
+                        lines.extend([f"{check()} **Trial membership granted** (by <@{offer[1]}>)",f"**Trial pathway:** {TRIAL_OFFER_PATHWAYS[pathway]}"])
                         embeds[0].set_field_at(i,name=field.name,value="\n".join(lines),inline=False)
                         break
             if attachments is not None:
