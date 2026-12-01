@@ -146,12 +146,14 @@ def rubric(raid):
 def overview(raid):
     title,_=TEMPLATES[raid]
     e=discord.Embed(
-        title="NOVUS | Raid Elder Trial",
+        title="✦ Novus Raid Elder • Teaching Trial",
         color=0xDA373C,
         description=f"Thanks for your interest in teaching **{title}**!\n\n"
                     "Staff will review your application and, if selected, coordinate a trial teaching run. "
                     "You'll be evaluated on raid mechanics, role proficiency, communication and teaching ability.\n\n"
                     "You can review the full evaluation criteria and scoring below so you know what to expect.")
+    e.add_field(name="Next Step",value="Share your availability and preferred teaching roles in this ticket. Review the criteria below.",inline=False)
+    e.add_field(name="Resources",value="[Novus raid guides](https://discord.com/channels/1532817291048124466/1558346492144656465)",inline=False)
     e.set_footer(text=marker(raid))
     return e
 
@@ -540,7 +542,7 @@ class ElderCog(commands.Cog):
                 break
         if not existing:
             day=dt.date.fromisoformat(r["scheduled_date"]).strftime("%A, %B %d, %Y")
-            e=discord.Embed(title="NOVUS | Additional Trial Scheduled",color=0xDA373C,
+            e=discord.Embed(title="✦ Novus Raid Elder • Additional Trial",color=0xF0B232,
                 description=f"**{TEMPLATES[raid][0]}** · Trial {r['attempt']}\n**Date:** {day} (ET)\n\nPlease coordinate the exact time with staff in this ticket. Your previous evaluation remains available for reference.")
             e.set_footer(text=tag)
             existing=await channel.send(embed=e,allowed_mentions=discord.AllowedMentions.none())
@@ -571,7 +573,7 @@ class ElderCog(commands.Cog):
                 existing=m
                 break
         if not existing:
-            e=discord.Embed(title="NOVUS | "+prefix+"Raid Elder Trial Result",color=0x248046 if r["decision"]=="Approve" else 0xDA373C,
+            e=discord.Embed(title="NOVUS | "+prefix+"Raid Elder Trial Result",color=0x248046 if r["decision"]=="Approve" else 0xF0B232 if r["decision"]=="Additional Trial" else 0xDA373C,
                 description=f"**{TEMPLATES[raid][0]}** · Trial {r['attempt']}\nApplicant: <@{r['applicant']}>\nEvaluator: <@{d['evaluator']}>\nRole / KC: {d['role']}\nRaiders: {d['raiders'] or 'Not specified'}\n\n**{score[0]:g}/{score[1]} · {score[2]:.2f}%**\nCalculated recommendation: {score[3]}\n**Final decision: {r['decision']}**")
             index=0
             for section,items in TEMPLATES[raid][1]:
@@ -582,6 +584,7 @@ class ElderCog(commands.Cog):
                 e.add_field(name=section.upper(),value="\n".join(lines),inline=False)
             e.add_field(name="Strengths",value=d["strengths"] or "None recorded",inline=False)
             e.add_field(name="Areas for improvement / notes",value=d["improvements"] or "None recorded",inline=False)
+            e.add_field(name="Next Step",value={"Approve":"Keep your teaching aligned with the Novus raid guides.","Additional Trial":"Review the areas for improvement and coordinate the next teaching run with staff.","Do Not Approve":"Review staff feedback and discuss future opportunities in this ticket."}[r["decision"]],inline=False)
             e.set_footer(text=tag)
             embeds=[e]
             if r["decision"]=="Approve":

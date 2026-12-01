@@ -30,6 +30,43 @@ TICKET_IDLE_PERIOD = dt.timedelta(hours=48)
 TICKET_IDLE_TEXT = "Just checking in on your Novus ticket. If you still need assistance, please reply here when you have a chance. If everything is resolved, let staff know."
 
 
+def ticket_open_state(message):
+    """Require original close/delete controls and a currently enabled Close."""
+    if message.author.id!=MEE6_ID or not message.author.bot:
+        return False
+    controls={str(getattr(item,"label","")).strip().casefold():item
+              for row in message.components for item in row.children}
+    return ("delete" in controls and "close" in controls
+            and not getattr(controls["close"],"disabled",True))
+
+def ticket_idle_guidance(category,label):
+    if category==1560642906518331402:
+        return "Share your availability, raid experience and what you'd like to practice. [Raid guides](https://discord.com/channels/1532817291048124466/1558346492144656465)."
+    if category==1560644228420341770:
+        return "Coordinate your teaching run or ask staff about your evaluation. Review the criteria and feedback above."
+    if category==1560643971623944203:
+        return "Review your selected diary rank and any missing evidence. `/diary` Progress • `/mypbs` Approved PBs • `/pbproof` Replacement proof."
+    return {
+        "become staff":"Share your preferred role, experience and reasons for joining the staff team.",
+        "suggestions":"Add any details about your suggestion or its benefit to Novus.",
+        "support":"Let us know whether the issue is resolved or if you still need help.",
+        "donation":"Confirm your intended contribution with staff before donating.",
+        "report":"Add any relevant evidence or clarification if available. Keep sensitive details in this ticket.",
+    }.get(label,"Let staff know if you still need assistance.")
+
+def idle_embed(guild,label,category):
+    title={"become staff":"Staff Application","suggestions":"Suggestions","support":"Support",
+           "donation":"Donation","report":"Report"}.get(label,
+           {1560642906518331402:"Learn-A-Raid",1560644228420341770:"Raid Elder",
+            1560643971623944203:"PvM Diary"}.get(category,"Ticket"))
+    e=discord.Embed(title=f"✦ Novus {title} • Check-In",
+        description=ticket_idle_guidance(category,label),color=discord.Color.blurple())
+    e.add_field(name="Next Step",value="Reply here if you need assistance or let staff know if you're finished.",inline=False)
+    if guild.icon:
+        e.set_thumbnail(url=guild.icon.url)
+    e.set_footer(text="Novus Sync - Ticket Check-In")
+    return e
+
 def reminder_db():
     return sqlite3.connect("wom_multi.db", timeout=0.1)
 
@@ -112,7 +149,7 @@ class TicketAccessCog(commands.Cog):
         async for message in channel.history(limit=20,oldest_first=True):
             if message.created_at-channel.created_at>dt.timedelta(minutes=10):
                 break
-            if message.author.id!=MEE6_ID or not message.author.bot:
+            if not ticket_open_state(message):
                 continue
             ids=opening_user_ids(message)
             if len(ids)!=1:
@@ -160,11 +197,28 @@ class TicketAccessCog(commands.Cog):
         creator_perms=channel.permissions_for(member)
         if not (creator_perms.view_channel and creator_perms.send_messages):
             return
-        content=f"<@{did}> {TICKET_IDLE_TEXT}"
+        try:
+            original=await channel.fetch_message(opening_id)
+        except discord.NotFound:
+            return
+        if not ticket_open_state(original):
+            return
+        from cogs.ticket_introduction import metadata
+        data=metadata(channel.topic)
+        if data and data[2]!=did:
+            return
+        label=data[1] if data else ""
+        card=idle_embed(channel.guild,label,channel.category_id)
+        content=f"<@{did}>"
+        legacy=f"<@{did}> {TICKET_IDLE_TEXT}"
+        def delivered(message):
+            return message.author.id==self.bot.user.id and (
+                message.content==legacy or (message.content==content and
+                any(e.footer.text=="Novus Sync - Ticket Check-In" for e in message.embeds)))
         # Recover an already-posted reminder if a restart interrupted its DB commit.
         previous=None
         async for message in channel.history(limit=None,after=discord.Object(id=opening_id)):
-            if message.author.id==self.bot.user.id and message.content==content:
+            if delivered(message):
                 previous=message
                 break
             if message.created_at>cutoff and not message.author.bot and not message.webhook_id:
@@ -176,7 +230,7 @@ class TicketAccessCog(commands.Cog):
             # Read older history too, to avoid duplicate pings even after another
             # 48 hours has passed following a lost database acknowledgement.
             async for message in channel.history(limit=None,after=discord.Object(id=opening_id)):
-                if message.author.id==self.bot.user.id and message.content==content:
+                if delivered(message):
                     previous=message
                     break
         if previous is None:
@@ -187,7 +241,13 @@ class TicketAccessCog(commands.Cog):
             async for recent in live.history(limit=None,after=cutoff):
                 if not recent.author.bot and not recent.webhook_id:
                     return
-            previous=await live.send(content,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
+            try:
+                original=await live.fetch_message(opening_id)
+            except discord.NotFound:
+                return
+            if not ticket_open_state(original):
+                return
+            previous=await live.send(content,embed=card,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
         with closing(reminder_db()) as conn,conn:
             conn.execute("INSERT OR IGNORE INTO ticket_idle_reminders VALUES (?,?,?)",(channel.id,did,previous.id))
         logger.info("Ticket 48-hour inactivity reminder recorded channel=%s creator=%s message=%s",channel.id,did,previous.id)

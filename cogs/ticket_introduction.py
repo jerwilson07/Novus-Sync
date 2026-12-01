@@ -21,7 +21,8 @@ CATEGORY_SUFFIXES = {
     1560643971623944203: "pvm-diary",
 }
 NAMING_CATEGORIES = frozenset((MISC, LEARN, *CATEGORY_SUFFIXES))
-FOOTER = "Novus Sync | Ticket Introduction"
+FOOTER = "Novus Sync - Ticket Introduction"
+LEGACY_FOOTER = "Novus Sync | Ticket Introduction"
 INTROS = {
     "become staff": ("staff", "Staff Application", 0x5865F2,
         "Interested in helping lead Novus? Tell us a little about yourself.\n\n"
@@ -133,7 +134,7 @@ class TicketIntroductionCog(commands.Cog):
         async with self.lock:
             with closing(reminder_db()) as conn:
                 row = conn.execute("SELECT intro_id,renamed FROM ticket_intro_delivery WHERE channel_id=?", (channel.id,)).fetchone()
-                styled = conn.execute("SELECT 1 FROM ticket_intro_style WHERE channel_id=? AND version=2", (channel.id,)).fetchone()
+                styled = conn.execute("SELECT 1 FROM ticket_intro_style WHERE channel_id=? AND version=3", (channel.id,)).fetchone()
             intro_due = self.intro_due(channel)
             if row and row[1] and (not intro_due or (row[0] and styled)):
                 return
@@ -174,13 +175,17 @@ class TicketIntroductionCog(commands.Cog):
                 if intro is None:
                     return
                 _, title, color, description = intro
-                expected_title = f"NOVUS | {title}"
+                expected_title = f"✦ Novus {title}"
+                legacy_title = f"NOVUS | {title}"
                 embed = discord.Embed(title=expected_title, color=color, description=description)
+                embed.add_field(name="Next Step",value="Reply in this ticket. Staff will review your response.",inline=False)
+                embed.set_thumbnail(url=(channel.guild.icon or self.bot.user.display_avatar).url)
+                embed.set_footer(text=FOOTER)
                 def owned_intro(message):
                     return (message.author.id == self.bot.user.id
                             and len(message.embeds) == 1
-                            and message.embeds[0].title == expected_title
-                            and (message.embeds[0].footer.text == FOOTER
+                            and message.embeds[0].title in (expected_title,legacy_title)
+                            and (message.embeds[0].footer.text in (FOOTER,LEGACY_FOOTER)
                                  or message.embeds[0].description == description))
                 previous = next((m for m in messages if owned_intro(m)), None)
                 if intro_id:
@@ -197,15 +202,15 @@ class TicketIntroductionCog(commands.Cog):
                     # Closed tickets must not receive new or edited prompts.
                     if intro_id:
                         with closing(reminder_db()) as conn, conn:
-                            conn.execute("INSERT OR REPLACE INTO ticket_intro_style VALUES (?,2)", (channel.id,))
+                            conn.execute("INSERT OR REPLACE INTO ticket_intro_style VALUES (?,3)", (channel.id,))
                     return
                 if previous:
-                    if previous.embeds[0].description != description or previous.embeds[0].footer.text or previous.embeds[0].colour != embed.colour:
+                    if previous.embeds[0].to_dict()!=embed.to_dict():
                         previous = await previous.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
                 elif intro_id:
                     # A tracked introduction was deleted or changed; do not repost.
                     with closing(reminder_db()) as conn, conn:
-                        conn.execute("INSERT OR REPLACE INTO ticket_intro_style VALUES (?,2)", (channel.id,))
+                        conn.execute("INSERT OR REPLACE INTO ticket_intro_style VALUES (?,3)", (channel.id,))
                     return
                 else:
                     previous = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
@@ -213,7 +218,7 @@ class TicketIntroductionCog(commands.Cog):
                 with closing(reminder_db()) as conn, conn:
                     conn.execute("INSERT INTO ticket_intro_delivery VALUES (?,?,?) ON CONFLICT(channel_id) DO UPDATE SET intro_id=excluded.intro_id",
                                  (channel.id, intro_id, int(renamed)))
-                    conn.execute("INSERT OR REPLACE INTO ticket_intro_style VALUES (?,2)", (channel.id,))
+                    conn.execute("INSERT OR REPLACE INTO ticket_intro_style VALUES (?,3)", (channel.id,))
                 logger.info("Ticket introduction style applied channel=%s type=%s message=%s", channel.id, label, intro_id)
             if not renamed and bot_perms.manage_channels:
                 desired = ticket_name(number, member, suffix)
