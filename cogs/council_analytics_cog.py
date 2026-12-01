@@ -837,9 +837,9 @@ class CouncilAnalyticsCog(commands.Cog):
                 file.close()
 
     async def revise_november_membership_dashboard(self,guild,channel):
-        """Replace only the Membership PNG with the account-movement panel."""
+        """Revise the Membership and Member progression PNGs only."""
         key="2026-11"
-        revision="november-membership-movements-only-2026-12-01"
+        revision="november-membership-and-progression-simplified-2026-12-01"
         if query("SELECT value FROM council_analytics_meta WHERE key=?",(revision,)):
             return
         saved=query("SELECT message_id FROM council_monthly_reports WHERE report_key=?",(key,))
@@ -853,21 +853,23 @@ class CouncilAnalyticsCog(commands.Cog):
         original=[a for a in message.attachments if a.filename.startswith("novus-") and a.filename.endswith(".png")]
         if summary is None or not original:
             return
-        if not any(a.filename.startswith("novus-roster-") for a in original):
+        if not any(a.filename.startswith(("novus-roster-","novus-progression-")) for a in original):
             return
         end=dt.datetime(2026,12,1,tzinfo=ET)
         _,_,data=await self.build(guild,previous_month(end),end,key)
         images=await asyncio.to_thread(render_dashboards,data)
-        roster=next((buf for name,buf in images if name=="roster"),None)
+        replacements={name:buf for name,buf in images if name in ("roster","progression")}
         files=[]
         cards=[]
         try:
             for attachment in original:
-                if attachment.filename.startswith("novus-roster-"):
-                    if roster is None:
+                if attachment.filename.startswith(("novus-roster-","novus-progression-")):
+                    name="roster" if attachment.filename.startswith("novus-roster-") else "progression"
+                    replacement=replacements.get(name)
+                    if replacement is None:
                         continue
-                    roster.seek(0)
-                    content=roster.read()
+                    replacement.seek(0)
+                    content=replacement.read()
                 else:
                     content=await attachment.read()
                 if not content.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -887,7 +889,7 @@ class CouncilAnalyticsCog(commands.Cog):
                 raise RuntimeError("Membership dashboard revision readback mismatch")
             with closing(db()) as conn,conn:
                 conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
-            logger.info("November membership dashboard simplified message=%s",message.id)
+            logger.info("November membership and progression dashboards simplified message=%s",message.id)
         finally:
             for file in files:
                 file.close()
@@ -1020,8 +1022,7 @@ def render_dashboards(d):
     board("progression","Member progression","Observed achievements and promotions",[
         bar("First KC transitions",[("Inferno",first.get("tzkal_zuk") or None),("Colosseum",first.get("sol_heredit") or None)],GREEN),
         bar("Tenure promotions",[(r.title(),d["promotions"].get(r,0) if d["complete"] else d["promotions"].get(r)) for r in RANKS[1:]],BLUE) if d["complete"] or any(d["promotions"].values()) else None,
-        bar("CA Discord role awards",list(rp.get("role_awards",{}).items()),GOLD),
-        ],"First KC transitions are lower bounds; role awards are not CA tier completions.")
+        ],"First KC transitions are lower bounds; promotions reflect observed records.")
     if not d["lifetime"]:
         board("recruitment-trends","Recruitment trends","Comparable calendar months",[
             trend("Full-member roster",[("full","Full members",GREEN)]),
