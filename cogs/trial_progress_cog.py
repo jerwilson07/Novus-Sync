@@ -96,7 +96,7 @@ def raidtrial_review_text(vouch_count):
 
 def remove_section_counts(content):
     """Keep pathway headings concise, without changing the overall summary."""
-    names=r"KC Requirements|Raids Prep Program|Raid Trial|Pending Classification"
+    names=r"KC Requirements|KC Progression|Raids? Prep Program|Raid Trial|Pending Classification"
     content=re.sub(rf"(?m)^(### (?:{names})) [·•] \d+$",r"\1",content)
     return re.sub(rf"(?m)^(\*\*(?:{names})) [·•] \d+(\*\*)$",r"\1\2",content)
 
@@ -431,7 +431,7 @@ class TrialProgressCog(commands.Cog):
                 return
             if not verified_members:
                 return
-            headings={"kc":"KC Requirements","rpp":"Raids Prep Program","raidtrial":"Raid Trial","unknown":"Pending Classification"}
+            headings={"kc":"KC Progression","rpp":"Raid Prep Program","raidtrial":"Raid Trial","unknown":"Pending Classification"}
             content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"
             for key,entries in sections.items():
                 if entries:
