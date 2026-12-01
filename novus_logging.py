@@ -167,12 +167,16 @@ def bind_novus_ui(client):
     _UI_CLIENT = client
 
 NOVUS_CHECK = "<a:neoncheck:1575270636455076010>"
-_LEGACY_CHECKS = ("✅", "<:Check:1154902522008445078>", ":Check:")
+STATUS_X = "✖️"
+STATUS_WARNING = "⚠️"
+_LEGACY_CHECKS = ("✅", "✔️", "✔", "✓", ":white_check_mark:", ":heavy_check_mark:", "<:Check:1154902522008445078>", ":Check:")
 
 def replace_status_marks(value):
     for mark in _LEGACY_CHECKS:
         value = value.replace(mark, NOVUS_CHECK)
-    return value.replace("❌", "✖️")
+    for mark in ("❌", "✗", "✘", ":x:", ":heavy_multiplication_x:"):
+        value = value.replace(mark, STATUS_X)
+    return value.replace(":warning:", STATUS_WARNING)
 
 def check():
     return NOVUS_CHECK
@@ -249,7 +253,7 @@ async def migrate_existing_checks(client):
     # Use the exact usable server emoji; never create a replacement emoji.
     import sqlite3
     state_path = os.path.join(os.getenv("NOVUS_DATA_DIR") or ("/data" if os.path.isdir("/data") and os.access("/data", os.W_OK) else "."), "novus-ui-migrations.sqlite3")
-    key = f"status-history-v5-star:{client.user.id}:{guild.id}"
+    key = f"status-history-v6-icons:{client.user.id}:{guild.id}"
     with sqlite3.connect(state_path) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS migrations (key TEXT PRIMARY KEY)")
         if conn.execute("SELECT 1 FROM migrations WHERE key=?", (key,)).fetchone():
