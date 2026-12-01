@@ -530,6 +530,9 @@ class CouncilAnalyticsCog(commands.Cog):
                         account_gains[pid]+=g
                     if name in ("tzkal_zuk","sol_heredit") and x==0 and y>=1:
                         first[name]+=1
+        member_raid_gains=Counter()
+        for pid,gain in account_raid_gains.items():
+            member_raid_gains[owners[pid]]+=gain
         measured_members={owners[p] for p in covered_accounts}
         rp_rows=[]
         if query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runeprofile_observations'"):
@@ -596,6 +599,9 @@ class CouncilAnalyticsCog(commands.Cog):
         engagement=(f"**Members with positive boss/raid gains:** {pct(len(active_players),len(measured_members))}\n**No positive observed gains:** {len(measured_members-active_players)}\n**No comparable data:** {len(set(members)-measured_members)}\n**Account coverage:** {len(covered_accounts)}/{len(owners)} linked accounts" if covered_accounts else "WOM gain coverage unavailable.")
         field("Member Engagement",engagement)
         metrics={"full":len(end_set) if end_set is not None else None,"raid_kc":raid_total if covered_accounts else None,"activity_members":len(active_players) if covered_accounts else None,"measured":len(measured_members),"coverage_accounts":len(covered_accounts),"owners":len(owners),"joins":kinds["joined"] if complete else None,"departures":kinds["departed"] if complete else None,"approved":approved if complete else None,"trial_passed":passed if complete and not unknown else None}
+        if not lifetime and not preview:
+            metrics["top_pvmers"]=top_gain_members(member_gains)
+            metrics["top_raiders"]=top_gain_members(member_raid_gains)
         detail=self.recruitment_detail(start,end) if not lifetime else {}
         metrics.update({"recruitment_approval_rate":observed_rate(converted,opened) if complete else None,
                         "approval_hours":detail.get("approval_hours") if complete else None,
@@ -774,6 +780,62 @@ class CouncilAnalyticsCog(commands.Cog):
             for file in files:
                 file.close()
 
+    async def backfill_monthly_pvm_leaders(self,guild,channel):
+        """Add November leaders retroactively without altering original totals/charts."""
+        key="2026-11"
+        revision="november-monthly-pvm-leaders-2026-12-01"
+        if query("SELECT value FROM council_analytics_meta WHERE key=?",(revision,)):
+            return
+        saved=query("SELECT message_id,metrics_json FROM council_monthly_reports WHERE report_key=?",(key,))
+        if not saved:
+            return
+        message=await channel.fetch_message(saved[0][0])
+        title="✦ December 1 Council Report | November 2026 Review"
+        if message.author.id!=self.bot.user.id or not self.report_matches(message,key,title) or self.council_channel(guild)!=channel:
+            raise RuntimeError("Council report identity/privacy mismatch")
+        summary=next((e.copy() for e in message.embeds if e.title==title),None)
+        if summary is None:
+            return
+        original=[a for a in message.attachments if a.filename.startswith("novus-") and a.filename.endswith(".png")]
+        if not original:
+            return
+        end=dt.datetime(2026,12,1,tzinfo=ET)
+        _,rankings,_=await self.build(guild,previous_month(end),end,key)
+        if not rankings.get("coverage_accounts"):
+            return
+        add_monthly_pvm_fields(summary,rankings,backfill=True)
+        files=[]
+        cards=[]
+        try:
+            for attachment in original:
+                data=await attachment.read()
+                if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise RuntimeError("Council dashboard attachment is not a PNG")
+                files.append(discord.File(io.BytesIO(data),filename=attachment.filename))
+                cards.append(discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+attachment.filename))
+            if self.council_channel(guild)!=channel:
+                return
+            filenames=[f.filename for f in files]
+            await message.edit(embeds=[summary]+cards,attachments=files,allowed_mentions=discord.AllowedMentions.none())
+            confirmed=await channel.fetch_message(message.id)
+            if (not self.report_matches(confirmed,key,title)
+                    or len(confirmed.embeds)!=len(cards)+1
+                    or any(not e.image.url for e in confirmed.embeds[1:])
+                    or [a.filename for a in confirmed.attachments]!=filenames
+                    or any(e.title=="Key context" for e in confirmed.embeds)
+                    or [(f.name,f.value) for f in confirmed.embeds[0].fields]!=[(f.name,f.value) for f in summary.fields]):
+                raise RuntimeError("Monthly PvM leaderboard readback mismatch")
+            old=json.loads(saved[0][1])
+            old.update({k:rankings[k] for k in ("top_pvmers","top_raiders")})
+            old["top_pvm_coverage"]={"accounts":rankings["coverage_accounts"],"owners":rankings["owners"],"backfilled":True}
+            with closing(db()) as conn,conn:
+                conn.execute("UPDATE council_monthly_reports SET metrics_json=? WHERE report_key=?",(json.dumps(old),key))
+                conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
+            logger.info("November PvM leaders added message=%s pvm=%s raids=%s",message.id,rankings["top_pvmers"],rankings["top_raiders"])
+        finally:
+            for file in files:
+                file.close()
+
     @tasks.loop(minutes=15)
     async def tick(self):
         try:
@@ -804,6 +866,7 @@ class CouncilAnalyticsCog(commands.Cog):
                 start=previous_month(boundary)
                 await self.deliver(guild,channel,start,boundary,start.strftime("%Y-%m"))
             await self.remove_november_key_context(guild,channel)
+            await self.backfill_monthly_pvm_leaders(guild,channel)
         except Exception:
             logger.exception("Council analytics report cycle failed")
     @tick.before_loop
@@ -917,6 +980,39 @@ def render_dashboards(d):
             ],"WOM and RuneProfile coverage can vary between months.")
     return images
 
+def top_gain_members(gains,limit=3):
+    """Rank positive monthly gains, including all members tied at the cutoff."""
+    ordered=sorted(((member,kc) for member,kc in gains.items() if kc>0),key=lambda item:(-item[1],item[0]))
+    cutoff=ordered[min(limit,len(ordered))-1][1] if ordered else None
+    return [{"member_id":member,"kc":kc} for member,kc in ordered if kc>=cutoff] if cutoff is not None else []
+
+def add_monthly_pvm_fields(embed,metrics,backfill=False):
+    """Keep the leaderboard in the main summary, not a separate context card."""
+    for i in reversed(range(len(embed.fields))):
+        if embed.fields[i].name in ("Top PvMers • Monthly KC","Top Raiders • Monthly KC","Monthly PvM coverage"):
+            embed.remove_field(i)
+    def lines(rows):
+        result=[]
+        last=None
+        rank=0
+        for i,row in enumerate(rows):
+            if row["kc"]!=last:
+                rank=i+1
+                last=row["kc"]
+            result.append(f"**{rank}.** <@{row['member_id']}> • **{row['kc']:,} KC**")
+        value="\n".join(result)
+        return value if len(value)<=1024 else value[:1000].rsplit("\n",1)[0]+"\nAdditional tied members not shown."
+    for field,key in (("Top PvMers • Monthly KC","top_pvmers"),("Top Raiders • Monthly KC","top_raiders")):
+        rows=metrics.get(key,[])
+        if rows:
+            embed.add_field(name=field,value=lines(rows),inline=False)
+    if metrics.get("top_pvmers") or metrics.get("top_raiders"):
+        coverage=f"Observed WOM gains • {metrics.get('coverage_accounts',0)}/{metrics.get('owners',0)} current linked accounts measured • mains + linked alts combined."
+        if backfill:
+            coverage+=" Rankings reconstructed from the original calendar month using current eligible links."
+        embed.add_field(name="Monthly PvM coverage",value=coverage,inline=False)
+    return embed
+
 def dashboard_message(embed,images,d):
     rp=d.get("runeprofile",{})
     m=d["metrics"]
@@ -926,6 +1022,8 @@ def dashboard_message(embed,images,d):
     if m.get("pvm_engagement_rate") is not None:embed.add_field(name="PvM engagement",value=f'{m["pvm_engagement_rate"]:.1f}% ({d["engaged"]}/{d["measured"]})',inline=True)
     if m.get("pvm_top10_share") is not None:embed.add_field(name="Top 10 share of gains",value=f'{m["pvm_top10_share"]:.1f}%',inline=True)
     if rp.get("ca_count"):embed.add_field(name="Verified CA profiles",value=f'{rp["ca_count"]}/{rp["main_count"]}',inline=True)
+    if not d["lifetime"] and not d.get("preview"):
+        add_monthly_pvm_fields(embed,m)
     charts=[];files=[]
     for name,img in images:
         filename=f"novus-{name}-v3.png"
