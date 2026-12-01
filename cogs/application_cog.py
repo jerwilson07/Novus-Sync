@@ -265,11 +265,11 @@ def details_status(submission_line, reviewer_id, approval=None, test=False):
 PATHWAYS = {
     "standard": "200+ total raid KC",
     "alternative": "100+ raid KC + Inferno/Colosseum",
-    "rpp": "Raids Prep Program completed",
+    "rpp": "Raid Prep Program completed",
     "raidtrial": "Raid Trial completed (3 member vouches)",
 }
 
-TRIAL_OFFER_PATHWAYS = {"kc":"KC Requirements","rpp":"Raids Prep Program","raidtrial":"Raid Trial (3 member vouches)"}
+TRIAL_OFFER_PATHWAYS = {"kc":"KC Progression","rpp":"Raid Prep Program","raidtrial":"Raid Trial (3 member vouches)"}
 
 def trial_offer(channel_id,report_id):
     with closing(db()) as conn:
@@ -604,7 +604,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
             f"**Raid Trial:** {vouches}\n"
             f"**200+ total raid KC:** {pathway_status(standard, incomplete)}\n"
             f"**100+ KC + Inferno/Colosseum:** {pathway_status(alternative, incomplete or special_unknown)}\n"
-            "**Raids Prep Program:** Staff confirmation required"
+            "**Raid Prep Program:** Staff confirmation required"
         )
         if trial["legacy"]:
             graduation += "\n-# Existing vouch records: staff must confirm they apply to this trial."
@@ -662,7 +662,7 @@ def report_has_no_raid_data(message):
 APPLICATION_OPTIONS = {
     "standard": "200+ total raid KC",
     "alternative": "100+ raid KC + Infernal Cape / Dizana's Quiver",
-    "rpp": "Raids Prep Program",
+    "rpp": "Raid Prep Program",
     "raidtrial": "Raid Trial (staff discretion)",
     "unsure": "Unsure / just short of requirements",
 }
@@ -801,8 +801,8 @@ class TrialOfferChoice(LoggedView):
         self.origin=origin
 
     @discord.ui.select(placeholder="Select trial pathway (grants Trial Member)",options=[
-        discord.SelectOption(label="KC Requirements",value="kc",description="1 month to meet requirements"),
-        discord.SelectOption(label="Raids Prep Program",value="rpp",description="1 month to complete RPP"),
+        discord.SelectOption(label="KC Progression",value="kc",description="1 month to meet requirements"),
+        discord.SelectOption(label="Raid Prep Program",value="rpp",description="1 month to complete RPP"),
         discord.SelectOption(label="Raid Trial",value="raidtrial",description="2 weeks to obtain 3 member vouches"),
     ])
     async def choose(self,interaction,select):
@@ -844,7 +844,7 @@ class ApprovalChoice(discord.ui.View):
     @discord.ui.select(placeholder="Confirm completed membership pathway", options=[
         discord.SelectOption(label="200+ raid KC", value="standard"),
         discord.SelectOption(label="100+ KC + Inferno/Colosseum", value="alternative"),
-        discord.SelectOption(label="Raids Prep Program completed", value="rpp"),
+        discord.SelectOption(label="Raid Prep Program completed", value="rpp"),
         discord.SelectOption(label="Raid Trial completed (3 vouches)", value="raidtrial"),
     ])
     async def choose(self, interaction, select):
@@ -1776,7 +1776,7 @@ class ApplicationCog(commands.Cog):
         if notice_id:
             return
         deadline=trial_deadline(datetime.datetime.fromisoformat(episode["started_at"]),pathway)
-        requirements={"kc":"Meet the direct-entry KC requirements within 1 month.","rpp":"Complete the Raids Prep Program within 1 month.","raidtrial":"Obtain 3 unique member vouches by raiding with Novus members within 2 weeks."}
+        requirements={"kc":"Meet the direct-entry KC requirements within 1 month.","rpp":"Complete the Raid Prep Program within 1 month.","raidtrial":"Obtain 3 unique member vouches by raiding with Novus members within 2 weeks."}
         text=f"<@{did}>\n**Trial membership granted**\n**Pathway:** {TRIAL_OFFER_PATHWAYS[pathway]}\n**Deadline:** <t:{int(deadline.timestamp())}:D>\n{requirements[pathway]}\nVisit <#1544747251983843349> for trial progress and next steps. Gear requirements still need to be verified before full membership."
         sent=None
         async for candidate in channel.history(limit=None,after=report):
