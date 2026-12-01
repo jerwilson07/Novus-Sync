@@ -1,49 +1,53 @@
-"""Runtime check of app_commands removal without Discord API requests."""
+"""Validate the production slash-command allowlist without Discord API calls."""
+import ast
+from pathlib import Path
+import unittest
+
 import discord
 from discord import app_commands
-import unittest
+
+
+def production_allowlist():
+    source=Path(__file__).resolve().parents[1]/"main.py"
+    assignments=[
+        node.value for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+        if isinstance(node,ast.Assign) and any(
+            isinstance(target,ast.Name) and target.id=="allowed_commands"
+            for target in node.targets
+        )
+    ]
+    if len(assignments)!=1:
+        raise AssertionError("Expected one production command allowlist")
+    return ast.literal_eval(assignments[0])
 
 
 class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_operational_commands_remain_registered(self):
-        client = discord.Client(intents=discord.Intents.none())
+        allowed=production_allowlist()
+        expected={
+            "audit","syncall","autolink","linkuser","trials","tenure",
+            "promotions","vouch","vouches","trialpathway","rpp",
+            "exportchat","serverexport","ticket","rsn","approve",
+            "verificationreminder",
+        }
+        self.assertEqual(allowed,expected)
+        client=discord.Client(intents=discord.Intents.none())
         try:
-            tree = app_commands.CommandTree(client)
+            tree=app_commands.CommandTree(client)
             async def handler(interaction: discord.Interaction):
                 pass
 
-            for name in (
-                "audit", "syncall", "autolink", "trials", "tenure",
-                "promotions", "tenurehistory", "tenurecredit", "linkuser",
-                "syncuser", "exportchat", "serverexport", "ticket",
-            ):
+            for name in sorted(allowed|{"tenurehistory","tenurecredit","syncuser"}):
                 tree.add_command(app_commands.Command(
-                    name=name, description=f"{name} test", callback=handler
+                    name=name,description=f"{name} test",callback=handler
                 ))
-
-            allowed = {
-                "audit",
-                "syncall",
-                "autolink",
-                "linkuser",
-                "trials",
-                "tenure",
-                "promotions",
-                "exportchat",
-                "serverexport",
-                "ticket",
-            }
             for command in tree.get_commands():
                 if command.name not in allowed:
                     tree.remove_command(command.name)
-
-            self.assertEqual(
-                {command.name for command in tree.get_commands()},
-                allowed,
-            )
+            self.assertEqual({command.name for command in tree.get_commands()},allowed)
         finally:
             await client.close()
 
 
-if __name__ == "__main__":
+if __name__=="__main__":
     unittest.main()
