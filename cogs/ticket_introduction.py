@@ -43,7 +43,7 @@ INTROS = {
 LEARNERS = {
     "hmt": "hmt", "hard mode theatre of blood": "hmt",
     "theatre of blood hard mode": "hmt", "hard mode tob": "hmt", "tob hard mode": "hmt",
-    "tfa": "tfa", "the final assault": "tfa",
+    "tfa": "tfa", "the final dawn": "tfa",
     "cmcox": "cmcox", "cm cox": "cmcox", "cox cm": "cmcox",
     "challenge mode chambers of xeric": "cmcox", "chambers of xeric challenge mode": "cmcox",
     "chambers of xeric": "cox", "cox": "cox",
@@ -178,7 +178,8 @@ class TicketIntroductionCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_guild_channel_update(self, before, after):
-        if before.topic != after.topic if isinstance(before, discord.TextChannel) and isinstance(after, discord.TextChannel) else False:
+        if (isinstance(before, discord.TextChannel) and isinstance(after, discord.TextChannel)
+                and (before.topic != after.topic or before.category_id != after.category_id)):
             if self.eligible(after):
                 await self.safe_process(after)
 
@@ -198,3 +199,7 @@ class TicketIntroductionCog(commands.Cog):
     @recover.before_loop
     async def before_recover(self):
         await self.bot.wait_until_ready()
+
+
+async def setup(bot):
+    await bot.add_cog(TicketIntroductionCog(bot))

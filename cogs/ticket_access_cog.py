@@ -311,5 +311,3 @@ class TicketAccessCog(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(TicketAccessCog(bot))
-    from cogs.ticket_introduction import TicketIntroductionCog
-    await bot.add_cog(TicketIntroductionCog(bot))
