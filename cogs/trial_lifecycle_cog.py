@@ -85,18 +85,43 @@ def personalized_instruction(pathway,line,ready,due,count=None):
     return ("\n"+STATUS_WARNING+" Current progress could not be verified. Staff will review your progress and contact you about next steps.",False)
 
 class ReviewView(discord.ui.View):
-    def __init__(self, cog, disabled=False):
+    def __init__(self, cog, disabled=False, requested=False):
         super().__init__(timeout=None)
         self.cog = cog
         self.extend.disabled = self.conclude.disabled = disabled
+        self.request_status.disabled = disabled or requested
 
-    @discord.ui.button(label="Extend Trial",style=discord.ButtonStyle.secondary,custom_id="novus:trial:lifecycle:extend:v1",row=0)
+    @discord.ui.button(label="Request Status Update",style=discord.ButtonStyle.primary,custom_id="novus:trial:status:request:v1",row=0)
+    async def request_status(self,interaction,button):
+        await self.cog.request_status(interaction)
+
+    @discord.ui.button(label="Extend Trial",style=discord.ButtonStyle.secondary,custom_id="novus:trial:lifecycle:extend:v1",row=1)
     async def extend(self, interaction, button):
         await self.cog.open_choice(interaction,"extend")
 
-    @discord.ui.button(label="Conclude Trial",style=discord.ButtonStyle.danger,custom_id="novus:trial:lifecycle:conclude:v1",row=0)
+    @discord.ui.button(label="Conclude Trial",style=discord.ButtonStyle.danger,custom_id="novus:trial:lifecycle:conclude:v1",row=1)
     async def conclude(self, interaction, button):
         await self.cog.open_choice(interaction,"conclude")
+
+class StatusResponseView(discord.ui.View):
+    def __init__(self,cog,disabled=False):
+        super().__init__(timeout=None)
+        self.cog=cog
+        for child in self.children:
+            child.disabled=disabled
+        self.add_item(discord.ui.Button(label="Apply for Full Membership",url=LINK,row=1))
+
+    @discord.ui.button(label="Still Interested",style=discord.ButtonStyle.success,custom_id="novus:trial:status:interested:v1",row=0)
+    async def interested(self,interaction,button):
+        await self.cog.record_status_response(interaction,"Still Interested")
+
+    @discord.ui.button(label="Request Extension",style=discord.ButtonStyle.primary,custom_id="novus:trial:status:extension:v1",row=0)
+    async def extension(self,interaction,button):
+        await self.cog.record_status_response(interaction,"Request Extension")
+
+    @discord.ui.button(label="Withdraw Application",style=discord.ButtonStyle.secondary,custom_id="novus:trial:status:withdraw:v1",row=0)
+    async def withdraw(self,interaction,button):
+        await self.cog.record_status_response(interaction,"Withdraw Application")
 
 class DecisionView(discord.ui.View):
     def __init__(self,cog,message_id,actor_id,mode):
@@ -124,6 +149,12 @@ class TrialLifecycleCog(commands.Cog):
         store.init()
         with closing(store.db()) as c,c:
             c.execute('CREATE TABLE IF NOT EXISTS trial_personal_reminders (episode_id INTEGER NOT NULL, reminder_key TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(episode_id,reminder_key))')
+        with closing(store.db()) as c,c:
+            c.execute("""CREATE TABLE IF NOT EXISTS trial_status_requests (
+                staff_message INTEGER PRIMARY KEY, member_id INTEGER NOT NULL,
+                episode_id INTEGER NOT NULL, deadline TEXT NOT NULL, requested_by INTEGER NOT NULL,
+                requested_at TEXT NOT NULL, dm_message INTEGER UNIQUE, state TEXT NOT NULL,
+                response TEXT, responded_at TEXT, dirty INTEGER NOT NULL DEFAULT 1)""")
         self.scan.start()
 
     def cog_unload(self):
@@ -302,8 +333,8 @@ class TrialLifecycleCog(commands.Cog):
         if not isinstance(channel,discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
             return
         with closing(store.db()) as c,c:
-            c.execute("CREATE TABLE IF NOT EXISTS trial_staff_layout_revisions_v2 (message_id INTEGER PRIMARY KEY)")
-            if c.execute("SELECT 1 FROM trial_staff_layout_revisions_v2 WHERE message_id=?",(row["staff_message"],)).fetchone():
+            c.execute("CREATE TABLE IF NOT EXISTS trial_staff_layout_revisions_v3 (message_id INTEGER PRIMARY KEY)")
+            if c.execute("SELECT 1 FROM trial_staff_layout_revisions_v3 WHERE message_id=?",(row["staff_message"],)).fetchone():
                 return
         message=await channel.fetch_message(row["staff_message"])
         if message.author.id!=self.bot.user.id or not message.embeds:
@@ -316,14 +347,161 @@ class TrialLifecycleCog(commands.Cog):
         for i in reversed(range(len(embed.fields))):
             if embed.fields[i].name=="Application":
                 embed.remove_field(i)
-        await message.edit(embed=embed,view=ReviewView(self),allowed_mentions=discord.AllowedMentions.none())
+        req=self.status_request_row(message.id)
+        await message.edit(embed=embed,view=ReviewView(self,requested=bool(req and req["state"] in ("sent","blocked"))),allowed_mentions=discord.AllowedMentions.none())
         confirmed=await channel.fetch_message(message.id)
         if (not confirmed.embeds or confirmed.embeds[0].title!=embed.title
                 or any(getattr(button,"url",None) for action_row in confirmed.components for button in action_row.children)):
             raise RuntimeError("Trial review layout readback mismatch")
         with closing(store.db()) as c,c:
-            c.execute("INSERT OR IGNORE INTO trial_staff_layout_revisions_v2 VALUES (?)",(message.id,))
+            c.execute("INSERT OR IGNORE INTO trial_staff_layout_revisions_v3 VALUES (?)",(message.id,))
         logger.info("Trial staff review layout updated message=%s",message.id)
+
+    def status_request_row(self,message_id):
+        with closing(store.db()) as c:
+            return c.execute("SELECT * FROM trial_status_requests WHERE staff_message=?",(message_id,)).fetchone()
+
+    async def sync_status_request(self,guild,row):
+        """Update only the existing staff alert; never ping again."""
+        req=self.status_request_row(row["staff_message"]) if row["staff_message"] else None
+        if not req or row["decision"] or not req["dirty"]:
+            return
+        channel=guild.get_channel(MOD_CHAT_ID)
+        if not isinstance(channel,discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            return
+        msg=await channel.fetch_message(row["staff_message"])
+        if msg.author.id!=self.bot.user.id or not msg.embeds or msg.embeds[0].footer.text!=FOOTER:
+            return
+        embed=msg.embeds[0].copy()
+        for i in reversed(range(len(embed.fields))):
+            if embed.fields[i].name=="Member Response":
+                embed.remove_field(i)
+        if req["response"]:
+            mark=check() if req["response"]=="Still Interested" else STATUS_WARNING if req["response"]=="Request Extension" else STATUS_X
+            value=f"{mark} **{req['response']}** • <t:{int(store.parse(req['responded_at']).timestamp())}:R>\nAwaiting staff decision."
+        elif req["state"]=="sent":
+            value=f"{STATUS_WARNING} Awaiting response • requested <t:{int(store.parse(req['requested_at']).timestamp())}:R>"
+        elif req["state"]=="blocked":
+            value=f"{STATUS_X} DM unavailable. Staff may contact the member manually."
+        else:
+            value=f"{STATUS_WARNING} Delivery not confirmed. Retry if needed."
+        embed.add_field(name="Member Response",value=value,inline=False)
+        await msg.edit(embed=embed,view=ReviewView(self,requested=req["state"] in ("sent","blocked")),allowed_mentions=discord.AllowedMentions.none())
+        confirmed=await channel.fetch_message(msg.id)
+        if not confirmed.embeds or not any(f.name=="Member Response" and f.value==value for f in confirmed.embeds[0].fields):
+            raise RuntimeError("Trial status readback mismatch")
+        with closing(store.db()) as c,c:
+            c.execute("UPDATE trial_status_requests SET dirty=0 WHERE staff_message=?",(msg.id,))
+
+    async def request_status(self,interaction):
+        if interaction.guild_id!=GUILD_ID or interaction.channel_id!=MOD_CHAT_ID or not staff(interaction.user) or not interaction.message:
+            await notice(interaction,False,"Only Novus staff can request trial status.",ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        async with self.lock:
+            row=store.by_message(interaction.message.id)
+            if not row or row["decision"]:
+                await interaction.followup.send("This trial review is no longer active.",ephemeral=True)
+                return
+            guild=interaction.guild
+            tc=self.bot.get_cog("TrialKCEligibilityCog")
+            progress=self.bot.get_cog("TrialProgressCog")
+            try:
+                member=await guild.fetch_member(row["member_id"])
+                ep=episode(member.id)
+                if not tc or not progress or not ep or ep["episode_id"]!=row["episode_id"] or not is_trial(member):
+                    raise ValueError("The member's active trial no longer matches this review.")
+                pathway,start,deadline=await tc.trial_timing(guild,member)
+                if not deadline or pathway!=row["pathway"] or store.stamp(deadline)!=row["deadline"]:
+                    raise ValueError("The member's trial deadline or pathway changed.")
+                req=self.status_request_row(row["staff_message"])
+                if req and req["state"] in ("sent","blocked"):
+                    await interaction.followup.send("A status request has already been recorded for this trial review.",ephemeral=True)
+                    return
+                now=utcnow()
+                if not req:
+                    with closing(store.db()) as c,c:
+                        c.execute("""INSERT INTO trial_status_requests
+                            (staff_message,member_id,episode_id,deadline,requested_by,requested_at,state)
+                            VALUES (?,?,?,?,?,?,'pending')""",
+                            (row["staff_message"],member.id,row["episode_id"],row["deadline"],interaction.user.id,store.stamp(now)))
+                    req=self.status_request_row(row["staff_message"])
+                marker=f"{FOOTER} • Status request {row['staff_message']}"
+                dm=await member.create_dm()
+                existing=None
+                # Recover a successful send interrupted before the database write.
+                async for candidate in dm.history(limit=100,after=store.parse(req["requested_at"])-dt.timedelta(seconds=1)):
+                    if candidate.author.id==self.bot.user.id and candidate.embeds and candidate.embeds[0].footer.text==marker:
+                        existing=candidate
+                        break
+                if existing is None:
+                    try:
+                        _,line,_,_=await progress.entry(tc,guild,member,now)
+                    except Exception:
+                        logger.exception("Trial status request progress unavailable")
+                        line=""
+                    count=vouch_count(guild.id,member.id,start,deadline,now) if pathway=="raidtrial" else None
+                    instruction,_=personalized_instruction(pathway,line,REVIEW_LINK in line,deadline<=now,count)
+                    embed=discord.Embed(title="Novus Trial • Status Update",
+                        description=f"Staff would like to check in on your {PATHS[pathway]}.\n**Deadline:** {deadline_tag(deadline)}"+instruction+"\n\nAre you still interested in completing your trial? Select an option below. Staff will review your response.",
+                        color=discord.Color.blurple())
+                    embed.set_footer(text=marker)
+                    existing=await dm.send(embed=embed,view=StatusResponseView(self),allowed_mentions=discord.AllowedMentions.none())
+                with closing(store.db()) as c,c:
+                    c.execute("UPDATE trial_status_requests SET dm_message=?,state='sent',dirty=1 WHERE staff_message=?",(existing.id,row["staff_message"]))
+                await self.sync_status_request(guild,row)
+                await interaction.followup.send(f"{check()} Status request sent to {member.display_name}.",ephemeral=True)
+            except discord.Forbidden:
+                req=self.status_request_row(row["staff_message"])
+                if req and req["state"]=="pending":
+                    with closing(store.db()) as c,c:
+                        c.execute("UPDATE trial_status_requests SET state='blocked',dirty=1 WHERE staff_message=?",(row["staff_message"],))
+                await interaction.followup.send("Discord denied access or DM delivery. Check the original staff alert.",ephemeral=True)
+            except ValueError as exc:
+                await interaction.followup.send(str(exc),ephemeral=True)
+            except Exception:
+                logger.exception("Trial status request failed review=%s",row["staff_message"])
+                await interaction.followup.send("Delivery or staff alert update could not be fully confirmed. Retry only if the status request is still available.",ephemeral=True)
+
+    async def record_status_response(self,interaction,response):
+        if interaction.guild_id is not None or not interaction.message:
+            await interaction.response.send_message("Use the buttons in your private trial status message.")
+            return
+        await interaction.response.defer()
+        async with self.lock:
+            with closing(store.db()) as c:
+                req=c.execute("SELECT * FROM trial_status_requests WHERE dm_message=? AND member_id=?",(interaction.message.id,interaction.user.id)).fetchone()
+            if not req or req["state"]!="sent":
+                await interaction.followup.send("This status request is unavailable.")
+                return
+            row=store.by_message(req["staff_message"])
+            guild=self.bot.get_guild(GUILD_ID)
+            tc=self.bot.get_cog("TrialKCEligibilityCog")
+            try:
+                if not guild or not tc or not row or row["decision"]:
+                    raise ValueError("This trial review has already been resolved.")
+                member=await guild.fetch_member(interaction.user.id)
+                ep=episode(member.id)
+                pathway,start,deadline=await tc.trial_timing(guild,member)
+                if not is_trial(member) or not ep or ep["episode_id"]!=req["episode_id"] or not deadline or store.stamp(deadline)!=req["deadline"] or pathway!=row["pathway"]:
+                    raise ValueError("This request no longer matches your active trial.")
+                with closing(store.db()) as c,c:
+                    changed=c.execute("UPDATE trial_status_requests SET response=?,responded_at=?,dirty=1 WHERE staff_message=? AND response IS NULL",
+                        (response,store.stamp(utcnow()),req["staff_message"])).rowcount
+                if not changed:
+                    await interaction.followup.send("Your response has already been recorded.")
+                    return
+                await interaction.followup.send("Your response was recorded. Staff will review it; no roles or deadlines have changed.")
+                try:
+                    await interaction.message.edit(view=StatusResponseView(self,disabled=True))
+                    await self.sync_status_request(guild,row)
+                except discord.HTTPException:
+                    logger.exception("Trial status response stored; visual update will retry")
+            except ValueError as exc:
+                await interaction.followup.send(str(exc))
+            except discord.HTTPException:
+                logger.exception("Trial status response validation failed")
+                await interaction.followup.send("Your current trial could not be verified. Please contact staff.")
 
     async def followup(self,guild,row):
         channel=guild.get_channel(MOD_CHAT_ID)
@@ -478,6 +656,7 @@ class TrialLifecycleCog(commands.Cog):
             row=store.event(eid,deadline)
             if row["staff_message"]:
                 await self.refresh_staff_review_layout(guild,member,row)
+                await self.sync_status_request(guild,row)
             if row["staff_message"] and not row["followup"] and now>=deadline+dt.timedelta(hours=48):
                 # Give staff a full 48 hours from the actual review delivery,
                 # including when this feature first discovers an old deadline.
@@ -568,3 +747,4 @@ async def setup(bot):
     cog=TrialLifecycleCog(bot)
     await bot.add_cog(cog)
     bot.add_view(ReviewView(cog))
+    bot.add_view(StatusResponseView(cog))
