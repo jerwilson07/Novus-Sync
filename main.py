@@ -659,6 +659,111 @@ class WOMBot(
             button.style = discord.ButtonStyle.secondary
             button.disabled = False
 
+    async def verification_review_messages(self, channel):
+        # Persist the exact page IDs, so older review cards remain editable.
+        key = "novus_verification_review_page_ids"
+        with sqlite3.connect(DB_PATH) as conn:
+            saved = conn.execute("SELECT value FROM bot_stats WHERE key=?", (key,)).fetchone()
+        ids = {int(x) for x in saved[0].split(",") if x.isdigit()} if saved else set()
+        # The existing five review messages, confirmed in the deployment logs.
+        ids.update((1577311752582865040, 1577313504485048492, 1577313505651073106,
+                    1577313506905292894, 1577313508255604758))
+        found = {}
+        def is_review(message):
+            if message.author.id != self.user.id or not message.flags.components_v2:
+                return False
+            view = discord.ui.LayoutView.from_message(message)
+            return any(isinstance(item, discord.ui.TextDisplay)
+                       and item.content.startswith("## NOVUS | Verification Review")
+                       for item in view.walk_children())
+        for mid in sorted(ids):
+            try:
+                message = await channel.fetch_message(mid)
+            except discord.NotFound:
+                continue
+            if is_review(message):
+                found[mid] = message
+        if not saved:
+            async for message in channel.history(limit=100):
+                if message.id not in found and is_review(message):
+                    found[message.id] = message
+        if found:
+            with sqlite3.connect(DB_PATH) as conn:
+                conn.execute("INSERT OR REPLACE INTO bot_stats(key,value) VALUES (?,?)",
+                             (key, ",".join(str(mid) for mid in sorted(found))))
+        return list(found.values())
+
+    async def refresh_verification_counts(self):
+        # Keep completed rows visible; count only still-eligible accounts in
+        # this review cohort. New guests are not silently added to old pages.
+        async with self.verification_review_lock:
+            guild = self.get_guild(self.VERIFICATION_GUILD)
+            channel = guild.get_channel(self.VERIFICATION_MOD_CHAT) if guild else None
+            if channel is None or guild.get_role(self.VERIFICATION_ROLE) is None or channel.permissions_for(guild.default_role).view_channel:
+                return
+            try:
+                messages = await self.verification_review_messages(channel)
+                if not messages:
+                    return
+                views = [(msg, discord.ui.LayoutView.from_message(msg, timeout=None)) for msg in messages]
+                tracked = set()
+                for _, view in views:
+                    for item in view.walk_children():
+                        if isinstance(item, discord.ui.Button) and (item.custom_id or "").startswith("novus:verify:"):
+                            suffix = item.custom_id.rsplit(":", 1)[-1]
+                            if suffix.isdigit():
+                                tracked.add(int(suffix))
+                current = {m.id: m async for m in guild.fetch_members(limit=None) if m.id in tracked}
+                remaining = {mid for mid, m in current.items() if self.verification_candidate(m)}
+                history = self.verification_history(guild.id)
+                prior = remaining.intersection(history)
+                count_line = f"**{len(remaining)} unverified · {len(prior)} prior records**"
+                edits = 0
+                for message, view in views:
+                    changed = False
+                    for item in view.walk_children():
+                        if isinstance(item, discord.ui.TextDisplay) and item.content.startswith("## NOVUS | Verification Review"):
+                            lines = item.content.split("\n")
+                            if len(lines) > 1 and lines[1] != count_line:
+                                lines[1] = count_line
+                                item.content = "\n".join(lines)
+                                changed = True
+                        if not isinstance(item, discord.ui.Section):
+                            continue
+                        button = item.accessory
+                        if not isinstance(button, discord.ui.Button) or not (button.custom_id or "").startswith("novus:verify:"):
+                            continue
+                        suffix = button.custom_id.rsplit(":", 1)[-1]
+                        if not suffix.isdigit():
+                            continue
+                        mid = int(suffix)
+                        if mid in remaining:
+                            continue
+                        member = current.get(mid)
+                        status = "left" if member is None else ("verified" if any(r.id == self.VERIFICATION_ROLE for r in member.roles) else "ineligible")
+                        old = (button.label, button.style, button.disabled)
+                        self.apply_verification_button_status(button, status)
+                        changed |= old != (button.label, button.style, button.disabled)
+                        if member is not None:
+                            for child in item.children:
+                                if isinstance(child, discord.ui.TextDisplay):
+                                    name = self.verification_display_name(member)
+                                    if child.content != name:
+                                        child.content = name
+                                        changed = True
+                                    break
+                    if changed:
+                        await message.edit(view=view, allowed_mentions=discord.AllowedMentions.none())
+                        edits += 1
+                logger.info("Verification review count: tracked=%s unverified=%s prior=%s pages_updated=%s",
+                            len(tracked), len(remaining), len(prior), edits)
+            except Exception:
+                logger.exception("Verification review count refresh failed")
+
+    async def initialize_verification_review(self):
+        await self.verification_review_post()
+        await self.refresh_verification_counts()
+
     async def refresh_verification_row(self, member_id, status, display_name=None):
         # Edit only our verification review cards, retaining every other control.
         # Serialize edits so simultaneous staff actions cannot overwrite one another.
@@ -669,9 +774,7 @@ class WOMBot(
                 return
             target = f"novus:verify:{member_id}"
             try:
-                async for message in channel.history(limit=100):
-                    if message.author.id != self.user.id or not message.flags.components_v2:
-                        continue
+                for message in await self.verification_review_messages(channel):
                     view = discord.ui.LayoutView.from_message(message, timeout=None)
                     children = list(view.walk_children())
                     if not any(isinstance(item, discord.ui.TextDisplay)
@@ -703,10 +806,15 @@ class WOMBot(
         new_roles = {r.id for r in after.roles}
         if self.VERIFICATION_ROLE not in old_roles and self.VERIFICATION_ROLE in new_roles:
             await self.refresh_verification_row(after.id, "verified", self.verification_display_name(after))
+            await self.refresh_verification_counts()
+        elif self.verification_candidate(before) != self.verification_candidate(after):
+            await self.refresh_verification_counts()
 
     async def on_member_remove(self, member):
         if member.guild.id == self.VERIFICATION_GUILD:
             await self.refresh_verification_row(member.id, "left", self.verification_display_name(member))
+            if self.verification_candidate(member):
+                await self.refresh_verification_counts()
 
     async def send_verification_reminder(self, interaction, member, requested, *, from_button=False):
         guild = interaction.guild
@@ -797,7 +905,7 @@ class WOMBot(
         start_check_migration(self)
         if not getattr(self, "_verification_review_started", False):
             self._verification_review_started = True
-            start_logged_task(self.verification_review_post(), name="verification-staff-review")
+            start_logged_task(self.initialize_verification_review(), name="verification-staff-review")
         from onyx_strategy_demo import run_demo
         start_logged_task(run_demo(self,"Sync"),name="onyx-strategy-demo")
 
