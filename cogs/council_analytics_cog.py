@@ -836,6 +836,64 @@ class CouncilAnalyticsCog(commands.Cog):
             for file in files:
                 file.close()
 
+    async def revise_november_membership_dashboard(self,guild,channel):
+        """Replace only the Membership PNG with the account-movement panel."""
+        key="2026-11"
+        revision="november-membership-movements-only-2026-12-01"
+        if query("SELECT value FROM council_analytics_meta WHERE key=?",(revision,)):
+            return
+        saved=query("SELECT message_id FROM council_monthly_reports WHERE report_key=?",(key,))
+        if not saved:
+            return
+        message=await channel.fetch_message(saved[0][0])
+        title="✦ December 1 Council Report | November 2026 Review"
+        if message.author.id!=self.bot.user.id or not self.report_matches(message,key,title) or self.council_channel(guild)!=channel:
+            raise RuntimeError("Council report identity/privacy mismatch")
+        summary=next((e.copy() for e in message.embeds if e.title==title),None)
+        original=[a for a in message.attachments if a.filename.startswith("novus-") and a.filename.endswith(".png")]
+        if summary is None or not original:
+            return
+        if not any(a.filename.startswith("novus-roster-") for a in original):
+            return
+        end=dt.datetime(2026,12,1,tzinfo=ET)
+        _,_,data=await self.build(guild,previous_month(end),end,key)
+        images=await asyncio.to_thread(render_dashboards,data)
+        roster=next((buf for name,buf in images if name=="roster"),None)
+        files=[]
+        cards=[]
+        try:
+            for attachment in original:
+                if attachment.filename.startswith("novus-roster-"):
+                    if roster is None:
+                        continue
+                    roster.seek(0)
+                    content=roster.read()
+                else:
+                    content=await attachment.read()
+                if not content.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise RuntimeError("Dashboard is not a PNG")
+                files.append(discord.File(io.BytesIO(content),filename=attachment.filename))
+                cards.append(discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+attachment.filename))
+            if not cards or self.council_channel(guild)!=channel:
+                return
+            filenames=[f.filename for f in files]
+            await message.edit(embeds=[summary]+cards,attachments=files,allowed_mentions=discord.AllowedMentions.none())
+            confirmed=await channel.fetch_message(message.id)
+            if (not self.report_matches(confirmed,key,title)
+                    or len(confirmed.embeds)!=len(cards)+1
+                    or any(not e.image.url for e in confirmed.embeds[1:])
+                    or [a.filename for a in confirmed.attachments]!=filenames
+                    or [(f.name,f.value) for f in confirmed.embeds[0].fields]!=[(f.name,f.value) for f in summary.fields]):
+                raise RuntimeError("Membership dashboard revision readback mismatch")
+            with closing(db()) as conn,conn:
+                conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
+            logger.info("November membership dashboard simplified message=%s",message.id)
+        finally:
+            for file in files:
+                file.close()
+            for _,buf in images:
+                buf.close()
+
     @tasks.loop(minutes=15)
     async def tick(self):
         try:
@@ -867,6 +925,7 @@ class CouncilAnalyticsCog(commands.Cog):
                 await self.deliver(guild,channel,start,boundary,start.strftime("%Y-%m"))
             await self.remove_november_key_context(guild,channel)
             await self.backfill_monthly_pvm_leaders(guild,channel)
+            await self.revise_november_membership_dashboard(guild,channel)
         except Exception:
             logger.exception("Council analytics report cycle failed")
     @tick.before_loop
@@ -939,12 +998,9 @@ def render_dashboards(d):
         fig.savefig(buf,format="png",dpi=140,facecolor=BG)
         plt.close(fig);buf.seek(0)
         images.append((name,buf))
-    board("roster","Membership","Roster, movement and tenure",[
-        bar("Current membership",[("Full members",d["full"]),("Trial members",d["trial"]),("WOM accounts",d["wom"]),("Linked members",d["linked"])]),
+    board("roster","Membership","Account movement",[
         bar("WOM account movements",[("Joined",d["wom_joins"]),("Left",d["wom_leaves"])],GREEN) if d["wom_complete"] or d["wom_joins"] or d["wom_leaves"] else None,
-        bar("Current tenure (days)",[("Mean",statistics.mean(d["tenures"])),("Median",statistics.median(d["tenures"]))],GOLD) if d["tenures"] else None,
-        bar("Current membership ranks",report_rank_pairs(d["ranks"]),GREEN),
-        ],"Member-only indicates missing tenure/staff role; movement counts are accounts, not people." if d["ranks"].get("member") else "Account movement counts are not unique member joins or departures.")
+        ],"Account movement counts are not unique member joins or departures.")
     board("recruitment","Recruitment & trials","Tracked application and trial outcomes",[
         bar("Classified recruitment",[("Applications",d["opened"]),("Approvals",d["approved"])]) if d["opened"] or d["approved"] or d["complete"] else None,
         bar("Observed trial outcomes",[("Active",d["active"]),("Vouch graduation",d["passed"] or (0 if d["complete"] else None)),("Other pathway",d["other"] or (0 if d["complete"] else None)),("Unclassified",d["unknown"] or (0 if d["complete"] else None)),("Closed",d["departed"] or (0 if d["complete"] else None))]),
