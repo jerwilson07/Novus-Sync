@@ -1,12 +1,12 @@
 import unittest
-from cogs.raid_elder_cog import criteria,tally,requested_raids,rubric,evaluation_pages,resume_page,requires_elder_role
+from cogs.raid_elder_cog import criteria,tally,requested_raids,rubric,evaluation_pages,resume_page,requires_elder_role,rubric_text,scoring_for
 
 class ElderTests(unittest.TestCase):
     def test_count(self):
         self.assertEqual(len(criteria("tob")),43)
         self.assertLess(len(rubric("tob")),6000)
     def test_detection(self):
-        self.assertEqual(requested_raids("Raids You Wish to Teach: TOB, CoX"),["tob"])
+        self.assertEqual(requested_raids("Raids You Wish to Teach: TOB, CoX"),["tob","cox"])
         self.assertEqual(requested_raids("Raids You Wish to Teach:\nTheatre of Blood"),["tob"])
         self.assertEqual(requested_raids("I enjoy ToB"),[])
         self.assertEqual(requested_raids("Raids You Wish to Teach: HMT / hard mode ToB"),[])
@@ -48,3 +48,39 @@ class ElderTests(unittest.TestCase):
         self.assertFalse(requires_elder_role({"decision":"Approve","details":{}}))
         for decision in ("Additional Trial","Do Not Approve",None):
             self.assertFalse(requires_elder_role({"decision":decision,"details":{"test":False}}))
+
+    def test_chambers_template(self):
+        items=criteria("cox")
+        self.assertEqual(len(items),59)
+        self.assertEqual(sum(na for _,_,na in items),5)
+        self.assertEqual(len(evaluation_pages("cox")),25)
+        self.assertEqual([i for _,_,_,indices in evaluation_pages("cox") for i in indices],list(range(59)))
+        self.assertLessEqual(len(rubric_text("cox")),4000)
+        self.assertLess(len(rubric("cox")),6000)
+        self.assertIn("Olm",scoring_for("cox"))
+        self.assertNotIn("Verzik",scoring_for("cox"))
+
+    def test_chambers_detection(self):
+        for name in ("CoX","CM CoX","CoX CM","CM","CMCoX","Chambers of Xeric","Chambers of Xeric Challenge Mode","CoX / CM"):
+            self.assertEqual(requested_raids("Raids You Wish to Teach: "+name),["cox"])
+        self.assertEqual(requested_raids("Raids You Wish to Teach: ToB, CM CoX"),["tob","cox"])
+        self.assertEqual(requested_raids("Raids You Wish to Teach: HMT"),[])
+        self.assertEqual(requested_raids("Raid KC / Experience: 200 CoX"),[])
+
+    def test_chambers_thresholds(self):
+        v={str(i):"1" for i in range(59)}
+        for i in range(5):
+            v[str(i)]="0"
+        v["5"]="0.5"
+        self.assertEqual(tally("cox",v)[:2],(53.5,59))
+        self.assertEqual(tally("cox",v)[3],"Approve")
+        v["5"]="0"
+        self.assertEqual(tally("cox",v)[3],"Additional Trial")
+        v={str(i):"1" for i in range(59)}
+        v["0"]=v["3"]="na"
+        for i in range(4,10):
+            v[str(i)]="0"
+        self.assertEqual(tally("cox",v)[:2],(51,57))
+        self.assertEqual(tally("cox",v)[3],"Additional Trial")
+        v["4"]="na"
+        self.assertIsNone(tally("cox",v))

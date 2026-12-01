@@ -19,6 +19,22 @@ TEMPLATES = {"tob": ("Theatre of Blood", (
     ("Xarpus", ("Correct exhumed procedure", "Proper spec procedure*", "Maintains correct attack cycle", "Correct movement / pathing", "Understands advanced patterns where applicable*")),
     ("Verzik", ("Understands and executes P1 correctly", "P2 movement / attack timing", "Avoids unnecessary tick loss", "Understands reds procedure*", "Proper tanking / positioning*", "P3 movement / attack timing", "Handles role-specific mechanics correctly", "Maintains awareness during specials")),
     ("General", ("Maintains appropriate DPS throughout the raid", "Proper brewing / stat restoration", "Correct gear switching", "Understands current Novus strategies", "Communicates mechanics clearly while teaching", "Recognizes and corrects learner mistakes appropriately", "Demonstrates strong overall raid awareness")),
+)),
+"cox": ("Chambers of Xeric / Challenge Mode", (
+    ("Tekton", ("Proper spec procedure*", "Correct movement / pathing", "Maintains DPS without unnecessary tick loss", "Understands role-specific responsibilities*")),
+    ("Crabs", ("Correct positioning / pathing", "Completes room efficiently without unnecessary delays")),
+    ("Ice Demon", ("Proper room setup / preparation", "Correct weapon / attack method", "Minimizes unnecessary downtime")),
+    ("Shamans", ("Correct positioning / safespot usage", "Avoids unnecessary damage", "Maintains DPS while handling movement")),
+    ("Vanguards", ("Follows Ranger correctly to minimize damage", "Safespots Melee correctly where applicable", "Hits Mager at the end of its cycle where applicable", "Avoids unnecessary damage while maintaining DPS")),
+    ("Thieving", ("Understands proper thieving procedure", "Correct chest / grub handling", "Maintains efficient room progression")),
+    ("Vespula", ("Proper Redemption usage", "Redemptions without unnecessary tick loss")),
+    ("Tightrope", ("Correct crossing procedure", "Handles Rangers / Magers efficiently", "Minimizes unnecessary damage / downtime", "Understands team crossing responsibilities*")),
+    ("Guardians", ("Maintains correct attack timing", "Correct positioning", "Avoids unnecessary tick loss")),
+    ("Vasa", ("Proper spec procedure*", "Maintains DPS without unnecessary tick loss", "Executes Vasa skip consistently", "Understands recovery procedure if skip timing is missed")),
+    ("Mystics", ("Correct target priority", "Proper positioning / prayer usage", "Correct gear / Salve usage", "Maintains efficient DPS", "Avoids unnecessary damage")),
+    ("Muttadile", ("Correct room setup / positioning", "Proper freeze / bind procedure*", "Correct weapon / spec usage", "Avoids unnecessary damage")),
+    ("Olm", ("Correct pre-Olm preparation / inventory management", "Understands assigned role / positioning", "Proper prayer switching", "Maintains DPS without unnecessary tick loss", "Mage skips consistently and establishes cycle quickly", "Avoids specials while maintaining Mage skip", "Performs Flame Wall skips when necessary", "Recovers quickly if Mage skip cycle is disrupted", "Understands Melee Hand cycle / positioning", "Handles specials correctly", "Correct Head Phase movement / positioning")),
+    ("General", ("Maintains appropriate DPS throughout the raid", "Proper brewing / stat restoration", "Correct gear switching", "Understands strategies appropriate for team size / raid format", "Communicates mechanics clearly while teaching", "Recognizes and corrects learner mistakes appropriately", "Demonstrates strong overall raid awareness")),
 ))}
 RATINGS = {"1":"✅ Proficient","0.5":"⚠️ Needs improvement","0":"❌ Not proficient","na":"N/A"}
 SYMBOLS = {"1":"✅","0.5":"⚠️","0":"❌","na":"N/A"}
@@ -32,7 +48,11 @@ APPROVAL = (
 SCORING = ("✅ = 1 point · ⚠️ = 0.5 · ❌ = 0 · N/A = excluded\n"
            "Points earned ÷ applicable criteria × 100\n\n"
            "**90%+** Approve · **80% to below 90%** Additional Trial · **Below 80%** Do Not Approve\n"
-           "Significant deficiencies in role-specific mechanics, Verzik or teaching may override the score.")
+           )
+def scoring_for(raid):
+    if raid=="cox":
+        return SCORING+"Without N/A, 53.5/59 points are required to pass. Significant deficiencies in Olm, advanced mechanics or teaching ability may require an additional trial regardless of score."
+    return SCORING+"Significant deficiencies in role-specific mechanics, Verzik or teaching may override the score."
 
 def criteria(raid):
     return [(section,item.rstrip("*"),item.endswith("*")) for section,items in TEMPLATES[raid][1] for item in items]
@@ -62,7 +82,12 @@ def requested_raids(content):
     answer=re.sub(r"\b(?:hard\s*mode|hm)\s+(?:tob|theat(?:re|er) of blood)\b|\b(?:tob|theat(?:re|er) of blood)\s+(?:hard\s*mode|hm)\b","",answer)
     if re.search(r"\b(?:not|no|except|excluding)\b",answer):
         return []
-    return ["tob"] if re.search(r"\b(?:tob|theat(?:re|er)\s+of\s+blood)\b",answer) else []
+    raids=[]
+    if re.search(r"\b(?:tob|theat(?:re|er)\s+of\s+blood)\b",answer):
+        raids.append("tob")
+    if re.search(r"\b(?:cox|cmcox|coxcm|chambers(?:\s+of\s+xeric)?|cm)\b",answer):
+        raids.append("cox")
+    return raids
 
 def tally(raid, values):
     items=criteria(raid)
@@ -106,7 +131,7 @@ def rubric(raid):
     e=discord.Embed(title="NOVUS | Raid Elder Trial Report",color=0xDA373C,description=f"**{title}**\n\nIf selected for a trial teaching run, staff will evaluate you using these {len(criteria(raid))} criteria. N/A is available only where indicated.")
     for section,items in groups:
         e.add_field(name=section.upper(),value="\n".join("• "+item.rstrip("*")+(" (N/A allowed)" if item.endswith("*") else "") for item in items),inline=False)
-    e.add_field(name="SCORING",value=SCORING,inline=False)
+    e.add_field(name="SCORING",value=scoring_for(raid),inline=False)
     e.set_footer(text=marker(raid))
     return e
 
@@ -164,7 +189,7 @@ def rubric_text(raid):
     blocks=[f"**{title}**\nStaff will evaluate you on {len(criteria(raid))} criteria. N/A is permitted only where indicated."]
     for section,items in groups:
         blocks.append("**"+section.upper()+"**\n"+"\n".join("• "+item.rstrip("*")+(" (N/A allowed)" if item.endswith("*") else "") for item in items))
-    blocks.append("**SCORING**\n"+SCORING)
+    blocks.append("**SCORING**\n"+scoring_for(raid))
     return "\n\n".join(blocks)
 
 class RubricPopup(discord.ui.Modal):
@@ -420,7 +445,20 @@ class ElderCog(commands.Cog):
             embeds=[e]
             if r["decision"]=="Approve":
                 embeds.append(discord.Embed(title="NOVUS | "+prefix+"Raid Elder Application Accepted",description=("**Test preview only.**\n\n" if d.get("test") else "")+APPROVAL,color=0x248046))
-            existing=await channel.send(embeds=embeds,allowed_mentions=discord.AllowedMentions.none())
+            if sum(len(embed) for embed in embeds)>6000:
+                # Keep a single, idempotent publication with the complete
+                # assessment attached if Discord's combined embed limit is exceeded.
+                import io
+                lines=[e.title,e.description]
+                for field in e.fields:
+                    lines.extend((field.name,field.value))
+                attachment=discord.File(io.BytesIO("\n\n".join(lines).encode("utf-8")),filename=f"raid-elder-{raid}-report.txt")
+                summary=discord.Embed(title=e.title,color=e.color,description=e.description)
+                summary.add_field(name="Full evaluation",value="All ratings and staff notes are in the attached report.",inline=False)
+                summary.set_footer(text=tag)
+                existing=await channel.send(embeds=[summary,*embeds[1:]],file=attachment,allowed_mentions=discord.AllowedMentions.none())
+            else:
+                existing=await channel.send(embeds=embeds,allowed_mentions=discord.AllowedMentions.none())
         with closing(reminder_db()) as conn,conn:
             conn.execute("UPDATE elder_eval SET report_id=? WHERE channel_id=? AND raid=?",(existing.id,channel.id,raid))
         logger.info("Raid Elder result published channel=%s raid=%s decision=%s test=%s",channel.id,raid,r["decision"],d.get("test"))
