@@ -331,7 +331,7 @@ class TrialProgressCog(commands.Cog):
                 if msg.attachments:
                     logger.info("Trial historical restyle skipped attachment report message=%s",msg.id)
                     continue
-                updated=remove_section_counts(place_membership_links(msg.content))
+                updated=remove_section_counts(place_membership_links(msg.content.replace("https://discord.com/channels/1532817291048124466/1537889319220551753/1565523333762785311",LINK)))
                 old=f"-# {legacy_marker(day)} • Mondays & Thursdays, 5 PM ET"
                 new=f"-# {legacy_marker(day)} • Sundays & Thursdays, 2 PM ET"
                 updated="\n".join(report_footer(day) if line in (old,new) else line for line in updated.splitlines())
