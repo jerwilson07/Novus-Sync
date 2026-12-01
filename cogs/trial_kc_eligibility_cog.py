@@ -112,8 +112,8 @@ class TrialKCEligibilityCog(commands.Cog):
             await interaction.response.send_message("Use this command in the Novus Discord server.",ephemeral=True)
             return
         member=interaction.user
-        if not is_trial(member) and not any(r.id in (ROLE_IDS["verified"],ROLE_IDS["member"]) for r in member.roles):
-            await interaction.response.send_message("Verify your RuneScape account with /rsn before checking RPP progress.",ephemeral=True)
+        if not is_trial(member):
+            await interaction.response.send_message("This command is reserved for current Trial Members.",ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True,thinking=True)
         try:
@@ -138,12 +138,12 @@ class TrialKCEligibilityCog(commands.Cog):
             total_text=(f"{total:,} total" if all_raids_known else f"{total:,} confirmed (partial)" if any_raids_known else "Unverified")
             fmt=lambda v:f"{v:,}" if type(v) is int and v>=0 else "?"
             pathway,start,deadline=await self.trial_timing(interaction.guild,member) if is_trial(member) else (None,None,None)
-            description=f"**RSN:** {discord.utils.escape_markdown(payload['name'])}"
+            description=member.mention
             if pathway=="rpp":
                 description+="\n**Pathway:** Raid Prep Program"
                 description+=f"\n**Deadline:** <t:{int(deadline.timestamp())}:D>" if deadline else "\n**Deadline:** Awaiting verification"
             else:
-                description+="\nPersonal checklist • Not a change to your trial pathway."
+                description+="\nPersonal RPP checklist"
             all_kc=all(t["status"]=="baseline_met" for t in progress["kc"])
             all_ca=progress["ca_completed"]==progress["ca_total"]
             embed=discord.Embed(title="✦ Novus RPP • Your Progress",description=description,
