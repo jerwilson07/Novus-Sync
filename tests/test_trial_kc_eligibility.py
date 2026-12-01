@@ -2,7 +2,9 @@ import datetime as dt
 import unittest
 from zoneinfo import ZoneInfo
 
-from cogs.trial_kc_eligibility_cog import kc_qualification, trial_deadline
+from cogs.trial_kc_eligibility_cog import kc_qualification, trial_deadline, rpp_display_fields
+from rpp_progress import rpp_progress, RPP_CA
+from novus_logging import check, STATUS_WARNING, STATUS_X
 from cogs.trial_progress_cog import due, kc_eligibility_text, raidtrial_review_text, rpp_review_text, REVIEW_LINK, OLD_REVIEW_LINK, LINK, place_membership_links
 
 class TrialKCEligibilityTests(unittest.TestCase):
@@ -24,6 +26,26 @@ class TrialKCEligibilityTests(unittest.TestCase):
     def test_unknown_or_negative_values_never_create_false_qualification(self):
         self.assertEqual(kc_qualification({"chambers_of_xeric":-1,"theatre_of_blood":None,
                                            "the_fractured_archive":True}),(0,None))
+
+    def test_shared_rpp_display_format_and_unknown_data(self):
+        values={"chambers_of_xeric":2,"chambers_of_xeric_challenge_mode":0,
+                "theatre_of_blood":0,"theatre_of_blood_hard_mode":0,
+                "tombs_of_amascut_expert":36,"the_fractured_archive":0,
+                "the_corrupted_gauntlet":7,"yama":1}
+        tasks={"data":[{"index":i,"name":n,"monster":m,"completed":False,
+                        "exempt":False} for i,n,m in RPP_CA]}
+        fields=rpp_display_fields(values,rpp_progress(values,tasks),("Medium",274))
+        self.assertEqual(fields[0][0],"Raid KC - 38")
+        self.assertNotIn("total",fields[0][1])
+        self.assertIn("Medium Tier CA - 274 points",fields[2][1])
+        self.assertIn("Required CAs: **0/8**",fields[2][1])
+        self.assertIn(check()+" Expert ToA: 36/10",fields[1][1])
+        self.assertIn(STATUS_X+" Yama: 1/10",fields[1][1])
+        self.assertIn(STATUS_WARNING+" Corrupted Gauntlet: 7/5",fields[1][1])
+        partial=rpp_display_fields({"theatre_of_blood":0},rpp_progress({},None),None)
+        self.assertEqual(partial[0][0],"Raid KC - 0 confirmed (partial)")
+        self.assertIn(STATUS_WARNING,partial[2][1])
+        self.assertIn("confirmed (partial)",partial[2][1])
 
     def test_trial_deadline_depends_on_pathway_and_verified_start(self):
         et=ZoneInfo("America/New_York")
