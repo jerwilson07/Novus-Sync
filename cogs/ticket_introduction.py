@@ -43,7 +43,7 @@ INTROS = {
 LEARNERS = {
     "hmt": "hmt", "hard mode theatre of blood": "hmt",
     "theatre of blood hard mode": "hmt", "hard mode tob": "hmt", "tob hard mode": "hmt",
-    "tfa": "tfa", "the final dawn": "tfa",
+    "tfa": "tfa", "the fractured archive": "tfa",
     "cmcox": "cmcox", "cm cox": "cmcox", "cox cm": "cmcox",
     "challenge mode chambers of xeric": "cmcox", "chambers of xeric challenge mode": "cmcox",
     "chambers of xeric": "cox", "cox": "cox",
@@ -106,7 +106,7 @@ class TicketIntroductionCog(commands.Cog):
 
     def eligible(self, channel):
         return (isinstance(channel, discord.TextChannel) and channel.guild.id == GUILD_ID
-                and channel.category_id in (MISC, LEARN) and channel.created_at >= self.enabled_at
+                and channel.category_id in (MISC, LEARN)
                 and not channel.permissions_for(channel.guild.default_role).view_channel)
 
     async def process(self, channel):
@@ -115,7 +115,8 @@ class TicketIntroductionCog(commands.Cog):
         async with self.lock:
             with closing(reminder_db()) as conn:
                 row = conn.execute("SELECT intro_id,renamed FROM ticket_intro_delivery WHERE channel_id=?", (channel.id,)).fetchone()
-            if row and row[1] and (channel.category_id != MISC or row[0]):
+            intro_due = channel.category_id == MISC and channel.created_at >= self.enabled_at
+            if row and row[1] and (not intro_due or row[0]):
                 return
             channel = await channel.guild.fetch_channel(channel.id)
             if not self.eligible(channel):
@@ -136,11 +137,19 @@ class TicketIntroductionCog(commands.Cog):
             if not (bot_perms.view_channel and bot_perms.read_message_history and bot_perms.send_messages):
                 return
             messages = [m async for m in channel.history(limit=30, oldest_first=True)]
-            if not any(opening(m) and m.created_at-channel.created_at <= dt.timedelta(minutes=10) for m in messages):
+            original = next((m for m in messages if opening(m)
+                and m.created_at-channel.created_at <= dt.timedelta(minutes=10)), None)
+            if original is None:
                 return
+            if not intro_due and channel.created_at < self.enabled_at:
+                # Backfill names only for open tickets, not closed/archived conversations.
+                close_buttons = [item for row in original.components for item in getattr(row, "children", ())
+                    if str(getattr(item, "label", "")).strip().casefold() == "close"]
+                if not any(not getattr(item, "disabled", True) for item in close_buttons):
+                    return
             intro_id = row[0] if row else None
             renamed = bool(row and row[1])
-            if channel.category_id == MISC and not intro_id:
+            if intro_due and not intro_id:
                 previous = next((m for m in messages if m.author.id == self.bot.user.id
                     and any(e.footer.text == FOOTER for e in m.embeds)), None)
                 if not previous:
