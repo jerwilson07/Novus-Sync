@@ -783,7 +783,7 @@ class CouncilAnalyticsCog(commands.Cog):
     async def backfill_monthly_pvm_leaders(self,guild,channel):
         """Add November leaders retroactively without altering original totals/charts."""
         key="2026-11"
-        revision="november-top10-pvm-gains-2026-12-01"
+        revision="november-top10-pvm-before-activity-2026-12-01"
         if query("SELECT value FROM council_analytics_meta WHERE key=?",(revision,)):
             return
         saved=query("SELECT message_id,metrics_json FROM council_monthly_reports WHERE report_key=?",(key,))
@@ -800,10 +800,19 @@ class CouncilAnalyticsCog(commands.Cog):
         if not original:
             return
         end=dt.datetime(2026,12,1,tzinfo=ET)
-        _,rankings,_=await self.build(guild,previous_month(end),end,key)
+        old=json.loads(saved[0][1])
+        prior=query("SELECT value FROM council_analytics_meta WHERE key=?",("november-top10-pvm-gains-2026-12-01",))
+        if prior and "top_pvmers" in old and "top_raiders" in old:
+            coverage=old.get("top_pvm_coverage",{})
+            rankings={**old,"coverage_accounts":coverage.get("accounts",old.get("coverage_accounts",0)),"owners":coverage.get("owners",old.get("owners",0))}
+        else:
+            _,rankings,_=await self.build(guild,previous_month(end),end,key)
         if not rankings.get("coverage_accounts"):
             return
-        add_monthly_pvm_fields(summary,rankings,backfill=True)
+        remove_monthly_pvm_fields(summary)
+        leader=monthly_pvm_card(rankings,backfill=True)
+        if leader is None:
+            return
         files=[]
         cards=[]
         try:
@@ -816,11 +825,14 @@ class CouncilAnalyticsCog(commands.Cog):
             if self.council_channel(guild)!=channel:
                 return
             filenames=[f.filename for f in files]
-            await message.edit(embeds=[summary]+cards,attachments=files,allowed_mentions=discord.AllowedMentions.none())
+            ordered=place_monthly_pvm_card(cards,files,leader)
+            await message.edit(embeds=[summary]+ordered,attachments=files,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(message.id)
             if (not self.report_matches(confirmed,key,title)
-                    or len(confirmed.embeds)!=len(cards)+1
-                    or any(not e.image.url for e in confirmed.embeds[1:])
+                    or len(confirmed.embeds)!=len(ordered)+1
+                    or sum(bool(e.image.url) for e in confirmed.embeds[1:])!=len(cards)
+                    or [e.title for e in confirmed.embeds[1:]]!=[e.title for e in ordered]
+                    or [(f.name,f.value) for e in confirmed.embeds if e.title=="Monthly PvM Leaders" for f in e.fields]!=[(f.name,f.value) for f in leader.fields]
                     or [a.filename for a in confirmed.attachments]!=filenames
                     or any(e.title=="Key context" for e in confirmed.embeds)
                     or [(f.name,f.value) for f in confirmed.embeds[0].fields]!=[(f.name,f.value) for f in summary.fields]):
@@ -881,11 +893,14 @@ class CouncilAnalyticsCog(commands.Cog):
             if not cards or self.council_channel(guild)!=channel:
                 return
             filenames=[f.filename for f in files]
-            await message.edit(embeds=[summary]+cards,attachments=files,allowed_mentions=discord.AllowedMentions.none())
+            leader=next((e.copy() for e in message.embeds if e.title=="Monthly PvM Leaders"),None)
+            ordered=place_monthly_pvm_card(cards,files,leader)
+            await message.edit(embeds=[summary]+ordered,attachments=files,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(message.id)
             if (not self.report_matches(confirmed,key,title)
-                    or len(confirmed.embeds)!=len(cards)+1
-                    or any(not e.image.url for e in confirmed.embeds[1:])
+                    or len(confirmed.embeds)!=len(ordered)+1
+                    or sum(bool(e.image.url) for e in confirmed.embeds[1:])!=len(cards)
+                    or [e.title for e in confirmed.embeds[1:]]!=[e.title for e in ordered]
                     or [a.filename for a in confirmed.attachments]!=filenames
                     or [(f.name,f.value) for f in confirmed.embeds[0].fields]!=[(f.name,f.value) for f in summary.fields]):
                 raise RuntimeError("Membership dashboard revision readback mismatch")
@@ -1040,11 +1055,13 @@ def top_gain_members(gains,limit=3):
     cutoff=ordered[min(limit,len(ordered))-1][1] if ordered else None
     return [{"member_id":member,"kc":kc} for member,kc in ordered if kc>=cutoff] if cutoff is not None else []
 
-def add_monthly_pvm_fields(embed,metrics,backfill=False):
-    """Keep the leaderboard in the main summary, not a separate context card."""
+def remove_monthly_pvm_fields(embed):
     for i in reversed(range(len(embed.fields))):
         if embed.fields[i].name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Monthly PvM coverage"):
             embed.remove_field(i)
+
+def monthly_pvm_card(metrics,backfill=False):
+    embed=discord.Embed(title="Monthly PvM Leaders",color=discord.Color.blurple())
     def lines(rows):
         result=[]
         last=None
@@ -1065,7 +1082,13 @@ def add_monthly_pvm_fields(embed,metrics,backfill=False):
         if backfill:
             coverage+=" Rankings reconstructed from the original calendar month using current eligible links."
         embed.add_field(name="Monthly PvM coverage",value=coverage,inline=False)
-    return embed
+    return embed if embed.fields else None
+
+def place_monthly_pvm_card(cards,files,leader):
+    if leader is None:
+        return cards
+    index=next((i for i,f in enumerate(files) if f.filename.startswith("novus-pvm-")),len(cards))
+    return cards[:index]+[leader]+cards[index:]
 
 def dashboard_message(embed,images,d):
     rp=d.get("runeprofile",{})
@@ -1076,15 +1099,14 @@ def dashboard_message(embed,images,d):
     if m.get("pvm_engagement_rate") is not None:embed.add_field(name="PvM engagement",value=f'{m["pvm_engagement_rate"]:.1f}% ({d["engaged"]}/{d["measured"]})',inline=True)
     if m.get("pvm_top10_share") is not None:embed.add_field(name="Top 10 share of gains",value=f'{m["pvm_top10_share"]:.1f}%',inline=True)
     if rp.get("ca_count"):embed.add_field(name="Verified CA profiles",value=f'{rp["ca_count"]}/{rp["main_count"]}',inline=True)
-    if not d["lifetime"] and not d.get("preview"):
-        add_monthly_pvm_fields(embed,m)
+    leader=monthly_pvm_card(m) if not d["lifetime"] and not d.get("preview") else None
     charts=[];files=[]
     for name,img in images:
         filename=f"novus-{name}-v3.png"
         card=discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+filename)
         charts.append(card)
         files.append(discord.File(img,filename=filename))
-    return embed,charts,files
+    return embed,place_monthly_pvm_card(charts,files,leader),files
 
 async def setup(bot):
     init()
