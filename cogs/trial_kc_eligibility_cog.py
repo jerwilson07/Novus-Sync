@@ -135,7 +135,7 @@ class TrialKCEligibilityCog(commands.Cog):
             total,_=kc_qualification(values)
             all_raids_known=all(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
             any_raids_known=any(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
-            total_text=(f"{total:,} total" if all_raids_known else f"{total:,} confirmed (partial)" if any_raids_known else "Unverified")
+            total_text=(f"{total:,}" if all_raids_known else f"{total:,} confirmed (partial)" if any_raids_known else "Unverified")
             fmt=lambda v:f"{v:,}" if type(v) is int and v>=0 else "?"
             pathway,start,deadline=await self.trial_timing(interaction.guild,member) if is_trial(member) else (None,None,None)
             description=member.mention
@@ -148,7 +148,7 @@ class TrialKCEligibilityCog(commands.Cog):
             all_ca=progress["ca_completed"]==progress["ca_total"]
             embed=discord.Embed(title="✦ Novus RPP • Your Progress",description=description,
                 color=discord.Color.green() if all_kc and all_ca else discord.Color.blurple(),timestamp=dt.datetime.now(dt.timezone.utc))
-            embed.add_field(name="Raid KC",value=f"**{total_text}**\n"+"\n".join(f"{n}: {fmt(values.get(k))}" for n,k in RAIDS),inline=True)
+            embed.add_field(name=f"Raid KC - {total_text}",value="\n".join(f"{n}: {fmt(values.get(k))}" for n,k in RAIDS),inline=True)
             embed.add_field(name="RPP Boss Progress",value="\n".join(
                 f"{rpp_benchmark_icon(t['kc'],t['minimum'],t['upper'])} {t['name']}: {fmt(t['kc'])}/{t['minimum'] if t['minimum']==t['upper'] else str(t['minimum'])+'–'+str(t['upper'])}"
                 for t in progress["kc"]),inline=True)
@@ -380,7 +380,7 @@ class TrialKCEligibilityCog(commands.Cog):
         import re
         from novus_roles import MOD_CHAT_ID
         from trial_lifecycle import mark_dirty
-        key="sirgrotesque-rpp-tier-format-20261201-v2"
+        key="sirgrotesque-rpp-raid-heading-20261201-v3"
         with closing(db()) as c,c:
             c.execute("CREATE TABLE IF NOT EXISTS trial_display_revisions (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
             if c.execute("SELECT 1 FROM trial_display_revisions WHERE key=?",(key,)).fetchone():
@@ -397,13 +397,25 @@ class TrialKCEligibilityCog(commands.Cog):
         expected={}
         changed=False
         for i,field in enumerate(embed.fields):
+            name=field.name
             value=field.value
-            if field.name=="RPP Boss Progress":
+            if field.name=="Raid KC":
+                lines=value.splitlines()
+                match=re.fullmatch(r"\*\*([\d,]+|Unverified) total\*\*",lines[0]) if lines else None
+                if match and len(lines)>1:
+                    total=match.group(1)
+                    if total!="Unverified":
+                        total=f"{int(total.replace(',','')):,}"
+                        if any(line.endswith(": ?") for line in lines[1:]):
+                            total+=" confirmed (partial)"
+                    name=f"Raid KC - {total}"
+                    value="\n".join(lines[1:])
+            elif field.name=="RPP Boss Progress":
                 lines=[]
                 for line in value.splitlines():
                     m=re.fullmatch(r"([^:\n]+): (\d+|\?)/(\d+)(?:[–-](\d+))?",line)
                     if m:
-                        name,kc,minimum,upper=m.groups()
+                        boss_name,kc,minimum,upper=m.groups()
                         icon=rpp_benchmark_icon(None if kc=="?" else int(kc),int(minimum),int(upper or minimum))
                         line=f"{icon} {line}"
                     lines.append(line)
@@ -419,16 +431,16 @@ class TrialKCEligibilityCog(commands.Cog):
                         value="\n".join(lines)
             else:
                 continue
-            expected[i]=value
-            if value!=field.value:
-                embed.set_field_at(i,name=field.name,value=value,inline=field.inline)
+            expected[i]=(name,value)
+            if name!=field.name or value!=field.value:
+                embed.set_field_at(i,name=name,value=value,inline=field.inline)
                 changed=True
         if not expected:
             return
         if changed:
             await msg.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
         confirmed=await channel.fetch_message(message_id)
-        if not confirmed.embeds or any(i>=len(confirmed.embeds[0].fields) or confirmed.embeds[0].fields[i].value!=value for i,value in expected.items()):
+        if not confirmed.embeds or any(i>=len(confirmed.embeds[0].fields) or (confirmed.embeds[0].fields[i].name,confirmed.embeds[0].fields[i].value)!=pair for i,pair in expected.items()):
             raise RuntimeError("RPP display revision readback mismatch")
         with closing(db()) as c,c:
             c.execute("INSERT OR IGNORE INTO trial_display_revisions VALUES (?,?)",(key,message_id))
@@ -572,7 +584,7 @@ class TrialKCEligibilityCog(commands.Cog):
         values=payload.get("values",{})
         total,_=kc_qualification(values)
         known=any(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS)
-        total_text=str(total) if known else "Unverified"
+        total_text=f"{total:,}" if known and all(type(values.get(k)) is int and values[k]>=0 for _,k in RAIDS) else f"{total:,} confirmed (partial)" if known else "Unverified"
         fmt=lambda v: str(v) if type(v) is int and v>=0 else "?"
         completed=sum(t["status"]=="complete" for t in progress["ca"])
         verified=all(t["status"] in ("complete","incomplete") for t in progress["ca"])
@@ -587,7 +599,7 @@ class TrialKCEligibilityCog(commands.Cog):
         if not isinstance(channel,discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
             return
         embed=discord.Embed(title="Novus RPP • Pathway Updated",description=f"{member.mention}\nKC Progression → Raid Prep Program\n**Deadline:** <t:{int(deadline.timestamp())}:D>",color=discord.Color.green(),timestamp=now)
-        embed.add_field(name="Raid KC",value=f"**{total_text} total**\n"+"\n".join(f"{n}: {fmt(values.get(k))}" for n,k in RAIDS),inline=True)
+        embed.add_field(name=f"Raid KC - {total_text}",value="\n".join(f"{n}: {fmt(values.get(k))}" for n,k in RAIDS),inline=True)
         embed.add_field(name="RPP Boss Progress",value="\n".join(f"{rpp_benchmark_icon(x['kc'],x['minimum'],x['upper'])} {x['name']}: {fmt(x['kc'])}/{x['minimum'] if x['minimum']==x['upper'] else str(x['minimum'])+'–'+str(x['upper'])}" for x in progress["kc"]),inline=True)
         embed.add_field(name="RuneProfile",value=f"{profile}\nRequired CAs: **{ca_text}**",inline=False)
         embed.add_field(name="Required CA Tasks",value="\n".join(f"{check() if t['status']=='complete' else STATUS_WARNING if t['status']!='incomplete' else STATUS_X} {t['name']}" for t in progress["ca"]),inline=False)
