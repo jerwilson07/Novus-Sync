@@ -521,12 +521,14 @@ class WOMBot(
                 and any(r.id in self.VERIFICATION_STAFF for r in interaction.user.roles))
 
     async def verification_review_post(self):
-        old_key = "novus_verification_staff_review_20261201_v3"
-        key = "novus_verification_staff_review_20261201_v4"
+        key = "novus_verification_staff_review_20261201_v5"
         with sqlite3.connect(DB_PATH) as conn:
             if conn.execute("SELECT 1 FROM bot_stats WHERE key=?", (key,)).fetchone():
                 return
-            old = conn.execute("SELECT value FROM bot_stats WHERE key=?", (old_key,)).fetchone()
+            previous = conn.execute(
+                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?) ORDER BY key DESC",
+                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,5))
+            ).fetchall()
         guild = self.get_guild(self.VERIFICATION_GUILD)
         if guild is None or guild.get_role(self.VERIFICATION_ROLE) is None:
             logger.warning("Verification review skipped: guild or Verified role unavailable")
@@ -536,63 +538,81 @@ class WOMBot(
             logger.warning("Verification review skipped: staff channel unavailable or public")
             return
         title = "NOVUS | Verification Review"
-        existing = None
-        if old:
+
+        def page_number(message):
+            if message.author.id != self.user.id:
+                return None
+            if any(e.title == title for e in message.embeds):
+                return 1
+            if not message.flags.components_v2:
+                return None
+            for item in discord.ui.LayoutView.from_message(message).walk_children():
+                if isinstance(item, discord.ui.TextDisplay):
+                    first_line = item.content.split("\n", 1)[0]
+                    prefix = f"## {title} · Page "
+                    if first_line.startswith(prefix):
+                        number = first_line[len(prefix):].split("/", 1)[0]
+                        if number.isdigit():
+                            return int(number)
+                    elif first_line == f"## {title}":
+                        return 1
+            return None
+
+        existing = {}
+        for (message_id,) in previous:
             try:
-                candidate = await channel.fetch_message(int(old[0]))
-                if candidate.author.id == self.user.id and any(e.title == title for e in candidate.embeds):
-                    existing = candidate
-            except discord.NotFound:
-                pass
-        if existing is None:
-            async for msg in channel.history(limit=100):
-                if msg.author.id == self.user.id and any(e.title == title for e in msg.embeds):
-                    existing = msg
-                    break
+                candidate = await channel.fetch_message(int(message_id))
+            except (ValueError, discord.NotFound):
+                continue
+            page = page_number(candidate)
+            if page is not None:
+                existing.setdefault(page, candidate)
+        async for message in channel.history(limit=100):
+            page = page_number(message)
+            if page is not None:
+                existing.setdefault(page, message)
+
         members = [m async for m in guild.fetch_members(limit=None) if self.verification_candidate(m)]
         members.sort(key=lambda m: (m.display_name.casefold(), m.id))
-        embed = discord.Embed(
-            title=title, colour=discord.Colour.blue(),
-            description=f"**{len(members)} unverified guests**\n\n"
-                        "Help guests who may have missed RSN verification by reaching out individually with a friendly reminder. "
-                        "Verification unlocks more Discord features and does not require clan membership.\n\n"
-                        "Direct them to <#1533538493714792539>. Use the buttons for requested verification assistance only. "
-                        "No repeat reminders."
-        )
-        view = discord.ui.View(timeout=None)
         with sqlite3.connect(DB_PATH) as conn:
             statuses = {m.id: conn.execute("SELECT value FROM bot_stats WHERE key=?",
                 (f"novus_verification_invitation:{guild.id}:{m.id}",)).fetchone() for m in members}
-        lines = []
-        for m in members:
-            status = statuses[m.id]
-            lines.append(m.mention + (f" · {status[0]}" if status else ""))
-        chunks = []
-        while lines:
-            chunk = ""
-            while lines and len(chunk) + len(lines[0]) + 1 <= 1000:
-                chunk += ("\n" if chunk else "") + lines.pop(0)
-            chunks.append(chunk)
-        for i, chunk in enumerate(chunks[:5], 1):
-            embed.add_field(name=f"Unverified guests ({i}/{len(chunks)})" if len(chunks)>1 else "Unverified guests",
-                            value=chunk, inline=False)
-        if not chunks:
-            embed.add_field(name="Unverified guests", value="None found.", inline=False)
-        for m in members[:25]:
-            button = VerificationReviewButton(m.id, m.display_name)
-            button.item.disabled = bool(statuses[m.id])
-            view.add_item(button)
-        if len(members)>25:
-            embed.add_field(name="Additional guests", value="For guests who request assistance and are not shown as buttons, use /verificationreminder.", inline=False)
-        if len(chunks)>5:
-            embed.add_field(name="Coverage", value="List truncated; contact Council for remaining accounts.", inline=False)
-        if existing:
-            msg = await existing.edit(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
-        else:
-            msg = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+        # Each Section costs three components (section, text, button).
+        # At most 12 rows plus header, separator and container fit Discord's 40-component limit.
+        pages = [members[i:i+12] for i in range(0,len(members),12)] or [[]]
+        message_ids = []
+        for page, group in enumerate(pages, 1):
+            heading = f"## {title}" + (f" · Page {page}/{len(pages)}" if len(pages)>1 else "")
+            intro = (f"{heading}\n**{len(members)} unverified guests**\n\n"
+                     "Help guests who may have missed RSN verification with a friendly reminder. "
+                     "Direct them to <#1533538493714792539>. "
+                     "Use Remind for requested verification assistance only; no repeat reminders.")
+            container = discord.ui.Container(discord.ui.TextDisplay(intro),
+                                             discord.ui.Separator(),
+                                             accent_colour=discord.Colour.blue())
+            for member in group:
+                status = statuses[member.id]
+                label = "Remind" if not status else ("Sent" if status[0]=="sent" else "Attempted")
+                button = VerificationReviewButton(member.id, label)
+                button.item.disabled = bool(status)
+                line = member.mention + (f" · {status[0]}" if status else "")
+                container.add_item(discord.ui.Section(discord.ui.TextDisplay(line), accessory=button))
+            if not group:
+                container.add_item(discord.ui.TextDisplay("No unverified guests found."))
+            view = discord.ui.LayoutView(timeout=None)
+            view.add_item(container)
+            if page in existing:
+                msg = await existing[page].edit(content=None, embeds=[], attachments=[], view=view,
+                                                allowed_mentions=discord.AllowedMentions.none())
+            else:
+                msg = await channel.send(view=view, allowed_mentions=discord.AllowedMentions.none())
+            message_ids.append(msg.id)
+        for page, message in existing.items():
+            if page > len(pages):
+                await message.delete()
         with sqlite3.connect(DB_PATH) as conn:
-            conn.execute("INSERT OR REPLACE INTO bot_stats(key,value) VALUES (?,?)", (key, str(msg.id)))
-        logger.info("Posted verification review with buttons: %s candidates, message %s", len(members), msg.id)
+            conn.execute("INSERT OR REPLACE INTO bot_stats(key,value) VALUES (?,?)", (key, str(message_ids[0])))
+        logger.info("Posted inline verification review: %s candidates, messages %s", len(members), message_ids)
 
     async def send_verification_reminder(self, interaction, member, requested):
         guild = interaction.guild
