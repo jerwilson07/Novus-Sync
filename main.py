@@ -829,12 +829,39 @@ class WOMBot(
             except Exception:
                 logger.exception("Verification review row update failed member=%s status=%s", member_id, status)
 
+    async def record_verification_reminder_success(self, member):
+        guild = member.guild
+        channel = guild.get_channel(self.VERIFICATION_MOD_CHAT)
+        if channel is None or channel.permissions_for(guild.default_role).view_channel:
+            return
+        sent_key = f"novus_verification_invitation:{guild.id}:{member.id}"
+        success_key = f"novus_verification_reminder_success:{guild.id}:{member.id}"
+        with sqlite3.connect(DB_PATH) as conn:
+            sent = conn.execute("SELECT value FROM bot_stats WHERE key=?", (sent_key,)).fetchone()
+            if not sent or sent[0] != "sent":
+                return
+            claimed = conn.execute("INSERT OR IGNORE INTO bot_stats(key,value) VALUES (?,?)",
+                                   (success_key, "pending")).rowcount
+        if not claimed:
+            return
+        try:
+            message = await channel.send(
+                f"✓ **{self.verification_display_name(member)}** verified after receiving a reminder DM.",
+                allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            logger.exception("Verification reminder success notice failed member=%s", member.id)
+            return
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("UPDATE bot_stats SET value=? WHERE key=?", (str(message.id), success_key))
+        logger.info("Verification reminder success member=%s message=%s", member.id, message.id)
+
     async def on_member_update(self, before, after):
         if after.guild.id != self.VERIFICATION_GUILD:
             return
         old_roles = {r.id for r in before.roles}
         new_roles = {r.id for r in after.roles}
         if self.VERIFICATION_ROLE not in old_roles and self.VERIFICATION_ROLE in new_roles:
+            await self.record_verification_reminder_success(after)
             await self.refresh_verification_row(after.id, "verified", self.verification_display_name(after))
             await self.refresh_verification_counts()
         elif self.verification_candidate(before) != self.verification_candidate(after):
