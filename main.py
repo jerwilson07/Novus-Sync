@@ -529,14 +529,37 @@ class WOMBot(
                 and isinstance(interaction.user, discord.Member)
                 and any(r.id in self.VERIFICATION_STAFF for r in interaction.user.roles))
 
+    @staticmethod
+    def verification_history(guild_id):
+        # Account-ID matches only. Links/cache are evidence to review, not proof
+        # of a completed /rsn or authorization to restore a removed role.
+        sources = (
+            ("rsn_spelling", "Submitted RSN", "spelling"),
+            ("application_kc_cache", "Application cache", "rsn"),
+            ("links", "Primary link", "rsn"),
+            ("alt_links", "Alt link", "rsn"),
+        )
+        result = {}
+        with sqlite3.connect(DB_PATH) as conn:
+            for table, label, name_column in sources:
+                exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+                if not exists:
+                    continue
+                rows = conn.execute(
+                    f"SELECT DISTINCT discord_id FROM {table} WHERE guild_id=? AND {name_column} IS NOT NULL AND trim({name_column})!=''",
+                    (guild_id,)).fetchall()
+                for (discord_id,) in rows:
+                    result.setdefault(int(discord_id), []).append(label)
+        return result
+
     async def verification_review_post(self):
-        key = "novus_verification_staff_review_20261201_v8"
+        key = "novus_verification_staff_review_20261201_v9"
         with sqlite3.connect(DB_PATH) as conn:
             if conn.execute("SELECT 1 FROM bot_stats WHERE key=?", (key,)).fetchone():
                 return
             previous = conn.execute(
-                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?,?,?) ORDER BY key DESC",
-                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,8))
+                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?,?,?,?) ORDER BY key DESC",
+                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,9))
             ).fetchall()
         guild = self.get_guild(self.VERIFICATION_GUILD)
         if guild is None or guild.get_role(self.VERIFICATION_ROLE) is None:
@@ -584,6 +607,9 @@ class WOMBot(
         # One record per Discord user ID, never expand linked RSNs or alts.
         by_id = {m.id: m async for m in guild.fetch_members(limit=None) if self.verification_candidate(m)}
         members = sorted(by_id.values(), key=lambda m: ((m.nick or m.name).casefold(), m.id))
+        evidence = self.verification_history(guild.id)
+        prior = {m.id: evidence[m.id] for m in members if m.id in evidence}
+        logger.info("Verification history audit: candidates=%s prior_records=%s no_records=%s", len(members), len(prior), len(members)-len(prior))
         with sqlite3.connect(DB_PATH) as conn:
             statuses = {m.id: conn.execute("SELECT value FROM bot_stats WHERE key=?",
                 (f"novus_verification_invitation:{guild.id}:{m.id}",)).fetchone() for m in members}
@@ -593,18 +619,20 @@ class WOMBot(
         message_ids = []
         for page, group in enumerate(pages, 1):
             heading = f"## {title}" + (f" · Page {page}/{len(pages)}" if len(pages)>1 else "")
-            intro = (f"{heading}\n**{len(members)} unverified guests**\n\n"
+            intro = (f"{heading}\n**{len(members)} without Verified · {len(prior)} prior records**\n\n"
                      "Help guests who may have missed RSN verification with a friendly reminder. "
                      "Direct them to <#1533538493714792539>. "
-                     "Use Remind for requested verification assistance only; no repeat reminders.")
+                     "Use Remind for requested assistance only. Review prior records before restoring roles; no repeat reminders.")
             container = discord.ui.Container(discord.ui.TextDisplay(intro),
                                              discord.ui.Separator(),
                                              accent_colour=discord.Colour.blue())
             for member in group:
                 status = statuses[member.id]
                 button = VerificationReviewButton(member.id, "Remind")
-                self.apply_verification_button_status(button.item, status[0] if status else None)
+                self.apply_verification_button_status(button.item, "prior record" if member.id in prior else (status[0] if status else None))
                 line = self.verification_display_name(member)
+                if member.id in prior:
+                    line += "\n-# " + " · ".join(prior[member.id])
                 container.add_item(discord.ui.Section(discord.ui.TextDisplay(line), accessory=button))
             if not group:
                 container.add_item(discord.ui.TextDisplay("No unverified guests found."))
@@ -640,6 +668,7 @@ class WOMBot(
             "verified": ("✓ Verified", discord.ButtonStyle.success),
             "left": ("Left", discord.ButtonStyle.secondary),
             "ineligible": ("Ineligible", discord.ButtonStyle.secondary),
+            "prior record": ("Review Role", discord.ButtonStyle.primary),
         }
         if status:
             button.label, button.style = styles.get(status, ("Attempted", discord.ButtonStyle.secondary))
@@ -723,6 +752,10 @@ class WOMBot(
             await interaction.followup.send("This account is no longer an eligible unverified guest.", ephemeral=True)
             status = "verified" if any(r.id == self.VERIFICATION_ROLE for r in member.roles) else "ineligible"
             await self.refresh_verification_row(member.id, status, self.verification_display_name(member))
+            return
+        if member.id in self.verification_history(guild.id):
+            await interaction.followup.send("Prior account verification/link records found. Staff should review the missing role; no DM sent.", ephemeral=True)
+            await self.refresh_verification_row(member.id, "prior record", self.verification_display_name(member))
             return
         key = f"novus_verification_invitation:{guild.id}:{member.id}"
         with sqlite3.connect(DB_PATH) as conn:
