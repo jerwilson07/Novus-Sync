@@ -13,7 +13,7 @@ from cogs.ticket_introduction import RAID_ELDER, metadata, opening
 from novus_roles import ROLE_IDS
 
 logger = logging.getLogger("WOMBot")
-TEMPLATES = {"tob": ("Theatre of Blood", (
+TEMPLATES = {"tob": ("Theatre of Blood / Hard Mode", (
     ("Maiden", ("Proper spec procedure*", "Maintains DPS without unnecessary tick loss", "Correct positioning / spawn control", "Avoids unnecessary drains", "Understands stacking / skipping procedure*", "Understands role-specific responsibilities*")),
     ("Bloat", ("Proper spec procedure*", "Correct movement / pathing", "Proper flinch timing", "Understands tick-eating procedure*", "Avoids unnecessary damage / deaths")),
     ("Nylocas", ("Proper spec procedure*", "Understands assigned rotation", "Maintains correct attack timing", "Good cleanup / awareness", "Correct prayer and weapon switching", "Handles role-specific responsibilities correctly")),
@@ -83,11 +83,10 @@ def requested_raids(content):
     if not m:
         return []
     answer=m.group(1).casefold().strip()
-    answer=re.sub(r"\b(?:hard\s*mode|hm)\s+(?:tob|theat(?:re|er) of blood)\b|\b(?:tob|theat(?:re|er) of blood)\s+(?:hard\s*mode|hm)\b","",answer)
     if re.search(r"\b(?:not|no|except|excluding)\b",answer):
         return []
     raids=[]
-    if re.search(r"\b(?:tob|theat(?:re|er)\s+of\s+blood)\b",answer):
+    if re.search(r"\b(?:tob|hmt|hmtob|tobhm|theat(?:re|er)\s+of\s+blood)\b",answer):
         raids.append("tob")
     if re.search(r"\b(?:cox|cmcox|coxcm|chambers(?:\s+of\s+xeric)?|cm)\b",answer):
         raids.append("cox")
@@ -508,7 +507,7 @@ class ElderCog(commands.Cog):
                 try:
                     old=await channel.fetch_message(r["rubric_id"])
                     if old.author.id==self.bot.user.id and any(rubric_marker_matches(e.footer.text,raid) for e in old.embeds):
-                        if any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) or e.color!=discord.Color(0xDA373C) for e in old.embeds):
+                        if any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) or e.color!=discord.Color(0xDA373C) or e.description!=overview(raid).description for e in old.embeds):
                             await old.edit(embed=overview(raid),view=Start(self,raid))
                         self.upgraded.add((channel.id,raid))
                 except discord.NotFound:
@@ -521,7 +520,7 @@ class ElderCog(commands.Cog):
                 break
         if not msg:
             msg=await channel.send(embed=overview(raid),view=Start(self,raid),allowed_mentions=discord.AllowedMentions.none())
-        elif any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) or e.color!=discord.Color(0xDA373C) for e in msg.embeds):
+        elif any(e.title!="NOVUS | Raid Elder Trial" or e.footer.text!=marker(raid) or e.color!=discord.Color(0xDA373C) or e.description!=overview(raid).description for e in msg.embeds):
             await msg.edit(embed=overview(raid),view=Start(self,raid))
         self.upgraded.add((channel.id,raid))
         with closing(reminder_db()) as conn,conn:

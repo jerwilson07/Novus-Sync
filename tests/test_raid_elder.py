@@ -12,7 +12,7 @@ class ElderTests(unittest.TestCase):
         self.assertEqual(requested_raids("Raids You Wish to Teach: TOB, CoX"),["tob","cox"])
         self.assertEqual(requested_raids("Raids You Wish to Teach:\nTheatre of Blood"),["tob"])
         self.assertEqual(requested_raids("I enjoy ToB"),[])
-        self.assertEqual(requested_raids("Raids You Wish to Teach: HMT / hard mode ToB"),[])
+        self.assertEqual(requested_raids("Raids You Wish to Teach: HMT / hard mode ToB"),["tob"])
         self.assertEqual(requested_raids("Raids You Wish to Teach: not ToB"),[])
     def test_tally(self):
         v={str(i):"1" for i in range(43)}
@@ -67,7 +67,7 @@ class ElderTests(unittest.TestCase):
         for name in ("CoX","CM CoX","CoX CM","CM","CMCoX","Chambers of Xeric","Chambers of Xeric Challenge Mode","CoX / CM"):
             self.assertEqual(requested_raids("Raids You Wish to Teach: "+name),["cox"])
         self.assertEqual(requested_raids("Raids You Wish to Teach: ToB, CM CoX"),["tob","cox"])
-        self.assertEqual(requested_raids("Raids You Wish to Teach: HMT"),[])
+        self.assertEqual(requested_raids("Raids You Wish to Teach: HMT"),["tob"])
         self.assertEqual(requested_raids("Raid KC / Experience: 200 CoX"),[])
 
     def test_chambers_thresholds(self):
@@ -108,3 +108,11 @@ class ElderTests(unittest.TestCase):
         for bad in ("2026-11-30","2026-11-29","2026-02-30","tomorrow"):
             with self.assertRaises(ValueError):
                 parse_trial_date(bad,today)
+
+    def test_shared_raid_format_aliases(self):
+        for name in ("ToB", "HMT", "Hard Mode ToB", "ToB HM", "HMT or ToB", "Theatre of Blood Hard Mode", "hmtob"):
+            self.assertEqual(requested_raids("Raids You Wish to Teach: "+name),["tob"])
+        for name in ("CoX or CM", "CM / CoX", "Challenge Mode CoX"):
+            self.assertEqual(requested_raids("Raids You Wish to Teach: "+name),["cox"])
+        self.assertEqual(requested_raids("Raids You Wish to Teach: HMT, ToB, CoX, CM"),["tob","cox"])
+        self.assertEqual(requested_raids("Raid KC / Experience: 500 HMT"),[])
