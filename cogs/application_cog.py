@@ -308,10 +308,10 @@ WELCOME_TEXT = """## Welcome to Novus!
 Grab PvM roles and pings in {assign_roles}, or start your own group in {create_lfg}.
 ⠀
 **{raid_elder}Novus Raid Academy**
-Learn a raid, sharpen your mechanics, or apply to become a Raid Elder in {raid_academy_info}.
+Learn a raid, sharpen your mechanics, or apply to become a Raid Elder in {raid_academy}.
 ⠀
 **{paragon}PvM Diary**
-Use \x60/diary\x60 to track your progress toward Challenger, Vanguard and Paragon. View requirements in {info_and_apply} and request your diary rank in {make_a_ticket}.
+Use \x60/diary\x60 to track your progress toward Challenger, Vanguard and Paragon. View requirements in {join_novus} and request your diary rank in {support_hub}.
 ⠀
 **{pb1}PB Leaderboard**
 View clan records in {pb_leaderboard} and use the **Submit PB** button to submit your times. Approved qualifying PBs automatically count toward your PvM Diary, so there’s no need to submit proof twice.
@@ -328,14 +328,14 @@ Don’t be shy about asking questions or jumping into a group. See you on 346!""
 
 def welcome_text(guild):
     channel_names = (
-        "assign-roles", "create-lfg", "raid-academy-info", "info-and-apply",
-        "make-a-ticket", "pb-leaderboard", "tob-guide", "toa-guide", "tfa-guide",
+        "assign-roles", "create-lfg", "raid-academy", "join-novus",
+        "support-hub", "pb-leaderboard", "tob-guide", "toa-guide", "tfa-guide",
     )
     tokens = {}
-    guide_ids = {"tob-guide": 1545859377586511964, "toa-guide": 1548732915196764261, "tfa-guide": 1562300923823263764}
+    channel_ids = {"join-novus": 1537889319220551753, "support-hub": 1533481323883401216, "tob-guide": 1545859377586511964, "toa-guide": 1548732915196764261, "tfa-guide": 1562300923823263764}
     for name in channel_names:
-        if name in guide_ids:
-            tokens[name.replace("-", "_")] = f"<#{guide_ids[name]}>"
+        if name in channel_ids:
+            tokens[name.replace("-", "_")] = f"<#{channel_ids[name]}>"
             continue
         matches = [c for c in guild.text_channels if c.name == name]
         tokens[name.replace("-", "_")] = matches[0].mention if len(matches) == 1 else "#" + name
