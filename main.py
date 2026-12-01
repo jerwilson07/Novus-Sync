@@ -642,19 +642,21 @@ class WOMBot(
     @staticmethod
     def apply_verification_button_status(button, status):
         styles = {
-            "sent": ("✓ Sent", discord.ButtonStyle.success),
+            "sent": ("Sent", discord.ButtonStyle.success),
             "closed DMs": ("DMs Closed", discord.ButtonStyle.danger),
             "delivery unconfirmed": ("Unconfirmed", discord.ButtonStyle.secondary),
             "pending": ("Pending", discord.ButtonStyle.secondary),
-            "verified": ("✓ Verified", discord.ButtonStyle.success),
+            "verified": ("Verified", discord.ButtonStyle.success),
             "left": ("Left", discord.ButtonStyle.secondary),
             "ineligible": ("Ineligible", discord.ButtonStyle.secondary),
             "prior record": ("Review Role", discord.ButtonStyle.primary),
         }
         if status:
             button.label, button.style = styles.get(status, ("Attempted", discord.ButtonStyle.secondary))
+            button.emoji = discord.PartialEmoji.from_str(check()) if status in ("sent", "verified") else discord.PartialEmoji.from_str("✖️" if status == "closed DMs" else "⚠️") if status in ("closed DMs", "delivery unconfirmed", "prior record") else None
             button.disabled = True
         else:
+            button.emoji = None
             button.label = "Send DM"
             button.style = discord.ButtonStyle.secondary
             button.disabled = False
@@ -738,12 +740,18 @@ class WOMBot(
                             continue
                         mid = int(suffix)
                         if mid in remaining:
+                            with sqlite3.connect(DB_PATH) as conn:
+                                saved = conn.execute("SELECT value FROM bot_stats WHERE key=?", (f"novus_verification_invitation:{guild.id}:{mid}",)).fetchone()
+                            status = "prior record" if mid in prior else (saved[0] if saved else None)
+                            old = (button.label, button.style, button.disabled, str(button.emoji))
+                            self.apply_verification_button_status(button, status)
+                            changed |= old != (button.label, button.style, button.disabled, str(button.emoji))
                             continue
                         member = current.get(mid)
                         status = "left" if member is None else ("verified" if any(r.id == self.VERIFICATION_ROLE for r in member.roles) else "ineligible")
-                        old = (button.label, button.style, button.disabled)
+                        old = (button.label, button.style, button.disabled, str(button.emoji))
                         self.apply_verification_button_status(button, status)
-                        changed |= old != (button.label, button.style, button.disabled)
+                        changed |= old != (button.label, button.style, button.disabled, str(button.emoji))
                         if member is not None:
                             for child in item.children:
                                 if isinstance(child, discord.ui.TextDisplay):
@@ -852,7 +860,7 @@ class WOMBot(
             return
         try:
             message = await channel.send(
-                f"✓ **{self.verification_display_name(member)}** verified after receiving a reminder DM.",
+                f"{check()} **{self.verification_display_name(member)}** verified after receiving a reminder DM.",
                 allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             logger.exception("Verification reminder success notice failed member=%s", member.id)
