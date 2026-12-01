@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 from novus_roles import ROLE_IDS, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress
-from novus_logging import check, notice
+from novus_logging import check, notice, STATUS_X, STATUS_WARNING
 from cogs.application_cog import GUILD, CATEGORY, TEST_CHANNEL, RAIDS, EXTRAS, APPLICATION_OPTIONS, DETAILS_TITLES, extract, primary_name, is_staff, trial_vouch_records
 from cogs.vouches_cog import is_trial
 
@@ -57,6 +57,16 @@ def kc_qualification(values):
     special = any(type(v := values.get(key)) is int and v >= 1 for _, key in EXTRAS)
     return total, ("200+ total raid KC" if total >= 200 else
                    "100+ raid KC + Inferno/Colosseum" if total >= 100 and special else None)
+
+def rpp_benchmark_icon(kc, minimum, upper):
+    """Status of KC benchmark only; mentor and CA evidence remain separate."""
+    if type(kc) is not int or kc < 0:
+        return STATUS_WARNING
+    if kc >= upper:
+        return check()
+    if kc < minimum:
+        return STATUS_X
+    return STATUS_WARNING
 
 def trial_deadline(started, pathway):
     if started is None or pathway not in ("kc", "rpp", "raidtrial"):
@@ -277,6 +287,49 @@ class TrialKCEligibilityCog(commands.Cog):
             conn.execute("INSERT OR IGNORE INTO trial_kc_seeded VALUES (?)", (key,))
         logger.info("Yngasmaster pathway change verified episode=%s pathway=kc deadline=%s", row["episode_id"],trial_deadline(start,"kc").isoformat())
 
+    async def revise_sirgrotesque_benchmark_icons(self,guild,message_id):
+        """Apply icons to the existing audited snapshot, without changing counts."""
+        import re
+        from novus_roles import MOD_CHAT_ID
+        from trial_lifecycle import mark_dirty
+        key="sirgrotesque-rpp-icons-20261201"
+        with closing(db()) as c,c:
+            c.execute("CREATE TABLE IF NOT EXISTS trial_display_revisions (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
+            if c.execute("SELECT 1 FROM trial_display_revisions WHERE key=?",(key,)).fetchone():
+                return
+        channel=guild.get_channel(MOD_CHAT_ID)
+        if not isinstance(channel,discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            return
+        msg=await channel.fetch_message(message_id)
+        if msg.author.id!=self.bot.user.id or not msg.embeds:
+            return
+        embed=msg.embeds[0].copy()
+        if embed.title!="Novus RPP • Pathway Updated" or embed.footer.text!="Novus Sync - Trial Management":
+            return
+        for i,field in enumerate(embed.fields):
+            if field.name!="RPP Boss Progress":
+                continue
+            lines=[]
+            for line in field.value.splitlines():
+                m=re.fullmatch(r"([^:\n]+): (\d+|\?)/(\d+)(?:[–-](\d+))?",line)
+                if m:
+                    name,kc,minimum,upper=m.groups()
+                    icon=rpp_benchmark_icon(None if kc=="?" else int(kc),int(minimum),int(upper or minimum))
+                    line=f"{icon} {line}"
+                lines.append(line)
+            value="\n".join(lines)
+            if value!=field.value:
+                embed.set_field_at(i,name=field.name,value=value,inline=field.inline)
+                await msg.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+            confirmed=await channel.fetch_message(message_id)
+            if not confirmed.embeds or confirmed.embeds[0].fields[i].value!=value:
+                raise RuntimeError("RPP icon revision readback mismatch")
+            with closing(db()) as c,c:
+                c.execute("INSERT OR IGNORE INTO trial_display_revisions VALUES (?,?)",(key,message_id))
+            mark_dirty()
+            logger.info("RPP benchmark icons revised in place message=%s",message_id)
+            return
+
     async def apply_sirgrotesque_rpp_change(self,guild):
         """Council-requested Dec 1 transition; only the verified Nov 14 trial."""
         from trial_lifecycle import init as init_lifecycle, mark_dirty, stamp
@@ -290,6 +343,8 @@ class TrialKCEligibilityCog(commands.Cog):
         with closing(db()) as c,c:
             c.execute("CREATE TABLE IF NOT EXISTS trial_pathway_hub_notices (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
             hub_notice=c.execute("SELECT message_id FROM trial_pathway_hub_notices WHERE key=?",(key,)).fetchone()
+        if done and done[7]:
+            await self.revise_sirgrotesque_benchmark_icons(guild,done[7])
         if done and done[6] and done[7] and hub_notice:
             return
         if not guild.chunked:
@@ -430,9 +485,9 @@ class TrialKCEligibilityCog(commands.Cog):
             return
         embed=discord.Embed(title="Novus RPP • Pathway Updated",description=f"{member.mention}\nKC Progression → Raid Prep Program\n**Deadline:** <t:{int(deadline.timestamp())}:D>",color=discord.Color.green(),timestamp=now)
         embed.add_field(name="Raid KC",value=f"**{total_text} total**\n"+"\n".join(f"{n}: {fmt(values.get(k))}" for n,k in RAIDS),inline=True)
-        embed.add_field(name="RPP Boss Progress",value="\n".join(f"{x['name']}: {fmt(x['kc'])}/{x['minimum'] if x['minimum']==x['upper'] else str(x['minimum'])+'–'+str(x['upper'])}" for x in progress["kc"]),inline=True)
+        embed.add_field(name="RPP Boss Progress",value="\n".join(f"{rpp_benchmark_icon(x['kc'],x['minimum'],x['upper'])} {x['name']}: {fmt(x['kc'])}/{x['minimum'] if x['minimum']==x['upper'] else str(x['minimum'])+'–'+str(x['upper'])}" for x in progress["kc"]),inline=True)
         embed.add_field(name="RuneProfile",value=f"{profile}\nRequired CAs: **{ca_text}**",inline=False)
-        embed.add_field(name="Required CA Tasks",value="\n".join(f"{check() if t['status']=='complete' else STATUS_WARNING if t['status']!='incomplete' else '✖️'} {t['name']}" for t in progress["ca"]),inline=False)
+        embed.add_field(name="Required CA Tasks",value="\n".join(f"{check() if t['status']=='complete' else STATUS_WARNING if t['status']!='incomplete' else STATUS_X} {t['name']}" for t in progress["ca"]),inline=False)
         embed.add_field(name="WOM Snapshot",value=str(payload.get("snapshot") or "Unverified"),inline=False)
         with closing(db()) as c:
             dm_status=c.execute("SELECT dm_status FROM trial_pathway_transitions WHERE key=?",(key,)).fetchone()[0]
