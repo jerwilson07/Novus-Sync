@@ -422,6 +422,7 @@ class WOMBot(
 
         self.http_session = None
         self.guild_command_cleanup_done = False
+        self.verification_review_lock = asyncio.Lock()
 
     async def on_command_error(self, ctx, error):
         # Other bots (notably MEE6) own some ! commands in this server.
@@ -521,13 +522,13 @@ class WOMBot(
                 and any(r.id in self.VERIFICATION_STAFF for r in interaction.user.roles))
 
     async def verification_review_post(self):
-        key = "novus_verification_staff_review_20261201_v5"
+        key = "novus_verification_staff_review_20261201_v6"
         with sqlite3.connect(DB_PATH) as conn:
             if conn.execute("SELECT 1 FROM bot_stats WHERE key=?", (key,)).fetchone():
                 return
             previous = conn.execute(
-                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?) ORDER BY key DESC",
-                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,5))
+                "SELECT value FROM bot_stats WHERE key IN (?,?,?,?,?) ORDER BY key DESC",
+                tuple(f"novus_verification_staff_review_20261201_v{i}" for i in range(1,6))
             ).fetchall()
         guild = self.get_guild(self.VERIFICATION_GUILD)
         if guild is None or guild.get_role(self.VERIFICATION_ROLE) is None:
@@ -592,10 +593,9 @@ class WOMBot(
                                              accent_colour=discord.Colour.blue())
             for member in group:
                 status = statuses[member.id]
-                label = "Remind" if not status else ("Sent" if status[0]=="sent" else "Attempted")
-                button = VerificationReviewButton(member.id, label)
-                button.item.disabled = bool(status)
-                line = member.mention + (f" · {status[0]}" if status else "")
+                button = VerificationReviewButton(member.id, "Remind")
+                self.apply_verification_button_status(button.item, status[0] if status else None)
+                line = self.verification_display_name(member)
                 container.add_item(discord.ui.Section(discord.ui.TextDisplay(line), accessory=button))
             if not group:
                 container.add_item(discord.ui.TextDisplay("No unverified guests found."))
@@ -614,6 +614,79 @@ class WOMBot(
             conn.execute("INSERT OR REPLACE INTO bot_stats(key,value) VALUES (?,?)", (key, str(message_ids[0])))
         logger.info("Posted inline verification review: %s candidates, messages %s", len(members), message_ids)
 
+    @staticmethod
+    def verification_display_name(member):
+        name = discord.utils.escape_markdown(discord.utils.escape_mentions(member.display_name))
+        return name.replace("\n", " ").replace("\r", " ")[:200] or str(member.id)
+
+    @staticmethod
+    def apply_verification_button_status(button, status):
+        styles = {
+            "sent": ("✓ Sent", discord.ButtonStyle.success),
+            "closed DMs": ("DMs Closed", discord.ButtonStyle.danger),
+            "delivery unconfirmed": ("Unconfirmed", discord.ButtonStyle.secondary),
+            "pending": ("Pending", discord.ButtonStyle.secondary),
+            "verified": ("✓ Verified", discord.ButtonStyle.success),
+            "left": ("Left", discord.ButtonStyle.secondary),
+            "ineligible": ("Ineligible", discord.ButtonStyle.secondary),
+        }
+        if status:
+            button.label, button.style = styles.get(status, ("Attempted", discord.ButtonStyle.secondary))
+            button.disabled = True
+        else:
+            button.label = "Remind"
+            button.style = discord.ButtonStyle.secondary
+            button.disabled = False
+
+    async def refresh_verification_row(self, member_id, status, display_name=None):
+        # Edit only our verification review cards, retaining every other control.
+        # Serialize edits so simultaneous staff actions cannot overwrite one another.
+        async with self.verification_review_lock:
+            guild = self.get_guild(self.VERIFICATION_GUILD)
+            channel = guild.get_channel(self.VERIFICATION_MOD_CHAT) if guild else None
+            if channel is None or channel.permissions_for(guild.default_role).view_channel:
+                return
+            target = f"novus:verify:{member_id}"
+            try:
+                async for message in channel.history(limit=100):
+                    if message.author.id != self.user.id or not message.flags.components_v2:
+                        continue
+                    view = discord.ui.LayoutView.from_message(message, timeout=None)
+                    children = list(view.walk_children())
+                    if not any(isinstance(item, discord.ui.TextDisplay)
+                               and item.content.startswith("## NOVUS | Verification Review")
+                               for item in children):
+                        continue
+                    for section in children:
+                        if not isinstance(section, discord.ui.Section):
+                            continue
+                        button = section.accessory
+                        if not isinstance(button, discord.ui.Button) or button.custom_id != target:
+                            continue
+                        self.apply_verification_button_status(button, status)
+                        if display_name is not None:
+                            for child in section.children:
+                                if isinstance(child, discord.ui.TextDisplay):
+                                    child.content = display_name
+                                    break
+                        await message.edit(view=view, allowed_mentions=discord.AllowedMentions.none())
+                        logger.info("Verification review row updated member=%s status=%s message=%s", member_id, status, message.id)
+                        break
+            except Exception:
+                logger.exception("Verification review row update failed member=%s status=%s", member_id, status)
+
+    async def on_member_update(self, before, after):
+        if after.guild.id != self.VERIFICATION_GUILD:
+            return
+        old_roles = {r.id for r in before.roles}
+        new_roles = {r.id for r in after.roles}
+        if self.VERIFICATION_ROLE not in old_roles and self.VERIFICATION_ROLE in new_roles:
+            await self.refresh_verification_row(after.id, "verified", self.verification_display_name(after))
+
+    async def on_member_remove(self, member):
+        if member.guild.id == self.VERIFICATION_GUILD:
+            await self.refresh_verification_row(member.id, "left", self.verification_display_name(member))
+
     async def send_verification_reminder(self, interaction, member, requested):
         guild = interaction.guild
         if not self.verification_staff_allowed(interaction):
@@ -628,17 +701,27 @@ class WOMBot(
             return
         try:
             member = await guild.fetch_member(member.id)
+        except discord.NotFound:
+            await interaction.followup.send("This guest is no longer in the server; no DM sent.", ephemeral=True)
+            await self.refresh_verification_row(member.id, "left")
+            return
         except discord.HTTPException:
             await interaction.followup.send("Unable to confirm this member; no DM sent.", ephemeral=True)
             return
         if not self.verification_candidate(member):
             await interaction.followup.send("This account is no longer an eligible unverified guest.", ephemeral=True)
+            status = "verified" if any(r.id == self.VERIFICATION_ROLE for r in member.roles) else "ineligible"
+            await self.refresh_verification_row(member.id, status, self.verification_display_name(member))
             return
         key = f"novus_verification_invitation:{guild.id}:{member.id}"
         with sqlite3.connect(DB_PATH) as conn:
             claimed = conn.execute("INSERT OR IGNORE INTO bot_stats(key,value) VALUES (?,?)", (key, "pending")).rowcount
         if not claimed:
             await interaction.followup.send("An invitation was already attempted for this guest. No duplicate sent.", ephemeral=True)
+            with sqlite3.connect(DB_PATH) as conn:
+                saved = conn.execute("SELECT value FROM bot_stats WHERE key=?", (key,)).fetchone()
+            if saved:
+                await self.refresh_verification_row(member.id, saved[0], self.verification_display_name(member))
             return
         embed = discord.Embed(title="NOVUS | RSN Verification", colour=discord.Colour.green(),
             description="Hey! We noticed you haven't verified your RSN yet!\n\n"
@@ -660,6 +743,15 @@ class WOMBot(
         with sqlite3.connect(DB_PATH) as conn:
             conn.execute("UPDATE bot_stats SET value=? WHERE key=?", (status, key))
         await interaction.followup.send(f"Verification invitation: {status}.", ephemeral=True)
+        # Prefer the latest role state if the guest verified during DM delivery.
+        try:
+            latest = await guild.fetch_member(member.id)
+            row_status = "verified" if any(r.id == self.VERIFICATION_ROLE for r in latest.roles) else status
+        except discord.NotFound:
+            row_status = "left"
+        except discord.HTTPException:
+            row_status = status
+        await self.refresh_verification_row(member.id, row_status, self.verification_display_name(member))
         await interaction.channel.send(
             f"Verification invitation to {member.mention}: **{status}** (staff: {interaction.user.mention}).",
             allowed_mentions=discord.AllowedMentions.none())
