@@ -760,9 +760,39 @@ class WOMBot(
             except Exception:
                 logger.exception("Verification review count refresh failed")
 
+    async def cleanup_verification_delivery_notices(self):
+        """Expire only our own plain-text verification delivery notices."""
+        import re
+        guild = self.get_guild(self.VERIFICATION_GUILD)
+        channel = guild.get_channel(self.VERIFICATION_MOD_CHAT) if guild else None
+        if channel is None or channel.permissions_for(guild.default_role).view_channel:
+            return
+        pattern = re.compile(r"Verification invitation to .+: \*\*(?:sent|closed DMs|delivery unconfirmed)\*\* \(staff: <@!?\d+>\)\.")
+        try:
+            after = discord.utils.utcnow() - datetime.timedelta(days=7)
+            cleaned = 0
+            async for message in channel.history(limit=1000, after=after):
+                if (message.author.id != self.user.id or message.webhook_id or message.embeds
+                        or message.components or message.attachments
+                        or not pattern.fullmatch(message.content)):
+                    continue
+                with sqlite3.connect(DB_PATH) as conn:
+                    conn.execute("INSERT OR IGNORE INTO bot_stats(key,value) VALUES (?,?)",
+                                 (f"novus_verification_notice:{message.id}", f"{message.created_at.isoformat()} {message.content}"))
+                delay = max(0, 90 - (discord.utils.utcnow() - message.created_at).total_seconds())
+                try:
+                    await message.delete(delay=delay or None)
+                    cleaned += 1
+                except discord.NotFound:
+                    continue
+            logger.info("Verification delivery notice expiry applied to %s existing notices", cleaned)
+        except Exception:
+            logger.exception("Verification delivery notice cleanup failed")
+
     async def initialize_verification_review(self):
         await self.verification_review_post()
         await self.refresh_verification_counts()
+        await self.cleanup_verification_delivery_notices()
 
     async def refresh_verification_row(self, member_id, status, display_name=None):
         # Edit only our verification review cards, retaining every other control.
@@ -886,9 +916,12 @@ class WOMBot(
         except discord.HTTPException:
             row_status = status
         await self.refresh_verification_row(member.id, row_status, self.verification_display_name(member))
-        await interaction.channel.send(
+        notice = await interaction.channel.send(
             f"Verification invitation to {self.verification_display_name(member)}: **{status}** (staff: {interaction.user.mention}).",
-            allowed_mentions=discord.AllowedMentions.none())
+            allowed_mentions=discord.AllowedMentions.none(), delete_after=90)
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("INSERT OR IGNORE INTO bot_stats(key,value) VALUES (?,?)",
+                         (f"novus_verification_notice:{notice.id}", f"{notice.created_at.isoformat()} {notice.content}"))
 
     async def on_ready(
         self
