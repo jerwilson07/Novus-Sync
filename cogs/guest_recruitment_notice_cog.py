@@ -29,15 +29,13 @@ def is_recruitment(message,bot_id):
 
 def recruitment_payload(guild,bot_user,verify_url,app_url,req_url):
     embed=discord.Embed(title=TITLE,
-        description="Whether you're here to hang out or looking for a long-term PvM clan, we'd love to have you get involved!",
+        description="Looking for a PvM clan or just here to hang out? You're welcome at Novus.",
         color=discord.Color.blurple())
     embed.set_thumbnail(url=(guild.icon or bot_user.display_avatar).url)
-    embed.add_field(name="Account Verification",
-        value="Verify your RuneScape account to get started.",inline=False)
-    embed.add_field(name="Membership Applications",
-        value="Review our membership requirements below or use `!reqs`.\nNot quite there yet? Our trial pathways can help you work toward full membership.",inline=False)
-    embed.add_field(name="Need a hand?",
-        value="Feel free to reach out to staff with any questions.",inline=False)
+    embed.add_field(name="Getting Started",
+        value="1. Verify your RuneScape account.\n2. Review our membership requirements.\n3. Apply for membership.",inline=False)
+    embed.add_field(name="Not quite there yet?",
+        value="We offer trial pathways to help you qualify. Contact staff with any questions.",inline=False)
     embed.set_footer(text=FOOTER)
     view=discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label="Verify Account",url=verify_url,row=0))
