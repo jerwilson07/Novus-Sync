@@ -154,7 +154,7 @@ class TrialKCEligibilityCog(commands.Cog):
                 for t in progress["kc"]),inline=True)
             from cogs.runeprofile_cog import parse_tasks
             parsed=parse_tasks(task_data)
-            profile=f"{check()} Profile synced • {parsed[0] or 'No tier'} • {parsed[1]:,} CA points" if parsed else f"{STATUS_WARNING} CA data unverified. Sync the RuneProfile plugin and try again."
+            profile=f"{parsed[0]} Tier CA - {parsed[1]:,} points" if parsed and parsed[0] else f"CA tier not reached - {parsed[1]:,} points" if parsed else f"{STATUS_WARNING} CA data unverified. Sync the RuneProfile plugin and try again."
             all_known=all(t["status"] in ("complete","incomplete") for t in progress["ca"])
             ca_count=f"{progress['ca_completed']}/{progress['ca_total']}" if all_known else f"{progress['ca_completed']} confirmed / {progress['ca_total']}"
             embed.add_field(name="RuneProfile",value=f"{profile}\nRequired CAs: **{ca_count}**",inline=False)
@@ -376,11 +376,11 @@ class TrialKCEligibilityCog(commands.Cog):
         logger.info("Yngasmaster pathway change verified episode=%s pathway=kc deadline=%s", row["episode_id"],trial_deadline(start,"kc").isoformat())
 
     async def revise_sirgrotesque_benchmark_icons(self,guild,message_id):
-        """Apply icons to the existing audited snapshot, without changing counts."""
+        """Update icons and CA tier wording on the existing audited snapshot."""
         import re
         from novus_roles import MOD_CHAT_ID
         from trial_lifecycle import mark_dirty
-        key="sirgrotesque-rpp-icons-20261201"
+        key="sirgrotesque-rpp-tier-format-20261201-v2"
         with closing(db()) as c,c:
             c.execute("CREATE TABLE IF NOT EXISTS trial_display_revisions (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
             if c.execute("SELECT 1 FROM trial_display_revisions WHERE key=?",(key,)).fetchone():
@@ -394,29 +394,46 @@ class TrialKCEligibilityCog(commands.Cog):
         embed=msg.embeds[0].copy()
         if embed.title!="Novus RPP • Pathway Updated" or embed.footer.text!="Novus Sync - Trial Management":
             return
+        expected={}
+        changed=False
         for i,field in enumerate(embed.fields):
-            if field.name!="RPP Boss Progress":
+            value=field.value
+            if field.name=="RPP Boss Progress":
+                lines=[]
+                for line in value.splitlines():
+                    m=re.fullmatch(r"([^:\n]+): (\d+|\?)/(\d+)(?:[–-](\d+))?",line)
+                    if m:
+                        name,kc,minimum,upper=m.groups()
+                        icon=rpp_benchmark_icon(None if kc=="?" else int(kc),int(minimum),int(upper or minimum))
+                        line=f"{icon} {line}"
+                    lines.append(line)
+                value="\n".join(lines)
+            elif field.name=="RuneProfile":
+                lines=value.splitlines()
+                if lines:
+                    match=re.search(r"Profile (?:found|synced) • (Easy|Medium|Hard|Elite|Master|Grandmaster|No tier) • ([\d,]+) CA points$",lines[0])
+                    if match:
+                        tier,points=match.groups()
+                        points=f"{int(points.replace(',','')):,}"
+                        lines[0]=f"{tier} Tier CA - {points} points" if tier!="No tier" else f"CA tier not reached - {points} points"
+                        value="\n".join(lines)
+            else:
                 continue
-            lines=[]
-            for line in field.value.splitlines():
-                m=re.fullmatch(r"([^:\n]+): (\d+|\?)/(\d+)(?:[–-](\d+))?",line)
-                if m:
-                    name,kc,minimum,upper=m.groups()
-                    icon=rpp_benchmark_icon(None if kc=="?" else int(kc),int(minimum),int(upper or minimum))
-                    line=f"{icon} {line}"
-                lines.append(line)
-            value="\n".join(lines)
+            expected[i]=value
             if value!=field.value:
                 embed.set_field_at(i,name=field.name,value=value,inline=field.inline)
-                await msg.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
-            confirmed=await channel.fetch_message(message_id)
-            if not confirmed.embeds or confirmed.embeds[0].fields[i].value!=value:
-                raise RuntimeError("RPP icon revision readback mismatch")
-            with closing(db()) as c,c:
-                c.execute("INSERT OR IGNORE INTO trial_display_revisions VALUES (?,?)",(key,message_id))
-            mark_dirty()
-            logger.info("RPP benchmark icons revised in place message=%s",message_id)
+                changed=True
+        if not expected:
             return
+        if changed:
+            await msg.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+        confirmed=await channel.fetch_message(message_id)
+        if not confirmed.embeds or any(i>=len(confirmed.embeds[0].fields) or confirmed.embeds[0].fields[i].value!=value for i,value in expected.items()):
+            raise RuntimeError("RPP display revision readback mismatch")
+        with closing(db()) as c,c:
+            c.execute("INSERT OR IGNORE INTO trial_display_revisions VALUES (?,?)",(key,message_id))
+        mark_dirty()
+        logger.info("RPP tier wording and icons revised in place message=%s",message_id)
 
     async def apply_sirgrotesque_rpp_change(self,guild):
         """Council-requested Dec 1 transition; only the verified Nov 14 trial."""
@@ -562,11 +579,9 @@ class TrialKCEligibilityCog(commands.Cog):
         if profile_status==404:
             profile=f"{STATUS_WARNING} Profile not found; install/sync RuneProfile."
         else:
-            profile=f"{check()} Profile found"
             from cogs.runeprofile_cog import parse_tasks
             parsed=parse_tasks(tasks_payload)
-            if parsed:
-                profile+=f" • {parsed[0] or 'No tier'} • {parsed[1]} CA points"
+            profile=f"{parsed[0]} Tier CA - {parsed[1]:,} points" if parsed and parsed[0] else f"CA tier not reached - {parsed[1]:,} points" if parsed else f"{STATUS_WARNING} CA data unverified."
         ca_text=f"{completed}/{progress['ca_total']}" if verified else f"{completed} confirmed / {progress['ca_total']} (task data incomplete)"
         channel=guild.get_channel(MOD_CHAT_ID)
         if not isinstance(channel,discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
