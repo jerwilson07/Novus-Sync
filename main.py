@@ -481,6 +481,8 @@ class WOMBot(
             "Bot is online and ready!"
         )
         start_check_migration(self)
+        from onyx_strategy_demo import run_demo
+        start_logged_task(run_demo(self,"Sync"),name="onyx-strategy-demo")
 
         if not getattr(self,"_footer_standard_started",False):
             self._footer_standard_started=True
