@@ -32,8 +32,23 @@ def remember(cursor, guild_id, discord_id, names):
         cursor.execute("INSERT INTO rsn_spelling VALUES (?,?,?,?,?)",
                        (guild_id, discord_id, key(name), name, by_name.get(key(name))))
 
+def choose_display_spelling(confirmed, chat, display, username):
+    """Count independent capitalization sources, not duplicate bot records.
+
+    A member's deliberate spelling wins an unresolved conflict. The actual
+    clan-chat sender and WOM displayName can corroborate an alternative.
+    A lowercase WOM lookup key is not an independent capitalization vote.
+    Two lowercase readings alone cannot erase deliberate member capitals.
+    """
+    if confirmed:
+        if chat and display and chat == display and chat != confirmed and any(c.isupper() for c in chat):
+            return chat
+        return confirmed
+    return chat or display or username or ""
+
+
 def resolve(cursor, guild_id, discord_id, player, fallback=None, *, read_only=False):
-    """Use confirmed spelling, verified clan-chat sender, WOM displayName, username.
+    """Resolve spelling from corroboration, favoring member input on ties.
 
     Identity is verified by the caller independently of capitalization.
     Retire old preferences on genuine renames. Clan-chat observations must
@@ -73,13 +88,9 @@ def resolve(cursor, guild_id, discord_id, player, fallback=None, *, read_only=Fa
                            (pid, guild_id, discord_id, name_key))
         if row and row[1] in (None, pid) and key(row[0]) == name_key:
             confirmed = row[0]
-    if confirmed:
-        return confirmed
-    if chat_spelling:
-        return chat_spelling
-    if isinstance(display, str) and display.strip() and key(display) == name_key:
-        return display.strip()
-    return wom_display_rsn({"username": username}) or fallback or ""
+    display_spelling = display.strip() if isinstance(display,str) and display.strip() and key(display)==name_key else None
+    return choose_display_spelling(confirmed,chat_spelling,display_spelling,
+                                   wom_display_rsn({"username":username}) or fallback)
 
 def save_chat_spelling(cursor, guild_id, player, spelling, seen_at):
     initialize(cursor)

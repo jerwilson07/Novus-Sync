@@ -49,7 +49,7 @@ class RSNSpellingTests(unittest.TestCase):
         self.c.execute("INSERT INTO rsn_feed_spelling VALUES(1,3,'xaffluence','XAFFLUENCE','2026-11-29')")
         self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"xaffluence","displayName":"xAffluence"}),"xAffluence")
 
-    def test_chat_is_secondary_to_confirmed_and_beats_wom(self):
+    def test_unresolved_chat_conflict_preserves_member_spelling(self):
         from rsn_spelling import save_chat_spelling
         player={"id":3,"username":"xaffluence","displayName":"xaffluence"}
         self.assertTrue(save_chat_spelling(self.c,1,player,"xAffluence","2026-11-29T06:00:00+00:00"))
@@ -76,3 +76,24 @@ class RSNSpellingTests(unittest.TestCase):
         self.assertEqual(resolve(self.c,1,2,player,read_only=True),"xAffluence")
         self.assertEqual(self.db.total_changes,changes)
         self.assertFalse(self.db.in_transaction)
+
+    def test_independent_sources_can_corroborate_capitalization(self):
+        from rsn_spelling import save_chat_spelling
+        remember(self.c,1,2,["xAffluence"])
+        player={"id":3,"username":"xaffluence","displayName":"XAffluence"}
+        self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
+        save_chat_spelling(self.c,1,player,"XAffluence","2026-12-01T12:00:00+00:00")
+        self.assertEqual(resolve(self.c,1,2,player),"XAffluence")
+        self.assertEqual(resolve(self.c,1,2,player,read_only=True),"XAffluence")
+        self.assertEqual(self.c.execute("SELECT spelling FROM rsn_spelling WHERE discord_id=2").fetchone()[0],"xAffluence")
+
+    def test_normalized_lowercase_cannot_erase_intentional_capitals(self):
+        from rsn_spelling import save_chat_spelling
+        remember(self.c,1,2,["xAffluence"])
+        player={"id":3,"username":"xaffluence","displayName":"xaffluence"}
+        save_chat_spelling(self.c,1,player,"xaffluence","2026-12-01T12:00:00+00:00")
+        self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
+
+    def test_three_way_conflict_preserves_member_input(self):
+        from rsn_spelling import choose_display_spelling
+        self.assertEqual(choose_display_spelling("xAffluence","Xaffluence","XAffluence","xaffluence"),"xAffluence")
