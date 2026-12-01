@@ -1,4 +1,4 @@
-"""One-time staff-requested guest recruitment embed; edit existing post in place."""
+"""Guest recruitment embed with activity-gated, low-frequency reminders."""
 import datetime as dt
 import logging
 import sqlite3
@@ -17,6 +17,8 @@ REQ_MESSAGE = 1577123503990243449
 REQUESTED = dt.datetime(2026,12,1,tzinfo=dt.timezone.utc)
 TITLE = "✦ Interested in Joining Novus?"
 FOOTER = "Novus Sync - Recruitment"
+MIN_REPOST_AGE = dt.timedelta(days=7)
+BURIAL_MESSAGES = 15  # Approximate a mobile scroll; only actual channel messages count.
 
 def is_recruitment(message,bot_id):
     if message.author.id != bot_id:
@@ -53,7 +55,7 @@ class GuestRecruitmentNotice(commands.Cog):
     def cog_unload(self):
         self.deliver.cancel()
 
-    @tasks.loop(minutes=5)
+    @tasks.loop(hours=6)
     async def deliver(self):
         try:
             with closing(sqlite3.connect("wom_multi.db",timeout=15)) as c:
@@ -78,21 +80,39 @@ class GuestRecruitmentNotice(commands.Cog):
             req_url=f"https://discord.com/channels/{guild.id}/{APP_CHANNEL}/{REQ_MESSAGE}"
             embed,view=recruitment_payload(guild,self.bot.user,verify_url,app_url,req_url)
             msg=None
-            if delivered:
+            previous_id=delivered[0] if delivered else None
+            # The latest bot-owned recruitment post wins, including a send
+            # that succeeded immediately before a restart/SQLite failure.
+            async for candidate in channel.history(limit=100,after=REQUESTED,oldest_first=False):
+                if is_recruitment(candidate,self.bot.user.id):
+                    msg=candidate
+                    break
+            if previous_id and (msg is None or msg.id<previous_id):
                 try:
-                    existing=await channel.fetch_message(delivered[0])
+                    existing=await channel.fetch_message(previous_id)
                     if is_recruitment(existing,self.bot.user.id):
                         msg=existing
                     else:
                         logger.error("Stored guest recruitment message failed identity check; refusing to overwrite")
                         return
                 except discord.NotFound:
+                    # Respect the previous post's age even if it was removed.
                     pass
-            if msg is None:
-                async for candidate in channel.history(limit=100,after=REQUESTED):
-                    if is_recruitment(candidate,self.bot.user.id):
-                        msg=candidate
-                        break
+            if msg is not None and (previous_id is None or msg.id>=previous_id):
+                previous_id=msg.id
+            repost=False
+            if previous_id:
+                now=dt.datetime.now(dt.timezone.utc)
+                previous_time=discord.utils.snowflake_time(previous_id)
+                if now-previous_time>=MIN_REPOST_AGE:
+                    newer=0
+                    async for candidate in channel.history(limit=BURIAL_MESSAGES,after=discord.Object(id=previous_id),oldest_first=False):
+                        newer+=1
+                    repost=newer>=BURIAL_MESSAGES
+                # A missing/deleted prior post does not bypass the weekly
+                # cooldown or justify bumping a quiet channel.
+                if msg is None and not repost:
+                    return
             expected=[("Verify Account",verify_url),("Membership Requirements",req_url),("Apply for Membership",app_url)]
             def correct(message):
                 if message.author.id!=self.bot.user.id or message.content or len(message.embeds)!=1 or message.flags.suppress_embeds:
@@ -104,7 +124,7 @@ class GuestRecruitmentNotice(commands.Cog):
                     and actual.color==embed.color and actual.footer.text==FOOTER
                     and fields(actual)==fields(embed) and bool(actual.thumbnail.url)
                     and buttons==expected)
-            if msg is None:
+            if msg is None or repost:
                 msg=await channel.send(embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
             elif not correct(msg):
                 # Explicitly unsuppress: the original text post suppressed link previews.
@@ -114,8 +134,8 @@ class GuestRecruitmentNotice(commands.Cog):
                 raise RuntimeError("Guest recruitment embed readback mismatch")
             with closing(sqlite3.connect("wom_multi.db",timeout=15)) as c,c:
                 c.execute("INSERT OR REPLACE INTO guest_recruitment_deliveries VALUES (?,?,?)",(KEY,channel.id,msg.id))
-            logger.info("Guest recruitment embed confirmed: %s",confirmed.jump_url)
-            self.deliver.stop()
+            if repost or not delivered or confirmed.id!=delivered[0]:
+                logger.info("Guest recruitment embed confirmed: %s (repost=%s)",confirmed.jump_url,repost)
         except Exception:
             logger.exception("Guest recruitment embed not confirmed")
 
