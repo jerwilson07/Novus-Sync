@@ -521,8 +521,8 @@ class WOMBot(
                 and any(r.id in self.VERIFICATION_STAFF for r in interaction.user.roles))
 
     async def verification_review_post(self):
-        old_key = "novus_verification_staff_review_20261201_v1"
-        key = "novus_verification_staff_review_20261201_v2"
+        old_key = "novus_verification_staff_review_20261201_v2"
+        key = "novus_verification_staff_review_20261201_v3"
         with sqlite3.connect(DB_PATH) as conn:
             if conn.execute("SELECT 1 FROM bot_stats WHERE key=?", (key,)).fetchone():
                 return
@@ -553,10 +553,13 @@ class WOMBot(
         members.sort(key=lambda m: (m.display_name.casefold(), m.id))
         embed = discord.Embed(
             title=title, colour=discord.Colour.blue(),
-            description=f"**{len(members)} unverified guests**\n"
-                        "Select a guest below to open their verification invitation. "
-                        "Only confirm sending if they requested verification assistance. "
-                        "The bot rechecks their roles and prevents duplicate DMs."
+            description=f"**{len(members)} unverified guests**\n\n"
+                        "We're being proactive about onboarding and making sure existing guests haven't missed the RSN verification step. "
+                        "Please reach out individually with a friendly, one-time reminder about the additional Discord features verification unlocks. "
+                        "There is no obligation to verify or apply for clan membership.\n\n"
+                        "For personal outreach, direct guests to <#1533538493714792539>. "
+                        "If a guest requests verification assistance, their button below can send the prepared DM. "
+                        "Avoid repeat reminders or contacting anyone who declines."
         )
         view = discord.ui.View(timeout=None)
         with sqlite3.connect(DB_PATH) as conn:
@@ -582,7 +585,7 @@ class WOMBot(
             button.item.disabled = bool(statuses[m.id])
             view.add_item(button)
         if len(members)>25:
-            embed.add_field(name="Additional guests", value="Use /verificationreminder for guests not shown as buttons.", inline=False)
+            embed.add_field(name="Additional guests", value="For guests who request assistance and are not shown as buttons, use /verificationreminder.", inline=False)
         if len(chunks)>5:
             embed.add_field(name="Coverage", value="List truncated; contact Council for remaining accounts.", inline=False)
         if existing:
