@@ -18,7 +18,7 @@ REQUESTED = dt.datetime(2026,12,1,tzinfo=dt.timezone.utc)
 TITLE = "✦ Interested in Joining Novus?"
 FOOTER = "Novus Sync - Recruitment"
 MIN_REPOST_AGE = dt.timedelta(days=7)
-BURIAL_MESSAGES = 15  # Approximate a mobile scroll; only actual channel messages count.
+BURIAL_MESSAGES = 30  # Approximate a mobile scroll; only actual channel messages count.
 
 def is_recruitment(message,bot_id):
     if message.author.id != bot_id:
