@@ -521,8 +521,8 @@ class WOMBot(
                 and any(r.id in self.VERIFICATION_STAFF for r in interaction.user.roles))
 
     async def verification_review_post(self):
-        old_key = "novus_verification_staff_review_20261201_v2"
-        key = "novus_verification_staff_review_20261201_v3"
+        old_key = "novus_verification_staff_review_20261201_v3"
+        key = "novus_verification_staff_review_20261201_v4"
         with sqlite3.connect(DB_PATH) as conn:
             if conn.execute("SELECT 1 FROM bot_stats WHERE key=?", (key,)).fetchone():
                 return
@@ -554,12 +554,10 @@ class WOMBot(
         embed = discord.Embed(
             title=title, colour=discord.Colour.blue(),
             description=f"**{len(members)} unverified guests**\n\n"
-                        "We're being proactive about onboarding and making sure existing guests haven't missed the RSN verification step. "
-                        "Please reach out individually with a friendly, one-time reminder about the additional Discord features verification unlocks. "
-                        "There is no obligation to verify or apply for clan membership.\n\n"
-                        "For personal outreach, direct guests to <#1533538493714792539>. "
-                        "If a guest requests verification assistance, their button below can send the prepared DM. "
-                        "Avoid repeat reminders or contacting anyone who declines."
+                        "Help guests who may have missed RSN verification by reaching out individually with a friendly reminder. "
+                        "Verification unlocks more Discord features and does not require clan membership.\n\n"
+                        "Direct them to <#1533538493714792539>. Use the buttons for requested verification assistance only. "
+                        "No repeat reminders."
         )
         view = discord.ui.View(timeout=None)
         with sqlite3.connect(DB_PATH) as conn:
