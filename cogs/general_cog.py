@@ -185,7 +185,8 @@ class GeneralCog(commands.Cog):
             value=(
                 "`/rsn` • Verify or update your OSRS username.\n"
                 "`/notifyme` • Manage role-change DMs.\n"
-                "`!reqs` • Membership requirements and trial pathways."
+                "`!reqs` • Membership requirements and trial pathways.\n"
+                "<#1544747251983843349> • Trial Member progress."
             ),
             inline=False,
         )
