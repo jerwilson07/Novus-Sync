@@ -29,12 +29,13 @@ class WeightedPvMTests(unittest.TestCase):
         data=[self.entry(1,500,100),self.entry(2,2000,35),self.entry(3,250,50)]
         out=weighted_pvm_leaders(data,{1:11,2:22,3:11})
         self.assertEqual([r["member_id"] for r in out["top_pvmers"]],[11,22])
-        self.assertEqual(out["top_pvmers"][0]["score"],87.5)
+        self.assertEqual(out["top_pvmers"][0]["score"],81.25)
         self.assertEqual(out["top_pvmers"][0]["ehb"],150)
         self.assertEqual(out["top_pvmers"][0]["kc"],750)
         self.assertEqual(out["pvm_score_version"],PVM_SCORE_VERSION)
         card=monthly_pvm_card({**out,"top_raiders":[]})
         self.assertIn("150.0 EHB",card.fields[0].value)
+        self.assertIn("70% EHB • 30% KC",card.fields[0].value)
     def test_missing_ehb_or_alt_is_not_zero(self):
         out=weighted_pvm_leaders([self.entry(1,100,5),self.entry(2,300,None),self.entry(3,100,9)],{1:11,2:22,3:11,4:11})
         self.assertEqual(out["top_pvmers"],[])

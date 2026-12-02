@@ -29,7 +29,9 @@ STAFF_REPORT_RANKS = ((1532829195657285843,"founder"),(1532830356875513906,"coun
 DIARY = {"challenger","vanguard","paragon"}
 BOSSES = set("""abyssal_sire alchemical_hydra amoxliatl araxxor artio barrows_chests brutus bryophyta callisto calvarion cerberus chambers_of_xeric chambers_of_xeric_challenge_mode chaos_elemental chaos_fanatic commander_zilyana corporeal_beast crazy_archaeologist dagannoth_prime dagannoth_rex dagannoth_supreme deranged_archaeologist doom_of_mokhaiotl duke_sucellus general_graardor giant_mole grotesque_guardians hespori kalphite_queen king_black_dragon kraken kreearra kril_tsutsaroth lunar_chests mad_angel maggot_king mimic nex nightmare phosanis_nightmare obor phantom_muspah sarachnis scorpia scurrius shellbane_gryphon skotizo sol_heredit spindel tempoross the_gauntlet the_corrupted_gauntlet the_fractured_archive the_hueycoatl the_leviathan the_royal_titans the_whisperer theatre_of_blood theatre_of_blood_hard_mode thermonuclear_smoke_devil tombs_of_amascut tombs_of_amascut_expert tzkal_zuk tztok_jad vardorvis venenatis vetion vorkath wintertodt yama zalcano zulrah""".split())
 RAID_METRICS = dict(RAIDS + (("ToA Normal","tombs_of_amascut"),))
-PVM_SCORE_VERSION="ehb80-kc20-max-v1"
+PVM_SCORE_VERSION="ehb70-kc30-max-v2"
+EHB_WEIGHT=70
+KC_WEIGHT=30
 PVM_LEADER_TITLE="Top 10 PvMers • Activity Score"
 RAID_FAMILIES = {
     "CoX": ("chambers_of_xeric","chambers_of_xeric_challenge_mode"),
@@ -929,7 +931,7 @@ class CouncilAnalyticsCog(commands.Cog):
     async def backfill_monthly_pvm_leaders(self,guild,channel):
         """Add November leaders retroactively without altering original totals/charts."""
         key="2026-11"
-        revision="november-weighted-pvm-leaders-v6-2026-12-02"
+        revision="november-weighted-pvm-leaders-v7-2026-12-02"
         if getattr(self,"_november_leaders_confirmed",False):
             return
         saved=query("SELECT message_id,metrics_json FROM council_monthly_reports WHERE report_key=?",(key,))
@@ -1001,6 +1003,7 @@ class CouncilAnalyticsCog(commands.Cog):
             with closing(db()) as conn,conn:
                 conn.execute("UPDATE council_monthly_reports SET metrics_json=? WHERE report_key=?",(json.dumps(old),key))
                 conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
+            await self.publish_november_leader_highlight(guild,channel,confirmed,rankings)
             self._november_leaders_confirmed=True
             # Remove only this bot’s obsolete repair notices after success.
             for diagnostic_key,diagnostic_id in query("SELECT key,value FROM council_analytics_meta WHERE key LIKE 'november-pvm-diagnostic-%'"):
@@ -1014,6 +1017,51 @@ class CouncilAnalyticsCog(commands.Cog):
         finally:
             for file in files:
                 file.close()
+
+    async def publish_november_leader_highlight(self,guild,channel,report,rankings):
+        """One requested Council-only highlight; recover interrupted sends by marker."""
+        if self.council_channel(guild)!=channel:
+            raise RuntimeError("Council channel privacy changed")
+        key="november-2026-pvm-leader-highlight"
+        title="✦ November 2026 | PvM Leaders"
+        footer="Novus Sync - Council PvM Highlights • November 2026"
+        if not rankings.get("top_pvmers") or not rankings.get("top_raiders"):
+            raise RuntimeError("November highlight requires both verified rankings")
+        embed=monthly_pvm_card(rankings)
+        embed.title=title
+        embed.description=f"Monthly activity rankings • [Full Council report]({report.jump_url})"
+        embed.set_footer(text=footer)
+        saved=query("SELECT value FROM council_analytics_meta WHERE key=?",(key,))
+        def owned(msg):
+            return (msg.author.id==self.bot.user.id and len(msg.embeds)==1 and
+                    msg.embeds[0].title==title and msg.embeds[0].footer.text==footer)
+        msg=None
+        if saved:
+            try:
+                msg=await channel.fetch_message(int(saved[0][0]))
+            except discord.NotFound:
+                pass
+            if msg and not owned(msg):
+                raise RuntimeError("Council highlight identity mismatch")
+        if msg is None:
+            async for candidate in channel.history(limit=100):
+                if owned(candidate):
+                    msg=candidate
+                    break
+        if self.council_channel(guild)!=channel:
+            raise RuntimeError("Council channel privacy changed")
+        if msg is None:
+            msg=await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+        elif msg.embeds[0].to_dict()!=embed.to_dict():
+            msg=await msg.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+        confirmed=await channel.fetch_message(msg.id)
+        if (not owned(confirmed) or
+            [(f.name,f.value) for f in confirmed.embeds[0].fields]!=[(f.name,f.value) for f in embed.fields] or
+            confirmed.embeds[0].description!=embed.description):
+            raise RuntimeError("Council highlight readback mismatch")
+        with closing(db()) as conn,conn:
+            conn.execute("INSERT OR REPLACE INTO council_analytics_meta VALUES (?,?)",(key,str(confirmed.id)))
+        logger.info("Verified November Council PvM highlight message=%s",confirmed.id)
 
     async def revise_november_membership_dashboard(self,guild,channel):
         """Revise Membership and Member progression and omit Recruitment & trials."""
@@ -1335,7 +1383,7 @@ def weighted_pvm_leaders(gains,owners,limit=10):
     ranked=[]
     if max_ehb>0:
         for owner in positive:
-            score=round(80*ehb[owner]/max_ehb+(20*kc[owner]/max_kc if max_kc else 0),2)
+            score=round(EHB_WEIGHT*ehb[owner]/max_ehb+(KC_WEIGHT*kc[owner]/max_kc if max_kc else 0),2)
             ranked.append({"member_id":owner,"kc":kc[owner],"ehb":round(ehb[owner],2),"score":score})
         ranked.sort(key=lambda row:(-row["score"],-row["ehb"],-row["kc"],row["member_id"]))
         cutoff=ranked[min(limit,len(ranked))-1]["score"] if ranked and limit>0 else None
@@ -1378,7 +1426,7 @@ def monthly_pvm_card(metrics,backfill=False):
         if rows or (weighted and key=="top_pvmers"):
             value=lines(rows,weighted and key=="top_pvmers") if rows else "No comparable positive EHB gains available."
             if weighted and key=="top_pvmers":
-                note="\n-# 80% EHB • 20% KC | Monthly leader-relative score"
+                note=f"\n-# {EHB_WEIGHT}% EHB • {KC_WEIGHT}% KC | Monthly leader-relative score"
                 if len(value)+len(note)<=1022:
                     value+=note
             # Add visible breathing room without an extra empty field.
