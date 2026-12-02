@@ -28,9 +28,9 @@ ET = ZoneInfo("America/New_York")
 
 def rpp_pathway_notice(member_id,deadline):
     return (f"<@{member_id}> {check()} **Trial Pathway Updated**\n"
-            "You've been switched to the **Raid Prep Program (RPP)**. Existing KC and completed CAs carry over.\n"
+            "You've been switched to the **Raid Prep Program (RPP)**. Existing KC and completed CAs carry over.\n\n"
             f"**New deadline:** <t:{int(deadline.timestamp())}:D>\n\n"
-            f"{RPP_GUIDANCE} • {KC_GUIDANCE}")
+            + "\n".join((RPP_GUIDANCE+" • "+KC_GUIDANCE).split(" • ")))
 
 def db():
     return sqlite3.connect("wom_multi.db", timeout=5)
@@ -461,7 +461,7 @@ class TrialKCEligibilityCog(commands.Cog):
         """Edit the recorded transition notice, never resend an old announcement."""
         if not done or not hub_notice:
             return
-        key="sirgrotesque-rpp-command-references-v2"
+        key="sirgrotesque-rpp-command-references-v3"
         with closing(db()) as c,c:
             c.execute("CREATE TABLE IF NOT EXISTS trial_display_revisions (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
             if c.execute("SELECT 1 FROM trial_display_revisions WHERE key=?",(key,)).fetchone():
