@@ -167,14 +167,14 @@ def bind_novus_ui(client):
     _UI_CLIENT = client
 
 NOVUS_CHECK = "<a:neoncheck:1575270636455076010>"
-STATUS_X = "✖️"
+STATUS_X = "❌"
 STATUS_WARNING = "⚠️"
 _LEGACY_CHECKS = ("✅", "✔️", "✔", "✓", ":white_check_mark:", ":heavy_check_mark:", "<:Check:1154902522008445078>", ":Check:")
 
 def replace_status_marks(value):
     for mark in _LEGACY_CHECKS:
         value = value.replace(mark, NOVUS_CHECK)
-    for mark in ("❌", "✗", "✘", ":x:", ":heavy_multiplication_x:"):
+    for mark in ("✖️", "✖", "✗", "✘", ":x:", ":heavy_multiplication_x:"):
         value = value.replace(mark, STATUS_X)
     return value.replace(":warning:", STATUS_WARNING)
 
