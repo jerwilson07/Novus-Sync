@@ -33,6 +33,42 @@ from tenure_history import (
 logger = logging.getLogger("WOMBot")
 
 
+# Informational report labels are plain text so Discord mobile does not
+# need its local user cache to resolve a mention. IDs remain internal.
+def report_member_label(guild, member_id):
+    member = guild.get_member(int(member_id))
+    name = getattr(member, "display_name", None) if member else None
+    if not isinstance(name, str) or not name.strip():
+        name = f"Member …{str(member_id)[-6:]}"
+    return discord.utils.escape_mentions(discord.utils.escape_markdown(" ".join(name.split())))
+
+
+def render_promotion_names(value, guild):
+    # The raw staff report is retained for internal acknowledgement logic.
+    # Cap labels at the original mention length to preserve embed limits.
+    def label(match):
+        name = report_member_label(guild, match.group(1))
+        limit = len(match.group(0))
+        if len(name) > limit:
+            name = name[:limit - 1].rstrip("\\") + "…"
+        return name
+    return re.sub(r"<@!?(\d+)>", label, value)
+
+
+def mobile_staff_promotion_embed(embed, guild):
+    rendered = embed.copy()
+    for index, field in enumerate(rendered.fields):
+        if field.name.startswith(("Automatic Discord Tenure Promotions",
+                                  "In-Game Promotions Due Today",
+                                  "Overdue In-Game Promotions",
+                                  "Automatic Discord CA Promotions")):
+            rendered.set_field_at(index, name=field.name,
+                                  value=render_promotion_names(field.value, guild),
+                                  inline=field.inline)
+    return rendered
+
+
+
 # ============================================================
 # NOVUS CONFIGURATION
 # ============================================================
@@ -6441,7 +6477,11 @@ class TasksCog(commands.Cog):
                             if index is None:
                                 embed.add_field(name=field.name,value=field.value,inline=False)
                             else:
-                                lines = list(dict.fromkeys(field.value.splitlines()+embed.fields[index].value.splitlines()))
+                                old_value, new_value = field.value, embed.fields[index].value
+                                if prefix == "Automatic Discord Tenure Promotions (":
+                                    old_value = render_promotion_names(old_value, guild)
+                                    new_value = render_promotion_names(new_value, guild)
+                                lines = list(dict.fromkeys(old_value.splitlines()+new_value.splitlines()))
                                 embed.set_field_at(index,name=f"{prefix}{len(lines)})",value="\n".join(lines)[:1024],inline=False)
                         if any(f.name != "No Action Needed" for f in embed.fields):
                             for i in reversed(range(len(embed.fields))):
@@ -6449,9 +6489,9 @@ class TasksCog(commands.Cog):
                                     embed.remove_field(i)
                         if len(embed)>6000 or len(embed.fields)>25:
                             raise RuntimeError("Merged staff report exceeds Discord limits")
-                    sent_message = await existing.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+                    sent_message = await existing.edit(embed=mobile_staff_promotion_embed(embed, guild),allowed_mentions=discord.AllowedMentions.none())
                 else:
-                    sent_message = await log_channel.send(embed=embed)
+                    sent_message = await log_channel.send(embed=mobile_staff_promotion_embed(embed, guild), allowed_mentions=discord.AllowedMentions.none())
                 self._last_staff_report_message_ids[guild.id] = (
                     sent_message.id
                 )

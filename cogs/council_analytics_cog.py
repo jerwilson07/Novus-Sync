@@ -15,7 +15,7 @@ from urllib.parse import urlparse, unquote
 import discord
 from discord.ext import commands, tasks
 from common import has_novus_member_role, has_non_clan_role, find_primary_wom_membership
-from cogs.tasks_cog import build_wom_headers, get_membership_joined_at
+from cogs.tasks_cog import build_wom_headers, get_membership_joined_at, report_member_label
 from novus_roles import canonical_role_names, MOD_CHAT_ID, STAFF_IDS
 from cogs.application_cog import GUILD, TEST_CHANNEL, RAIDS, PATHWAYS
 
@@ -705,7 +705,7 @@ class CouncilAnalyticsCog(commands.Cog):
                 return
         embed,metrics,chart_data=await self.build(guild,start,end,key,lifetime,preview=preview)
         images=await asyncio.to_thread(render_dashboards,chart_data)
-        embed,chart_embeds,files=dashboard_message(embed,images,chart_data)
+        embed,chart_embeds,files=dashboard_message(embed,images,chart_data,guild=guild)
         if self.council_channel(guild)!=channel:
             raise RuntimeError("Council channel privacy changed")
         message=await channel.send(embeds=[embed]+chart_embeds,files=files,allowed_mentions=discord.AllowedMentions.none())
@@ -727,7 +727,7 @@ class CouncilAnalyticsCog(commands.Cog):
         end=now()
         embed,metrics,data=await self.build(guild,month_start(end),end,key,preview=True)
         images=await asyncio.to_thread(render_dashboards,data)
-        embed,cards,files=dashboard_message(embed,images,data)
+        embed,cards,files=dashboard_message(embed,images,data,guild=guild)
         if self.council_channel(guild)!=channel:
             raise RuntimeError("Council privacy changed")
         try:
@@ -779,7 +779,7 @@ class CouncilAnalyticsCog(commands.Cog):
                 end=dt.datetime(2026,12,1,tzinfo=ET)
                 rebuilt,_,data=await self.build(guild,previous_month(end),end,key)
                 images=await asyncio.to_thread(render_dashboards,data)
-                _,cards,files=dashboard_message(rebuilt,images,data)
+                _,cards,files=dashboard_message(rebuilt,images,data,guild=guild)
                 logger.warning("Original dashboard files missing; regenerated November reporting window")
             if not cards or len(cards)!=len(files):
                 raise RuntimeError("Dashboard image count mismatch")
@@ -968,7 +968,7 @@ class CouncilAnalyticsCog(commands.Cog):
         if not rankings.get("coverage_accounts"):
             raise RuntimeError("No comparable monthly WOM account coverage")
         remove_monthly_pvm_fields(summary)
-        leader=monthly_pvm_card(rankings,backfill=True)
+        leader=monthly_pvm_card(rankings,backfill=True,guild=guild)
         if leader is None:
             raise RuntimeError("No positive monthly PvM gains")
         # Preserve computed rankings even if a Discord edit or readback fails.
@@ -1041,7 +1041,7 @@ class CouncilAnalyticsCog(commands.Cog):
         footer="Novus Sync - PvM Highlights • November 2026"
         if not rankings.get("top_pvmers") or not rankings.get("top_raiders"):
             raise RuntimeError("November highlight requires both verified rankings")
-        embed=monthly_pvm_card(rankings)
+        embed=monthly_pvm_card(rankings,guild=guild)
         embed.title=title
         embed.description="Monthly activity rankings"
         embed.set_footer(text=footer)
@@ -1418,7 +1418,7 @@ def remove_monthly_pvm_fields(embed):
         if embed.fields[i].name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained",PVM_LEADER_TITLE,"Top Raiders • Monthly KC","Top 10 Raiders • Monthly KC","Monthly PvM coverage"):
             embed.remove_field(i)
 
-def monthly_pvm_card(metrics,backfill=False):
+def monthly_pvm_card(metrics,backfill=False,guild=None):
     embed=discord.Embed(title="Monthly PvM Leaders",color=discord.Color.blurple())
     weighted=metrics.get("pvm_score_version")==PVM_SCORE_VERSION
     def lines(rows,composite=False):
@@ -1430,10 +1430,11 @@ def monthly_pvm_card(metrics,backfill=False):
             if value!=last:
                 rank=i+1
                 last=value
+            name=report_member_label(guild,row["member_id"]) if guild is not None else f"<@{row['member_id']}>"
             if composite:
-                result.append(f"**{rank}.** <@{row['member_id']}> • **{row['score']:.2f}** • {row['ehb']:,.1f} EHB • {row['kc']:,} KC")
+                result.append(f"**{rank}.** {name} • **{row['score']:.2f}** • {row['ehb']:,.1f} EHB • {row['kc']:,} KC")
             else:
-                result.append(f"**{rank}.** <@{row['member_id']}> • **{row['kc']:,} KC**")
+                result.append(f"**{rank}.** {name} • **{row['kc']:,} KC**")
         value="\n".join(result)
         return value if len(value)<=1024 else value[:1000].rsplit("\n",1)[0]+"\nAdditional tied members not shown."
     for field,key in (((PVM_LEADER_TITLE if weighted else "Top 10 PvMers • Monthly KC gained"),"top_pvmers"),("Top 10 Raiders • Monthly KC","top_raiders")):
@@ -1456,7 +1457,7 @@ def place_monthly_pvm_card(cards,files,leader):
     index=next((i for i,f in enumerate(files) if f.filename.startswith("novus-pvm-")),len(cards))
     return cards[:index]+[leader]+cards[index:]
 
-def dashboard_message(embed,images,d):
+def dashboard_message(embed,images,d,guild=None):
     rp=d.get("runeprofile",{})
     m=d["metrics"]
     embed.clear_fields()
@@ -1465,7 +1466,7 @@ def dashboard_message(embed,images,d):
     if m.get("pvm_engagement_rate") is not None:embed.add_field(name="PvM engagement",value=f'{m["pvm_engagement_rate"]:.1f}% ({d["engaged"]}/{d["measured"]})',inline=True)
     if m.get("pvm_top10_share") is not None:embed.add_field(name="Top 10 share of gains",value=f'{m["pvm_top10_share"]:.1f}%',inline=True)
     if rp.get("ca_count"):embed.add_field(name="Verified CA profiles",value=f'{rp["ca_count"]}/{rp["main_count"]}',inline=True)
-    leader=monthly_pvm_card(m) if not d["lifetime"] and not d.get("preview") else None
+    leader=monthly_pvm_card(m,guild=guild) if not d["lifetime"] and not d.get("preview") else None
     charts=[];files=[]
     for name,img in images:
         filename=f"novus-{name}-v3.png"
