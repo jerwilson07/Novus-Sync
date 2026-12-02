@@ -12,7 +12,7 @@ from contextlib import closing
 from urllib.parse import quote, unquote, urlsplit
 
 import discord
-from novus_logging import check, notice, LoggedView
+from novus_logging import check, notice, LoggedView, STATUS_X, STATUS_WARNING
 from cogs.ticket_access_cog import MEE6_ID, ticket_open_state
 from cogs.ticket_introduction import metadata
 from discord.ext import commands, tasks
@@ -205,6 +205,7 @@ def application_submission_line(*embeds):
 def space_application_embeds(eligibility, details):
     """Idempotent layout-only polish; keep data, colors and image references."""
     spacer="\n\u200b"
+    # Keep the original evidence and approval state while compacting old cards.
     # A successful WOM GET already supplies a dated snapshot; a failed POST
     # refresh is not a missing-data warning. Preserve genuinely unavailable data.
     for i in reversed(range(len(eligibility.fields))):
@@ -216,18 +217,41 @@ def space_application_embeds(eligibility, details):
             eligibility.remove_field(i)
         elif field.name=="Data Status":
             lines=[line for line in field.value.splitlines() if line.strip() and line.strip()!="Saved WOM snapshot • update unconfirmed."]
+            dated=[line for line in lines if line.startswith("WOM: ")]
+            if dated and dated[0] not in ("WOM: Unavailable","WOM: Unknown"):
+                base=(eligibility.footer.text or "Novus Sync - Eligibility Review").split(" | WOM:",1)[0]
+                eligibility.set_footer(text=base+" | "+dated[0],icon_url=eligibility.footer.icon_url)
+                lines=[line for line in lines if line not in dated]
             if lines:
                 eligibility.set_field_at(i,name=field.name,value="\n".join(lines),inline=False)
             else:
                 eligibility.remove_field(i)
+        elif field.name=="Raid Trial Reference":
+            # Zero clears contribute no positive evidence; unknown remains
+            # distinguishable from zero in the underlying WOM snapshot.
+            lines=[line for line in field.value.splitlines()
+                   if re.fullmatch(r"\*\*[^*]+:\*\* [\d,]+ KC",line.strip())
+                   and int(re.search(r"([\d,]+) KC$",line.strip()).group(1).replace(",",""))>0]
+            if lines:
+                eligibility.set_field_at(i,name=field.name,value="\n".join(lines),inline=False)
+            else:
+                eligibility.remove_field(i)
+        elif field.name=="Pathway Assessment" and "**Suggested:** RPP (no raid KC)" in field.value:
+            # Only compact the old explicitly novice recommendation; never infer
+            # a missing observation or reclassify an assigned Trial pathway.
+            lines=field.value.splitlines()
+            lines=[line for line in lines if not line.startswith(("**Direct Entry:**","**KC:**","**KC / RPP Trial:**","**Raid Trial:**"))]
+            lines=[line.replace("**Suggested:** RPP (no raid KC)","**Recommended:** Raid Prep Program (no recorded raid KC)") for line in lines]
+            lines.insert(1,"**Trial duration:** "+str(TRIAL_MONTHS)+" month")
+            eligibility.set_field_at(i,name=field.name,value="\n".join(lines),inline=False)
     for i, field in enumerate(eligibility.fields):
         if field.name=="Application Status":
             if i>0:
                 prior=eligibility.fields[i-1]
-                # A braille blank is a non-trimmable visual spacer on Discord mobile.
+                # Native embed spacing is sufficient between these fields.
                 prior_value=prior.value.removesuffix(spacer).removesuffix("\n\u2800")
-                if len(prior_value)+2<=1024:
-                    eligibility.set_field_at(i-1,name=prior.name,value=prior_value+"\n\u2800",inline=prior.inline)
+                if prior_value!=prior.value:
+                    eligibility.set_field_at(i-1,name=prior.name,value=prior_value,inline=prior.inline)
             value=field.value.replace("**KC requirement met** (200+ raid KC)","**KC requirement met** • 200+ KC").replace("**KC requirement met** (100+ raid KC + Inferno/Colosseum)","**KC requirement met** • 100+ KC + Inferno/Colosseum")
             lines=value.splitlines()
             if not details and not any("**Application submitted**" in line or "**Application resubmitted**" in line or "Application pending" in line or "approval** complete" in line or "approval complete**" in line for line in lines):
@@ -247,8 +271,8 @@ def space_application_embeds(eligibility, details):
         detail.set_footer(text="Novus Sync - Application")
         for i, field in enumerate(detail.fields):
             base=field.value.removesuffix(spacer).removesuffix("\n\u2800")
-            if len(base)+2<=1024:
-                detail.set_field_at(i,name=field.name,value=base+"\n\u2800",inline=field.inline)
+            if base!=field.value:
+                detail.set_field_at(i,name=field.name,value=base,inline=field.inline)
     return [eligibility,*details]
 
 
@@ -523,21 +547,26 @@ def applicant_ca_context(values, evidence):
         comparison="**KC:** Unverified"
     rpp_kc=(f"{kc_remaining}{'+' if known<len(progress['kc']) else ''} baseline KC remaining" if known else "KC unverified")
     rpp_ca=f"{ca_remaining} CAs not confirmed" if status=="verified" else "CAs unverified"
-    comparison+=f"\n**RPP:** {rpp_kc} • {rpp_ca}"
+    rpp_comparison=f"**RPP:** {rpp_kc} • {rpp_ca}"
     # Advisory heuristics only; never grant membership or waive requirements.
     # Unranked metrics may be missing even on experienced accounts.
     trial_bosses=[label for label,key in TRIAL_REFERENCE
                  if type(values.get(key)) is int and values[key]>0]
     advanced_ca=status=="verified" and evidence.get("tier") in ("Elite","Master","Grandmaster")
+    cape_tiers=cape_experience(values)
+    repeated_capes=[label for label,key in EXTRAS if cape_tiers[key]["tier"] in ("advanced","proficient")]
+    novice=raid_known and raid_total==0 and not cape and not trial_bosses and not advanced_ca
     rpp_complete=status=="verified" and progress["ca_completed"]==progress["ca_total"] and met==len(progress["kc"])
     rpp_progressed=progress["ca_completed"]>=4 or met+ranges>=5
-    if observed_raid and remaining<=20:
+    if novice and not rpp_complete:
+        guide="**Recommended:** Raid Prep Program (no recorded raid KC)"
+    elif observed_raid and remaining<=20:
         guide="**Suggested:** KC pathway" if raid_known and cape_known else "**Consider:** KC pathway (verify missing KC)"
     elif rpp_complete:
         guide="**Suggested:** RPP (automated benchmarks met; proof and staff approval required)"
     elif rpp_progressed and known==len(progress["kc"]) and observed_raid and kc_remaining<remaining and (not advanced_ca or not (raid_total or trial_bosses or cape)):
         guide="**Consider:** RPP (existing progress)"
-    elif (advanced_ca and (raid_total>0 or trial_bosses or cape)) or (raid_total>0 and trial_bosses):
+    elif (advanced_ca and (raid_total>0 or trial_bosses or cape)) or (raid_total>0 and trial_bosses) or repeated_capes:
         guide="**Consider:** Raid Trial (staff discretion)"
         if progress["ca_completed"]>=6 and met+ranges>=6:
             guide="**Consider:** RPP or Raid Trial (staff discretion)"
@@ -545,17 +574,24 @@ def applicant_ca_context(values, evidence):
             guide+=" • "+", ".join(trial_bosses)
         elif advanced_ca:
             guide+=" • "+evidence["tier"]+" CA"
+        if repeated_capes:
+            guide+=" • repeated "+" / ".join(repeated_capes)+" clears"
     elif rpp_progressed:
         guide="**Consider:** RPP (existing progress)"
     elif raid_known and raid_total==0:
-        guide="**Suggested:** RPP (no raid KC)"
+        guide="**Consider:** RPP (no recorded raid KC; review other experience)"
     elif observed_raid and raid_total>0 and known==len(progress["kc"]) and kc_remaining<remaining:
         guide="**Consider:** RPP"
     elif not (observed_raid or known or trial_bosses or cape or status=="verified"):
         guide="**Recommendation:** Insufficient data"
     else:
         guide="**Recommendation:** Staff review"
-    guide=comparison+"\n"+guide
+    # Show only relevant next-step comparisons, not every pathway by default.
+    # Preserve staff discretion and do not convert missing data to failures.
+    if "RPP" in guide or "Raid Prep Program" in guide:
+        guide+="\n"+rpp_comparison
+    if "KC pathway" in guide or "Staff review" in guide:
+        guide+="\n"+comparison
     return ca,guide
 
 def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=None, logo_url=None, applicant_id=None):
@@ -570,17 +606,17 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     target = ALTERNATE_RAID_KC if special and not standard else STANDARD_RAID_KC
     qualified = standard or alternative
     uncertain = not qualified and (incomplete or (total >= ALTERNATE_RAID_KC and special_unknown))
-    total_indicator = f"{check()} " if qualified else ("" if uncertain else "✖️ ")
+    total_indicator = f"{check()} " if qualified else (f"{STATUS_WARNING} " if uncertain else f"{STATUS_X} ")
     vouch_ready = trial is not None and trial["count"] is not None and trial["count"] >= REQUIRED_VOUCHES
     if standard or alternative:
         pathway = "200+ KC" if standard else "100+ KC + Inferno/Colosseum"
         result = f"{check()} **KC requirement met** • {pathway}"
         color = discord.Color.green()
     elif uncertain:
-        result = "**KC assessment incomplete**"
+        result = f"{STATUS_WARNING} **KC assessment incomplete**"
         color = discord.Color.gold()
     else:
-        result = "✖️ **KC thresholds not met**"
+        result = f"{STATUS_X} **KC thresholds not met**"
         color = discord.Color.gold()
 
     if vouch_ready and not qualified:
@@ -610,7 +646,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         f"**{label}:** {fmt(key)}" + (" KC" if values.get(key) is not None else "")
         for label, key in EXTRAS
     )
-    embed.add_field(name="\u200b", value=solo_rows, inline=False)
+    embed.description += "\n"+solo_rows
     embed.add_field(
         name="Application Status",
         value=f"{result}\n{gear_status(reviewer_id)}\n▫️ Staff approval pending",
@@ -618,7 +654,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     )
     if trial is not None:
         def pathway_status(passed, unknown=False):
-            return f"{check()}" if passed else ("Pending verification" if unknown else "✖️")
+            return f"{check()}" if passed else (f"{STATUS_WARNING} Pending verification" if unknown else STATUS_X)
         count = trial["count"]
         vouches = "Not verified / assigned" if count is None else f"{(check()+' ') if vouch_ready else ''}{count}/{REQUIRED_VOUCHES} unique vouches"
         graduation = (
@@ -632,22 +668,36 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         embed.add_field(name="Trial Member Graduation", value=graduation, inline=False)
     if not qualified:
         ca_text,guide=applicant_ca_context(values,payload.get("runeprofile"))
-        embed.add_field(name="Combat Achievements & RPP",value=ca_text,inline=False)
-        direct = "Unverified" if uncertain else "Not met"
-        assessment = f"**Direct Entry:** {direct}\n{guide}"
+        active_pathway=trial.get("pathway") if trial else None
+        recommendation=guide.splitlines()[0]
+        rpp_relevant=active_pathway=="rpp" or "RPP" in recommendation or "Raid Prep Program" in recommendation
+        raid_trial_relevant=active_pathway=="raidtrial" or "Raid Trial" in recommendation
+        if rpp_relevant:
+            embed.add_field(name="Combat Achievements & RPP",value=ca_text,inline=False)
+        else:
+            # The detailed RPP checklist is only relevant to a possible or active RPP.
+            ca_summary="\n".join(line for line in ca_text.splitlines() if not line.startswith(("**RPP CAs:**","**RPP KC:**")))
+            embed.add_field(name="Combat Achievements",value=ca_summary,inline=False)
+        assessment=guide
         if trial is None:
-            assessment += f"\n**KC / RPP Trial:** {TRIAL_MONTHS} month\n**Raid Trial:** {REQUIRED_VOUCHES} vouches / {RAID_TRIAL_DAYS//7} weeks"
-        if trial and trial.get("pathway") in PATHWAY_NAMES:
-            assessment += f"\n**Current pathway:** {PATHWAY_NAMES[trial['pathway']]}"
+            if rpp_relevant or "KC pathway" in recommendation:
+                assessment+=f"\n**Trial duration:** {TRIAL_MONTHS} month"
+            if raid_trial_relevant:
+                assessment+=f"\n**Raid Trial:** {REQUIRED_VOUCHES} vouches / {RAID_TRIAL_DAYS//7} weeks"
+        if active_pathway in PATHWAY_NAMES:
+            assessment = f"**Current pathway:** {PATHWAY_NAMES[active_pathway]}\n"+assessment
         assessment += "\n-# Suggestions require staff confirmation."
         embed.add_field(name="Pathway Assessment",value=assessment,inline=False)
-        embed.add_field(name="Useful Commands",value=applicant_guidance(guide,active_pathway=trial.get("pathway") if trial else None),inline=False)
+        # Commands follow the recommendation/assigned pathway, not incidental comparisons.
+        command_hint=recommendation.replace("Raid Prep Program","RPP")
+        embed.add_field(name="Useful Commands",value=applicant_guidance(command_hint,active_pathway=active_pathway),inline=False)
     if not qualified and trial is None:
         trial_rows = "\n".join(
-            f"**{label}:** {fmt(key)}" + (" KC" if values.get(key) is not None else "")
-            for label, key in TRIAL_REFERENCE
+            f"**{label}:** {fmt(key)} KC"
+            for label, key in TRIAL_REFERENCE if type(values.get(key)) is int and values[key]>0
         )
-        embed.add_field(name="Raid Trial Reference", value=trial_rows, inline=False)
+        if trial_rows:
+            embed.add_field(name="Raid Trial Reference", value=trial_rows, inline=False)
     timestamp = payload.get("snapshot")
     if timestamp:
         try:
@@ -2213,8 +2263,8 @@ class ApplicationCog(commands.Cog):
                             await report.edit(embed=desired,allowed_mentions=discord.AllowedMentions.none())
                             confirmed=await channel.fetch_message(report_id)
                             status_index=next(i for i,f in enumerate(confirmed.embeds[0].fields) if f.name=="Application Status")
-                            if status_index==0 or not confirmed.embeds[0].fields[status_index-1].value.endswith("\u2800"):
-                                raise RuntimeError("Application spacing readback mismatch")
+                            if confirmed.embeds[0].fields[status_index].name!="Application Status":
+                                raise RuntimeError("Application layout readback mismatch")
                             logger.info("Application eligibility spacing revised in place channel=%s report=%s",channel_id,report_id)
                         self.layout_reconciled.add((channel_id,report_id))
                     buttons = {getattr(child, "custom_id", None): child for action_row in report.components for child in action_row.children}
