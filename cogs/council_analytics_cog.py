@@ -16,7 +16,7 @@ import discord
 from discord.ext import commands, tasks
 from common import has_novus_member_role, has_non_clan_role, find_primary_wom_membership
 from cogs.tasks_cog import build_wom_headers, get_membership_joined_at
-from novus_roles import canonical_role_names
+from novus_roles import canonical_role_names, MOD_CHAT_ID, STAFF_IDS
 from cogs.application_cog import GUILD, TEST_CHANNEL, RAIDS, PATHWAYS
 
 logger = logging.getLogger("WOMBot")
@@ -257,6 +257,19 @@ class CouncilAnalyticsCog(commands.Cog):
             if isinstance(target,discord.Member) and not target.bot and overwrite.view_channel is True and not any(r.id in COUNCIL for r in target.roles) and not target.guild_permissions.administrator:
                 return None
         return channel
+    def mod_highlight_channel(self,guild):
+        channel=guild.get_channel(MOD_CHAT_ID)
+        if (not isinstance(channel,discord.TextChannel) or channel.name.casefold()!="mod-chat"
+                or not guild.chunked or not guild.me or channel.permissions_for(guild.default_role).view_channel):
+            return None
+        perms=channel.permissions_for(guild.me)
+        if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
+            return None
+        for member in guild.members:
+            if not member.bot and not member.guild_permissions.administrator and not any(r.id in STAFF_IDS for r in member.roles) and channel.permissions_for(member).view_channel:
+                return None
+        return channel
+
     def roster(self,guild):
         return {m.id:m for m in guild.members if full(m)}
     def capture(self,guild):
@@ -1003,7 +1016,7 @@ class CouncilAnalyticsCog(commands.Cog):
             with closing(db()) as conn,conn:
                 conn.execute("UPDATE council_monthly_reports SET metrics_json=? WHERE report_key=?",(json.dumps(old),key))
                 conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
-            await self.publish_november_leader_highlight(guild,channel,confirmed,rankings)
+            await self.publish_november_leader_highlight(guild,rankings)
             self._november_leaders_confirmed=True
             # Remove only this bot’s obsolete repair notices after success.
             for diagnostic_key,diagnostic_id in query("SELECT key,value FROM council_analytics_meta WHERE key LIKE 'november-pvm-diagnostic-%'"):
@@ -1018,18 +1031,19 @@ class CouncilAnalyticsCog(commands.Cog):
             for file in files:
                 file.close()
 
-    async def publish_november_leader_highlight(self,guild,channel,report,rankings):
-        """One requested Council-only highlight; recover interrupted sends by marker."""
-        if self.council_channel(guild)!=channel:
-            raise RuntimeError("Council channel privacy changed")
-        key="november-2026-pvm-leader-highlight"
+    async def publish_november_leader_highlight(self,guild,rankings):
+        """One requested mod-chat highlight. Never recreate the deleted Council highlight."""
+        channel=self.mod_highlight_channel(guild)
+        if channel is None:
+            raise RuntimeError("Mod-chat highlight privacy or permissions unavailable")
+        key="november-2026-pvm-leader-highlight-mod-chat"
         title="✦ November 2026 | PvM Leaders"
-        footer="Novus Sync - Council PvM Highlights • November 2026"
+        footer="Novus Sync - PvM Highlights • November 2026"
         if not rankings.get("top_pvmers") or not rankings.get("top_raiders"):
             raise RuntimeError("November highlight requires both verified rankings")
         embed=monthly_pvm_card(rankings)
         embed.title=title
-        embed.description=f"Monthly activity rankings • [Full Council report]({report.jump_url})"
+        embed.description="Monthly activity rankings"
         embed.set_footer(text=footer)
         saved=query("SELECT value FROM council_analytics_meta WHERE key=?",(key,))
         def owned(msg):
@@ -1040,16 +1054,17 @@ class CouncilAnalyticsCog(commands.Cog):
             try:
                 msg=await channel.fetch_message(int(saved[0][0]))
             except discord.NotFound:
-                pass
+                # A confirmed post intentionally removed by staff must not be recreated.
+                return
             if msg and not owned(msg):
-                raise RuntimeError("Council highlight identity mismatch")
+                raise RuntimeError("Mod-chat highlight identity mismatch")
         if msg is None:
             async for candidate in channel.history(limit=100):
                 if owned(candidate):
                     msg=candidate
                     break
-        if self.council_channel(guild)!=channel:
-            raise RuntimeError("Council channel privacy changed")
+        if self.mod_highlight_channel(guild)!=channel:
+            raise RuntimeError("Mod-chat highlight privacy changed")
         if msg is None:
             msg=await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
         elif msg.embeds[0].to_dict()!=embed.to_dict():
@@ -1058,10 +1073,10 @@ class CouncilAnalyticsCog(commands.Cog):
         if (not owned(confirmed) or
             [(f.name,f.value) for f in confirmed.embeds[0].fields]!=[(f.name,f.value) for f in embed.fields] or
             confirmed.embeds[0].description!=embed.description):
-            raise RuntimeError("Council highlight readback mismatch")
+            raise RuntimeError("Mod-chat highlight readback mismatch")
         with closing(db()) as conn,conn:
             conn.execute("INSERT OR REPLACE INTO council_analytics_meta VALUES (?,?)",(key,str(confirmed.id)))
-        logger.info("Verified November Council PvM highlight message=%s",confirmed.id)
+        logger.info("Verified November mod-chat PvM highlight message=%s",confirmed.id)
 
     async def revise_november_membership_dashboard(self,guild,channel):
         """Revise Membership and Member progression and omit Recruitment & trials."""
