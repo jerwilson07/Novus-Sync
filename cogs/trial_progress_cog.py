@@ -23,8 +23,6 @@ ET=ZoneInfo("America/New_York")
 logger=logging.getLogger("WOMBot")
 LINK="https://discord.com/channels/1532817291048124466/1537889319220551753/1577123551306186765"
 TITLE="✦ Novus Trial Member Progress"
-MIN_REPOST_AGE=dt.timedelta(days=7)
-BURIAL_MESSAGES=30
 REVIEW_LINK=f"[**Apply for Full Membership**]({LINK})"
 OLD_REVIEW_LINK=f"[**Apply for Staff Review**]({LINK})"
 
@@ -43,12 +41,24 @@ def due(now):
     local=now.astimezone(ET)
     return local.weekday() in (3,6) and local.hour>=14
 
-def repost_due(created,now,newer_messages):
-    return now-created>=MIN_REPOST_AGE and newer_messages>=BURIAL_MESSAGES
+def scheduled_replacement(scheduled,force,delivered,current_id):
+    return bool(scheduled and not force and current_id is not None and
+                (not delivered or delivered[0]!=current_id))
 
 def report_footer(day):
     date=dt.date.fromisoformat(day)
-    return f"-# {date:%B} {date.day}, {date.year}"
+    return f"-# Last updated: {date:%B} {date.day}, {date.year}"
+
+async def ensure_report_pin(hub,msg,bot_id):
+    """Confirm exact report identity and pin before allowing retirement."""
+    if msg.author.id!=bot_id or not msg.content.startswith(f"## {TITLE}\n"):
+        return False
+    if not msg.pinned:
+        await msg.pin(reason="Keep current Novus trial progress accessible")
+    confirmed=await hub.fetch_message(msg.id)
+    return (confirmed.author.id==bot_id and confirmed.content.startswith(f"## {TITLE}\n")
+            and confirmed.pinned)
+
 
 def legacy_marker(day):
     return f"Novus Membership • WOM + RuneProfile • {day}"
@@ -360,8 +370,6 @@ class TrialProgressCog(commands.Cog):
     async def _publish(self, force=False):
         now=dt.datetime.now(dt.timezone.utc)
         scheduled=due(now)
-        if not scheduled and not force:
-            return
         day=now.astimezone(ET).date().isoformat()
         try:
             with closing(db()) as c:
@@ -395,11 +403,15 @@ class TrialProgressCog(commands.Cog):
                         if current and current[0]!=candidate.id:
                             c.execute("INSERT OR IGNORE INTO trial_progress_retired VALUES (?)",(current[0],))
                         c.execute("INSERT OR REPLACE INTO trial_progress_current VALUES (1,?)",(candidate.id,))
-                        if scheduled and report_footer(day) in candidate.content:
+                        if scheduled and candidate.created_at.astimezone(ET).date().isoformat()==day and candidate.created_at.astimezone(ET).hour>=14:
                             c.execute("INSERT OR REPLACE INTO trial_progress_deliveries VALUES (?,?)",(day,candidate.id))
                             delivered=(candidate.id,)
                     existing=candidate
                     break
+            # Pin repair runs every ten minutes, even outside report days.
+            # Retire old reports only after the current report is verified pinned.
+            if existing and not await ensure_report_pin(hub,existing,self.bot.user.id):
+                return False
             # Retry cleanup only for previously confirmed replacements.
             with closing(db()) as c:
                 retired=c.execute("SELECT message_id FROM trial_progress_retired").fetchall()
@@ -419,14 +431,14 @@ class TrialProgressCog(commands.Cog):
                     continue
                 with closing(db()) as c,c:
                     c.execute("DELETE FROM trial_progress_retired WHERE message_id=?",(mid,))
+            if not scheduled and not force:
+                return True
             if not force and delivered and existing and delivered[0]==existing.id:
                 return True
             replace=None
-            if existing and scheduled and not force and now-existing.created_at>=MIN_REPOST_AGE:
-                newer=[m async for m in hub.history(limit=BURIAL_MESSAGES,after=existing,oldest_first=False)]
-                if repost_due(existing.created_at,now,len(newer)):
-                    replace=existing
-                    existing=None
+            if existing and scheduled_replacement(scheduled,force,delivered,existing.id):
+                replace=existing
+                existing=None
             roles=[guild.get_role(r) for r in (COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID)]
             if any(r is None for r in roles):
                 logger.warning("Trial progress staff role mapping unavailable")
@@ -442,10 +454,6 @@ class TrialProgressCog(commands.Cog):
             if len(trial_roles)!=1:
                 return
             members=[m for m in trial_roles[0].members if not m.bot and is_trial(m)]
-            if not members and existing is None and replace is None:
-                return True
-            if not members and replace:
-                existing,replace=replace,None
             footer=report_footer(day)
             sections={k:[] for k in ("kc","rpp","raidtrial","unknown")}
             snapshots=[]
@@ -470,10 +478,6 @@ class TrialProgressCog(commands.Cog):
             if failures:
                 logger.warning("Trial progress report withheld: %s member checks failed; will retry",failures)
                 return
-            if not verified_members and existing is None and replace is None:
-                return True
-            if not verified_members and replace:
-                existing,replace=replace,None
             headings={**PATHWAY_NAMES,"unknown":"Pending Classification"}
             content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"
             if not verified_members:
@@ -518,6 +522,9 @@ class TrialProgressCog(commands.Cog):
                 c.executemany("INSERT OR REPLACE INTO trial_progress_ca VALUES (?,?)",snapshots)
                 if replace and replace.id!=msg.id:
                     c.execute("INSERT OR IGNORE INTO trial_progress_retired VALUES (?)",(replace.id,))
+            if not await ensure_report_pin(hub,confirmed,self.bot.user.id):
+                logger.warning("Trial report pin unverified; retaining previous report")
+                return False
             if replace and replace.id!=msg.id:
                 try:
                     await replace.delete()
