@@ -205,6 +205,8 @@ def application_submission_line(*embeds):
 def space_application_embeds(eligibility, details):
     """Idempotent layout-only polish; keep data, colors and image references."""
     spacer="\n\u200b"
+    # Compact legacy cape fields and use a visible red failure mark.
+    eligibility.description=(eligibility.description or "").replace("✖️","❌")
     # Keep the original evidence and approval state while compacting old cards.
     # A successful WOM GET already supplies a dated snapshot; a failed POST
     # refresh is not a missing-data warning. Preserve genuinely unavailable data.
@@ -214,6 +216,11 @@ def space_application_embeds(eligibility, details):
             # Render the monospace breakdown immediately below Total Raid KC.
             if field.value not in (eligibility.description or ""):
                 eligibility.description=(eligibility.description or "").rstrip()+"\n"+field.value
+            eligibility.remove_field(i)
+        elif field.name=="\u200b" and re.fullmatch(r"\*\*Inferno:\*\* (?:[\d,]+ KC|N/A)\n\*\*Colosseum:\*\* (?:[\d,]+ KC|N/A)(?:\n[\u200b\u2800])?",field.value):
+            solo=field.value.removesuffix("\n\u200b").removesuffix("\n\u2800")
+            if solo not in (eligibility.description or ""):
+                eligibility.description=(eligibility.description or "").rstrip()+"\n"+solo
             eligibility.remove_field(i)
         elif field.name=="Data Status":
             lines=[line for line in field.value.splitlines() if line.strip() and line.strip()!="Saved WOM snapshot • update unconfirmed."]
@@ -236,14 +243,21 @@ def space_application_embeds(eligibility, details):
                 eligibility.set_field_at(i,name=field.name,value="\n".join(lines),inline=False)
             else:
                 eligibility.remove_field(i)
-        elif field.name=="Pathway Assessment" and "**Suggested:** RPP (no raid KC)" in field.value:
+        elif field.name=="Pathway Assessment":
             # Only compact the old explicitly novice recommendation; never infer
             # a missing observation or reclassify an assigned Trial pathway.
             lines=field.value.splitlines()
-            lines=[line for line in lines if not line.startswith(("**Direct Entry:**","**KC:**","**KC / RPP Trial:**","**Raid Trial:**"))]
-            lines=[line.replace("**Suggested:** RPP (no raid KC)","**Recommended:** Raid Prep Program (no recorded raid KC)") for line in lines]
-            lines.insert(1,"**Trial duration:** "+str(TRIAL_MONTHS)+" month")
+            if "**Suggested:** RPP (no raid KC)" in field.value:
+                lines=[line for line in lines if not line.startswith(("**Direct Entry:**","**KC:**","**KC / RPP Trial:**","**Raid Trial:**"))]
+                lines=[line.replace("**Suggested:** RPP (no raid KC)","**Recommended:** Raid Prep Program (no recorded raid KC)") for line in lines]
+                if not any(line.startswith("**Trial duration:**") for line in lines):
+                    lines.append("**Trial duration:** "+str(TRIAL_MONTHS)+" month")
+            assigned=[line for line in lines if line.startswith("**Current pathway:**")]
+            rec=[line for line in lines if line.startswith(("**Recommended:**","**Suggested:**","**Consider:**","**Recommendation:**"))]
+            lines=assigned+rec+[line for line in lines if line not in assigned and line not in rec]
             eligibility.set_field_at(i,name=field.name,value="\n".join(lines),inline=False)
+        elif field.name=="Trial Member Graduation":
+            eligibility.set_field_at(i,name=field.name,value=field.value.replace("✖️","❌"),inline=False)
     for i, field in enumerate(eligibility.fields):
         if field.name=="Application Status":
             if i>0:
@@ -252,7 +266,7 @@ def space_application_embeds(eligibility, details):
                 prior_value=prior.value.removesuffix(spacer).removesuffix("\n\u2800")
                 if prior_value!=prior.value:
                     eligibility.set_field_at(i-1,name=prior.name,value=prior_value,inline=prior.inline)
-            value=field.value.replace("**KC requirement met** (200+ raid KC)","**KC requirement met** • 200+ KC").replace("**KC requirement met** (100+ raid KC + Inferno/Colosseum)","**KC requirement met** • 100+ KC + Inferno/Colosseum")
+            value=field.value.replace("✖️","❌").replace("**KC requirement met** (200+ raid KC)","**KC requirement met** • 200+ KC").replace("**KC requirement met** (100+ raid KC + Inferno/Colosseum)","**KC requirement met** • 100+ KC + Inferno/Colosseum")
             lines=value.splitlines()
             if not details and not any("**Application submitted**" in line or "**Application resubmitted**" in line or "Application pending" in line or "approval** complete" in line or "approval complete**" in line for line in lines):
                 lines.insert(1,"▫️ Application pending")
@@ -606,7 +620,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     target = ALTERNATE_RAID_KC if special and not standard else STANDARD_RAID_KC
     qualified = standard or alternative
     uncertain = not qualified and (incomplete or (total >= ALTERNATE_RAID_KC and special_unknown))
-    total_indicator = f"{check()} " if qualified else (f"{STATUS_WARNING} " if uncertain else f"{STATUS_X} ")
+    total_indicator = f"{check()} " if qualified else (f"{STATUS_WARNING} " if uncertain else "❌ ")
     vouch_ready = trial is not None and trial["count"] is not None and trial["count"] >= REQUIRED_VOUCHES
     if standard or alternative:
         pathway = "200+ KC" if standard else "100+ KC + Inferno/Colosseum"
@@ -616,7 +630,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         result = f"{STATUS_WARNING} **KC assessment incomplete**"
         color = discord.Color.gold()
     else:
-        result = f"{STATUS_X} **KC thresholds not met**"
+        result = "❌ **KC thresholds not met**"
         color = discord.Color.gold()
 
     if vouch_ready and not qualified:
@@ -654,7 +668,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     )
     if trial is not None:
         def pathway_status(passed, unknown=False):
-            return f"{check()}" if passed else (f"{STATUS_WARNING} Pending verification" if unknown else STATUS_X)
+            return f"{check()}" if passed else (f"{STATUS_WARNING} Pending verification" if unknown else "❌")
         count = trial["count"]
         vouches = "Not verified / assigned" if count is None else f"{(check()+' ') if vouch_ready else ''}{count}/{REQUIRED_VOUCHES} unique vouches"
         graduation = (
