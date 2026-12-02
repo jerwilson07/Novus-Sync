@@ -3,6 +3,7 @@ import asyncio
 import io
 import datetime as dt
 import json
+import math
 import logging
 import sqlite3
 import statistics
@@ -28,6 +29,8 @@ STAFF_REPORT_RANKS = ((1532829195657285843,"founder"),(1532830356875513906,"coun
 DIARY = {"challenger","vanguard","paragon"}
 BOSSES = set("""abyssal_sire alchemical_hydra amoxliatl araxxor artio barrows_chests brutus bryophyta callisto calvarion cerberus chambers_of_xeric chambers_of_xeric_challenge_mode chaos_elemental chaos_fanatic commander_zilyana corporeal_beast crazy_archaeologist dagannoth_prime dagannoth_rex dagannoth_supreme deranged_archaeologist doom_of_mokhaiotl duke_sucellus general_graardor giant_mole grotesque_guardians hespori kalphite_queen king_black_dragon kraken kreearra kril_tsutsaroth lunar_chests mad_angel maggot_king mimic nex nightmare phosanis_nightmare obor phantom_muspah sarachnis scorpia scurrius shellbane_gryphon skotizo sol_heredit spindel tempoross the_gauntlet the_corrupted_gauntlet the_fractured_archive the_hueycoatl the_leviathan the_royal_titans the_whisperer theatre_of_blood theatre_of_blood_hard_mode thermonuclear_smoke_devil tombs_of_amascut tombs_of_amascut_expert tzkal_zuk tztok_jad vardorvis venenatis vetion vorkath wintertodt yama zalcano zulrah""".split())
 RAID_METRICS = dict(RAIDS + (("ToA Normal","tombs_of_amascut"),))
+PVM_SCORE_VERSION="ehb80-kc20-max-v1"
+PVM_LEADER_TITLE="Top 10 PvMers • Activity Score"
 RAID_FAMILIES = {
     "CoX": ("chambers_of_xeric","chambers_of_xeric_challenge_mode"),
     "TFA": ("the_fractured_archive",),
@@ -604,7 +607,7 @@ class CouncilAnalyticsCog(commands.Cog):
         field("Member Engagement",engagement)
         metrics={"full":len(end_set) if end_set is not None else None,"raid_kc":raid_total if covered_accounts else None,"activity_members":len(active_players) if covered_accounts else None,"measured":len(measured_members),"coverage_accounts":len(covered_accounts),"owners":len(owners),"joins":kinds["joined"] if complete else None,"departures":kinds["departed"] if complete else None,"approved":approved if complete else None,"trial_passed":passed if complete and not unknown else None}
         if not lifetime and not preview:
-            metrics["top_pvmers"]=top_gain_members(member_gains,limit=10)
+            metrics.update(weighted_pvm_leaders(gains,owners,limit=10))
             metrics["top_raiders"]=top_gain_members(member_raid_gains,limit=10)
         detail=self.recruitment_detail(start,end) if not lifetime else {}
         metrics.update({"recruitment_approval_rate":observed_rate(converted,opened) if complete else None,
@@ -843,8 +846,10 @@ class CouncilAnalyticsCog(commands.Cog):
                         raids[owners[pid]]+=g
         if not covered or not pvm:
             raise RuntimeError("Council leaderboard has no comparable positive WOM data")
-        return {"top_pvmers":top_gain_members(pvm,limit=10),
-                "top_raiders":top_gain_members(raids,limit=10),
+        rankings=weighted_pvm_leaders(gains,owners,limit=10)
+        if not rankings["pvm_score_covered_accounts"]:
+            raise RuntimeError("Council leaderboard EHB gains unavailable; preserving previous report")
+        return {**rankings,"top_raiders":top_gain_members(raids,limit=10),
                 "coverage_accounts":len(covered),"owners":len(owners)}
 
     async def recover_november_dashboard_files(self,message):
@@ -924,7 +929,7 @@ class CouncilAnalyticsCog(commands.Cog):
     async def backfill_monthly_pvm_leaders(self,guild,channel):
         """Add November leaders retroactively without altering original totals/charts."""
         key="2026-11"
-        revision="november-top10-both-leaders-v5-2026-12-01"
+        revision="november-weighted-pvm-leaders-v6-2026-12-02"
         if getattr(self,"_november_leaders_confirmed",False):
             return
         saved=query("SELECT message_id,metrics_json FROM council_monthly_reports WHERE report_key=?",(key,))
@@ -940,7 +945,7 @@ class CouncilAnalyticsCog(commands.Cog):
 
         end=dt.datetime(2026,12,1,tzinfo=ET)
         old=json.loads(saved[0][1])
-        if old.get("top_pvmers") and "top_raiders" in old and old.get("leader_rank_limit")==10 and (old.get("top_pvm_coverage") or old.get("coverage_accounts")):
+        if old.get("pvm_score_version")==PVM_SCORE_VERSION and old.get("pvm_score_covered_accounts") and "top_raiders" in old and old.get("leader_rank_limit")==10 and (old.get("top_pvm_coverage") or old.get("coverage_accounts")):
             coverage=old.get("top_pvm_coverage",{})
             rankings={**old,"coverage_accounts":coverage.get("accounts",old.get("coverage_accounts",0)),"owners":coverage.get("owners",old.get("owners",0))}
         else:
@@ -952,7 +957,7 @@ class CouncilAnalyticsCog(commands.Cog):
         if leader is None:
             raise RuntimeError("No positive monthly PvM gains")
         # Preserve computed rankings even if a Discord edit or readback fails.
-        old.update({k:rankings[k] for k in ("top_pvmers","top_raiders")})
+        old.update({k:rankings[k] for k in ("top_pvmers","top_raiders","pvm_score_version","pvm_score_covered_accounts","pvm_score_covered_members")})
         old["leader_rank_limit"]=10
         old["top_pvm_coverage"]={"accounts":rankings["coverage_accounts"],"owners":rankings["owners"],"backfilled":True}
         with closing(db()) as conn,conn:
@@ -975,7 +980,7 @@ class CouncilAnalyticsCog(commands.Cog):
                 return (len(current)==len(ordered)+1
                     and [e.title for e in current[1:]]==[e.title for e in ordered]
                     and any(e.title=="Monthly PvM Leaders" and [(f.name,f.value) for f in e.fields]==[(f.name,f.value) for f in leader.fields] for e in current)
-                    and not any(f.name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Top 10 Raiders • Monthly KC","Monthly PvM coverage") for f in current[0].fields)
+                    and not any(f.name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained",PVM_LEADER_TITLE,"Top Raiders • Monthly KC","Top 10 Raiders • Monthly KC","Monthly PvM coverage") for f in current[0].fields)
                     and sum(bool(e.image.url) for e in current[1:])==len(cards))
             if not layout_ok(message):
                 await message.edit(embeds=[summary]+ordered,attachments=files,allowed_mentions=discord.AllowedMentions.none())
@@ -990,7 +995,7 @@ class CouncilAnalyticsCog(commands.Cog):
                     or [(f.name,f.value) for f in confirmed.embeds[0].fields]!=[(f.name,f.value) for f in summary.fields]):
                 raise RuntimeError("Monthly PvM leaderboard readback mismatch")
             old=json.loads(saved[0][1])
-            old.update({k:rankings[k] for k in ("top_pvmers","top_raiders")})
+            old.update({k:rankings[k] for k in ("top_pvmers","top_raiders","pvm_score_version","pvm_score_covered_accounts","pvm_score_covered_members")})
             old["leader_rank_limit"]=10
             old["top_pvm_coverage"]={"accounts":rankings["coverage_accounts"],"owners":rankings["owners"],"backfilled":True}
             with closing(db()) as conn,conn:
@@ -1274,6 +1279,71 @@ def render_dashboards(d):
             ],"WOM and RuneProfile coverage can vary between months.")
     return images
 
+def weighted_pvm_leaders(gains,owners,limit=10):
+    """Use monthly KC and EHB from the same observed account window.
+    Aggregate linked accounts once per member, never substitute zero for missing EHB.
+    Incomplete linked account observations are excluded from the composite only.
+    """
+    account_rows={}
+    duplicates=set()
+    for entry in gains if isinstance(gains,list) else []:
+        if not isinstance(entry,dict):
+            continue
+        pid=(entry.get("player") or {}).get("id")
+        if pid not in owners:
+            continue
+        if pid in account_rows:
+            duplicates.add(pid)
+            continue
+        account_rows[pid]=entry
+    kc=Counter()
+    ehb=defaultdict(float)
+    observed=set()
+    for pid,entry in account_rows.items():
+        if pid in duplicates:
+            continue
+        a,b=parse(entry.get("startDate")),parse(entry.get("endDate"))
+        if not a or not b or a>=b:
+            continue
+        rows=entry.get("data")
+        if not isinstance(rows,list):
+            continue
+        kills={}
+        hours=[]
+        for metric in rows:
+            if not isinstance(metric,dict):
+                continue
+            name=metric.get("metric")
+            x,y,g=(metric.get(k) for k in ("start","end","gained"))
+            if name=="ehb":
+                if all(type(v) in (int,float) and math.isfinite(v) and v>=0 for v in (x,y,g)):
+                    hours.append(float(g))
+            elif name in BOSSES and all(type(v) is int and v>=0 for v in (x,y,g)):
+                kills[name]=g
+        if len(hours)!=1 or not kills:
+            continue
+        owner=owners[pid]
+        observed.add(pid)
+        kc[owner]+=sum(kills.values())
+        ehb[owner]+=hours[0]
+    # Exclude incomplete owners, so partial alts cannot produce misleading ranks.
+    complete={owner for owner in set(owners.values()) if all(pid in observed for pid,o in owners.items() if o==owner)}
+    positive=[owner for owner in complete if kc[owner]>0 or ehb[owner]>0]
+    max_kc=max((kc[o] for o in positive),default=0)
+    max_ehb=max((ehb[o] for o in positive),default=0)
+    # Missing positive EHB is not a reason to silently switch to KC ranking.
+    ranked=[]
+    if max_ehb>0:
+        for owner in positive:
+            score=round(80*ehb[owner]/max_ehb+(20*kc[owner]/max_kc if max_kc else 0),2)
+            ranked.append({"member_id":owner,"kc":kc[owner],"ehb":round(ehb[owner],2),"score":score})
+        ranked.sort(key=lambda row:(-row["score"],-row["ehb"],-row["kc"],row["member_id"]))
+        cutoff=ranked[min(limit,len(ranked))-1]["score"] if ranked and limit>0 else None
+        ranked=[row for row in ranked if cutoff is not None and row["score"]>=cutoff]
+    return {"top_pvmers":ranked,"pvm_score_version":PVM_SCORE_VERSION,
+            "pvm_score_covered_accounts":sum(owners[p] in complete for p in observed),
+            "pvm_score_covered_members":len(complete)}
+
 def top_gain_members(gains,limit=3):
     """Rank positive monthly gains, including all members tied at the cutoff."""
     ordered=sorted(((member,kc) for member,kc in gains.items() if kc>0),key=lambda item:(-item[1],item[0]))
@@ -1282,26 +1352,35 @@ def top_gain_members(gains,limit=3):
 
 def remove_monthly_pvm_fields(embed):
     for i in reversed(range(len(embed.fields))):
-        if embed.fields[i].name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained","Top Raiders • Monthly KC","Top 10 Raiders • Monthly KC","Monthly PvM coverage"):
+        if embed.fields[i].name in ("Top PvMers • Monthly KC","Top 10 PvMers • Monthly KC gained",PVM_LEADER_TITLE,"Top Raiders • Monthly KC","Top 10 Raiders • Monthly KC","Monthly PvM coverage"):
             embed.remove_field(i)
 
 def monthly_pvm_card(metrics,backfill=False):
     embed=discord.Embed(title="Monthly PvM Leaders",color=discord.Color.blurple())
-    def lines(rows):
+    weighted=metrics.get("pvm_score_version")==PVM_SCORE_VERSION
+    def lines(rows,composite=False):
         result=[]
         last=None
         rank=0
         for i,row in enumerate(rows):
-            if row["kc"]!=last:
+            value=row["score"] if composite else row["kc"]
+            if value!=last:
                 rank=i+1
-                last=row["kc"]
-            result.append(f"**{rank}.** <@{row['member_id']}> • **{row['kc']:,} KC**")
+                last=value
+            if composite:
+                result.append(f"**{rank}.** <@{row['member_id']}> • **{row['score']:.2f}** • {row['ehb']:,.1f} EHB • {row['kc']:,} KC")
+            else:
+                result.append(f"**{rank}.** <@{row['member_id']}> • **{row['kc']:,} KC**")
         value="\n".join(result)
         return value if len(value)<=1024 else value[:1000].rsplit("\n",1)[0]+"\nAdditional tied members not shown."
-    for field,key in (("Top 10 PvMers • Monthly KC gained","top_pvmers"),("Top 10 Raiders • Monthly KC","top_raiders")):
+    for field,key in (((PVM_LEADER_TITLE if weighted else "Top 10 PvMers • Monthly KC gained"),"top_pvmers"),("Top 10 Raiders • Monthly KC","top_raiders")):
         rows=metrics.get(key,[])
-        if rows:
-            value=lines(rows)
+        if rows or (weighted and key=="top_pvmers"):
+            value=lines(rows,weighted and key=="top_pvmers") if rows else "No comparable positive EHB gains available."
+            if weighted and key=="top_pvmers":
+                note="\n-# 80% EHB • 20% KC | Monthly leader-relative score"
+                if len(value)+len(note)<=1022:
+                    value+=note
             # Add visible breathing room without an extra empty field.
             if key=="top_pvmers" and metrics.get("top_raiders") and len(value)<=1022:
                 value+="\n\u2800"

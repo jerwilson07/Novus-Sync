@@ -1,6 +1,6 @@
 import unittest
 import datetime as dt
-from cogs.council_analytics_cog import monthly_pvm_card,top_gain_members
+from cogs.council_analytics_cog import monthly_pvm_card,top_gain_members,weighted_pvm_leaders,PVM_SCORE_VERSION
 from cogs.trial_kc_eligibility_cog import rpp_pathway_notice
 
 class MonthlyLeadersAndNoticeTests(unittest.TestCase):
@@ -18,3 +18,24 @@ class MonthlyLeadersAndNoticeTests(unittest.TestCase):
         self.assertNotIn("/top",notice)
         self.assertIn("CAs carry over.\n\n**New deadline:**",notice)
         self.assertTrue(notice.endswith("`!rpp` Requirements\n`/rpp` My progress\n`!reqs` Membership requirements"))
+
+class WeightedPvMTests(unittest.TestCase):
+    def entry(self,pid,kc,ehb):
+        rows=[{"metric":"kraken","start":0,"end":kc,"gained":kc}]
+        if ehb is not None:
+            rows.append({"metric":"ehb","start":10.5,"end":10.5+ehb,"gained":ehb})
+        return {"player":{"id":pid},"startDate":"2026-11-01T00:00:00Z","endDate":"2026-11-30T00:00:00Z","data":rows}
+    def test_ehb_weight_and_alt_aggregation(self):
+        data=[self.entry(1,500,100),self.entry(2,2000,35),self.entry(3,250,50)]
+        out=weighted_pvm_leaders(data,{1:11,2:22,3:11})
+        self.assertEqual([r["member_id"] for r in out["top_pvmers"]],[11,22])
+        self.assertEqual(out["top_pvmers"][0]["score"],87.5)
+        self.assertEqual(out["top_pvmers"][0]["ehb"],150)
+        self.assertEqual(out["top_pvmers"][0]["kc"],750)
+        self.assertEqual(out["pvm_score_version"],PVM_SCORE_VERSION)
+        card=monthly_pvm_card({**out,"top_raiders":[]})
+        self.assertIn("150.0 EHB",card.fields[0].value)
+    def test_missing_ehb_or_alt_is_not_zero(self):
+        out=weighted_pvm_leaders([self.entry(1,100,5),self.entry(2,300,None),self.entry(3,100,9)],{1:11,2:22,3:11,4:11})
+        self.assertEqual(out["top_pvmers"],[])
+        self.assertEqual(out["pvm_score_covered_members"],0)
