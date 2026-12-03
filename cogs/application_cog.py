@@ -4,6 +4,8 @@ import datetime
 from zoneinfo import ZoneInfo
 import json
 import io
+import zipfile
+import hashlib
 import logging
 import re
 import sqlite3
@@ -27,6 +29,8 @@ logger = logging.getLogger("WOMBot")
 GUILD = GUILD_ID
 CATEGORY = APPLICATION_CATEGORY_ID
 TEST_CHANNEL = 1575015372502081546
+TRANSCRIPT_CHANNEL = 1533185114593427627
+NATIVE_TICKET_BACKFILL = 1577846685076422768
 STAFF = STAFF_IDS
 TRIAL_REFERENCE = (
     ("Doom of Mokhaiotl", "doom_of_mokhaiotl"),
@@ -930,6 +934,48 @@ def application_button_layout(rows):
     return [tuple((c.get("custom_id"),c.get("url"),c.get("label"),bool(c.get("disabled",False)),c.get("style"))
                   for c in row.get("components",[])) for row in rows]
 
+
+def native_review_ticket(channel):
+    return (isinstance(channel,discord.TextChannel) and channel.guild.id==GUILD
+            and channel.category_id==CATEGORY and channel.id!=TEST_CHANNEL
+            and (channel.id==NATIVE_TICKET_BACKFILL or bool(re.fullmatch(r"novus-raidtrial-review:\d+:\d+",channel.topic or ""))))
+
+class NativeTicketDeleteView(discord.ui.View):
+    def __init__(self,cog):
+        super().__init__(timeout=None)
+        self.cog=cog
+
+    @discord.ui.button(label="Delete Ticket",style=discord.ButtonStyle.danger,custom_id="novus:application:archive-delete:v1")
+    async def delete_ticket(self,interaction,button):
+        channel=interaction.channel
+        if not native_review_ticket(channel) or not is_staff(interaction.user):
+            return await notice(interaction,False,"Only staff may delete a Novus-created review ticket.",ephemeral=True)
+        row=get_report(channel.id)
+        if not row or not interaction.message or row[2]!=interaction.message.id or interaction.message.author.id!=self.cog.bot.user.id:
+            return await notice(interaction,False,"Application report no longer matches this ticket.",ephemeral=True)
+        await interaction.response.send_message("Archive this entire ticket to #transcripts and permanently delete the channel?",view=NativeTicketDeleteConfirm(self.cog,interaction.user.id,channel.id,row[2]),ephemeral=True)
+
+class NativeTicketDeleteConfirm(discord.ui.View):
+    def __init__(self,cog,actor_id,channel_id,report_id):
+        super().__init__(timeout=60)
+        self.cog,self.actor_id,self.channel_id,self.report_id=cog,actor_id,channel_id,report_id
+
+    @discord.ui.button(label="Archive & Delete",style=discord.ButtonStyle.danger)
+    async def confirm(self,interaction,button):
+        if interaction.user.id!=self.actor_id or interaction.channel_id!=self.channel_id or not is_staff(interaction.user):
+            return await notice(interaction,False,"Only the initiating staff member may confirm.",ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            await self.cog.archive_native_ticket(interaction,self.report_id)
+        except Exception:
+            logger.exception("Native ticket archive/delete failed channel=%s",self.channel_id)
+            await notice(interaction,True,"Ticket deletion stopped or could not be confirmed. Check #transcripts and the ticket before retrying.",ephemeral=True)
+
+    @discord.ui.button(label="Cancel",style=discord.ButtonStyle.secondary)
+    async def cancel(self,interaction,button):
+        if interaction.user.id!=self.actor_id:return await notice(interaction,False,"Only the initiating staff member may cancel.",ephemeral=True)
+        await interaction.response.edit_message(content="Ticket deletion cancelled.",view=None)
+        self.stop()
 
 class TrialOfferChoice(LoggedView):
     def __init__(self,cog,actor_id,report_id,origin):
@@ -2274,6 +2320,98 @@ class ApplicationCog(commands.Cog):
         except Exception:
             logger.exception("Existing application welcome revision failed channel=%s", channel_id)
 
+    async def ensure_native_delete_button(self,channel,report_id):
+        if not native_review_ticket(channel):return
+        report=await channel.fetch_message(report_id)
+        if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:return
+        if any(getattr(c,"custom_id",None)=="novus:application:archive-delete:v1" for r in report.components for c in r.children):return
+        view=discord.ui.View.from_message(report,timeout=None)
+        # Register the persistent handler separately; preserve existing buttons.
+        view.add_item(discord.ui.Button(label="Delete Ticket",style=discord.ButtonStyle.danger,custom_id="novus:application:archive-delete:v1",row=4))
+        await report.edit(view=view)
+        self.bot.add_view(NativeTicketDeleteView(self),message_id=report.id)
+        # Restore the application's own callbacks after editing a reconstructed view.
+        for child in view.children:
+            custom=getattr(child,"custom_id",None)
+            if not custom or custom=="novus:application:archive-delete:v1":continue
+            for source in (ApplicationView(self,trial=True,submitted=True,verified=True),ApplicationView(self),ApplicationView(self,trial=True,submitted=True)):
+                original=next((c for c in source.children if getattr(c,"custom_id",None)==custom),None)
+                if original:
+                    child.callback=original.callback
+                    break
+        # Re-register the combined view so message-specific dispatch keeps all callbacks.
+        delete_view=NativeTicketDeleteView(self)
+        for child in view.children:
+            if getattr(child,"custom_id",None)=="novus:application:archive-delete:v1":child.callback=delete_view.delete_ticket.callback
+        self.bot.add_view(view,message_id=report.id)
+
+    async def archive_native_ticket(self,interaction,report_id):
+        channel=await self.bot.fetch_channel(interaction.channel_id)
+        if not native_review_ticket(channel) or not is_staff(await channel.guild.fetch_member(interaction.user.id)):
+            raise RuntimeError("Ticket or actor invalid")
+        async with self.locks.setdefault(channel.id,asyncio.Lock()):
+            row=get_report(channel.id)
+            if not row or row[2]!=report_id or not row[0]:raise RuntimeError("Ticket identity mismatch")
+            report=await channel.fetch_message(report_id)
+            if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:raise RuntimeError("Report identity mismatch")
+            if channel.permissions_for(channel.guild.default_role).view_channel:raise RuntimeError("Ticket not private")
+            destination=await self.bot.fetch_channel(TRANSCRIPT_CHANNEL)
+            def safe(dest):
+                if not isinstance(dest,discord.TextChannel) or dest.guild.id!=GUILD or dest.name!="transcripts" or dest.id!=TRANSCRIPT_CHANNEL:return False
+                if dest.permissions_for(dest.guild.default_role).view_channel:return False
+                if any(dest.permissions_for(r).view_channel for r in dest.guild.roles if r.id not in STAFF_IDS and not r.is_bot_managed() and not r.permissions.administrator):return False
+                for target,ow in dest.overwrites.items():
+                    if ow.view_channel is True and not isinstance(target,discord.Role) and (not isinstance(target,discord.Member) or not (target.bot or is_staff(target))):return False
+                p=dest.permissions_for(dest.guild.me)
+                return p.view_channel and p.send_messages and p.attach_files and p.read_message_history
+            if not safe(destination):raise RuntimeError("Transcript destination privacy or permissions failed")
+            if channel.threads:raise RuntimeError("Ticket has threads; manual archive required")
+            async for _ in channel.archived_threads(limit=1):raise RuntimeError("Ticket has archived threads; manual archive required")
+            # Capture messages, embed data, and actual attachment bytes before deletion.
+            limit=min(channel.guild.filesize_limit,25*1024*1024)
+            buf=io.BytesIO()
+            records=[]
+            lines=[f"Novus ticket #{channel.name} ({channel.id})",f"Applicant: {row[0]} | RSN: {row[1]}",""]
+            total=0
+            with zipfile.ZipFile(buf,"w",compression=zipfile.ZIP_DEFLATED) as archive:
+                async for msg in channel.history(limit=None,oldest_first=True):
+                    record={"id":str(msg.id),"author":str(msg.author),"author_id":str(msg.author.id),"timestamp":msg.created_at.isoformat(),"edited_at":msg.edited_at.isoformat() if msg.edited_at else None,"content":msg.content,"embeds":[e.to_dict() for e in msg.embeds],"attachments":[],"components":[r.to_dict() for r in msg.components],"reply_to":str(msg.reference.message_id) if msg.reference and msg.reference.message_id else None}
+                    lines.append(f"[{record['timestamp']}] {record['author']} ({record['author_id']}): {msg.content}")
+                    for emb in msg.embeds:
+                        lines.append(json.dumps(emb.to_dict(),ensure_ascii=False))
+                    for attachment in msg.attachments:
+                        if total+attachment.size>limit:raise RuntimeError("Transcript attachment size exceeds safe limit")
+                        data=await asyncio.wait_for(attachment.read(),timeout=45)
+                        if len(data)!=attachment.size:raise RuntimeError("Attachment readback incomplete")
+                        total+=len(data)
+                        name=re.sub(r"[^A-Za-z0-9._-]","_",attachment.filename)[:150] or "attachment"
+                        saved=f"attachments/{msg.id}-{attachment.id}-{name}"
+                        archive.writestr(saved,data)
+                        record["attachments"].append({"filename":attachment.filename,"archive_path":saved,"size":len(data),"sha256":hashlib.sha256(data).hexdigest()})
+                        lines.append("Attachment: "+saved)
+                    records.append(record)
+                    if len(records)>10000:raise RuntimeError("Ticket exceeds automatic archive limit")
+                archive.writestr("transcript.txt","\n".join(lines).encode("utf-8"))
+                archive.writestr("messages.json",json.dumps(records,ensure_ascii=False,indent=2).encode("utf-8"))
+            data=buf.getvalue()
+            if not records or len(data)>limit:raise RuntimeError("Transcript empty or too large")
+            digest=hashlib.sha256(data).hexdigest()
+            filename=f"novus-ticket-{channel.id}.zip"
+            content=f"**Ticket transcript:** #{channel.name} • ID `{channel.id}`\nApplicant: <@{row[0]}> • Archived by <@{interaction.user.id}>\nMessages: {len(records)} • SHA256: `{digest}`"
+            destination=await self.bot.fetch_channel(TRANSCRIPT_CHANNEL)
+            if not safe(destination):raise RuntimeError("Transcript destination changed")
+            sent=await destination.send(content,file=discord.File(io.BytesIO(data),filename=filename),allowed_mentions=discord.AllowedMentions.none())
+            confirmed=await destination.fetch_message(sent.id)
+            if confirmed.author.id!=self.bot.user.id or len(confirmed.attachments)!=1 or confirmed.attachments[0].filename!=filename:raise RuntimeError("Transcript confirmation failed")
+            uploaded=await asyncio.wait_for(confirmed.attachments[0].read(),timeout=45)
+            if hashlib.sha256(uploaded).hexdigest()!=digest:raise RuntimeError("Transcript checksum mismatch")
+            # Refuse to delete if messages were added, removed, or edited during capture.
+            current=[(str(m.id),m.edited_at.isoformat() if m.edited_at else None) async for m in channel.history(limit=None,oldest_first=True)]
+            if current!=[(m["id"],m["edited_at"]) for m in records]:raise RuntimeError("Ticket changed while archiving; retry to capture final history")
+            if not safe(await self.bot.fetch_channel(TRANSCRIPT_CHANNEL)):raise RuntimeError("Archive destination privacy changed")
+            await channel.delete(reason=f"Novus ticket archived in transcript {sent.id}; staff {interaction.user.id}")
+            logger.info("Native ticket archived and deleted channel=%s transcript=%s messages=%s",channel.id,sent.id,len(records))
+
     async def deliver_graduation_hub(self):
         # Backfill Ivyssa's confirmed graduation only; announce future confirmed
         # graduations without flooding the hub with historical records.
@@ -2640,6 +2778,19 @@ class ApplicationCog(commands.Cog):
             conn.execute("INSERT OR IGNORE INTO application_inactivity_reminders VALUES (?,?,?)",(channel.id,report.id,sent.id))
         logger.info("Application 24-hour reminder recorded channel=%s report=%s message=%s",channel.id,report.id,sent.id)
 
+        # Add native ticket deletion controls after normal view reconciliation.
+        with closing(db()) as conn:
+            native_rows=conn.execute("SELECT channel_id,message_id FROM application_kc_reports").fetchall()
+        for cid,report_id in native_rows:
+            ch=guild.get_channel(cid)
+            if not native_review_ticket(ch):continue
+            try:
+                await self.ensure_native_delete_button(ch,report_id)
+            except discord.NotFound:
+                continue
+            except Exception:
+                logger.exception("Native ticket delete button reconciliation failed channel=%s",cid)
+
     @recovery_loop.before_loop
     async def before_recovery(self):
         await self.bot.wait_until_ready()
@@ -2754,3 +2905,4 @@ async def setup(bot):
     bot.add_view(ApplicationView(cog, submitted=True))
     bot.add_view(ApplicationView(cog, submitted=True, verified=True))
     bot.add_view(ApplicationView(cog, trial=True, graduation=True))
+    bot.add_view(NativeTicketDeleteView(cog))
