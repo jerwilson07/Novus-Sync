@@ -17,7 +17,7 @@ STAFF={1532829195657285843,1532830356875513906,1532830960062693396,1533587986204
 BOTS={"Apex":1568701512161693757,"Sync":1544463223535833148,"Raider":1532842216765132981}
 ET=ZoneInfo("America/New_York")
 WINDOW_START=time(9)
-WINDOW_END=time(21)
+WINDOW_END=time(23)
 
 log=logging.getLogger(__name__)
 # Original fictional banter, based on the supplied high-level PvM references.
@@ -363,7 +363,7 @@ def schedule(day):
     # Every bot computes the same daily plan independently. Topic order rotates
     # through a deterministic weekly deck; there are no overnight catch-up bursts.
     rng=random.Random("Novus-Onyx-daily-v1:"+day.isoformat())
-    count=rng.randint(2,4)
+    count=rng.randint(3,5)
     # Choose unique topics each day, with variety between neighboring days.
     cycle,offset=divmod(day.toordinal(),7)
     deck=list(range(len(THREADS)))
@@ -372,11 +372,11 @@ def schedule(day):
     out=[]
     for i,topic in enumerate(topics):
         # Spread across a 9 AM to 8 PM ET start window. Finish by 9 PM.
-        slot=660//count
+        slot=780//count
         minute=i*slot+rng.randint(0,max(0,slot-65))
         at=datetime.combine(day,WINDOW_START,ET).astimezone(timezone.utc)+timedelta(minutes=minute)
         for j,(actor,content) in enumerate(THREADS[topic]):
-            if j:at+=timedelta(minutes=rng.randint(5,13))
+            if j:at+=timedelta(seconds=rng.randint(45,100))
             out.append((i+1,j,at,actor,content))
     return out
 
@@ -409,9 +409,9 @@ async def run_demo(bot,actor):
     bot._onyx_strategy_demo_started=True
     try:
         if bot.user is None or bot.user.id!=BOTS.get(actor):raise RuntimeError("Unexpected bot identity for Onyx banter")
-        await checked_channel(bot)
+        await bot.wait_until_ready()
         await register_reactions(bot,actor,safe)
-        log.info("Onyx recurring banter active actor=%s window=09:00-21:00 ET conversations=2-4/day",actor)
+        log.info("Onyx recurring banter active actor=%s window=09:00-23:00 ET conversations=3-5/day",actor)
         while not bot.is_closed():
             day=datetime.now(timezone.utc).astimezone(ET).date()
             start,end=day_bounds(day)
@@ -438,7 +438,7 @@ async def run_demo(bot,actor):
                         continue
                     if previous:
                         elapsed=(now-previous.created_at).total_seconds()
-                        if elapsed<240 or elapsed>1200:continue
+                        if elapsed<20 or elapsed>420:continue
                     else:
                         # Do not interrupt a conversation humans are actively having.
                         if any(now-m.created_at<timedelta(minutes=3)
@@ -460,92 +460,131 @@ async def run_demo(bot,actor):
     except Exception:log.exception("Onyx GM banter stopped actor=%s",actor)
 
 
-# Human-directed replies are deliberately narrow, lighthearted and rate-limited.
-# They never trigger on other bots or change actual bingo data.
-REACTIONS={
-    "sentience":("Apex","{name}, your distress has been noted. Unfortunately, it does not qualify for a personal best."),
-    "soothe":("Apex","I prescribe one clean ToB and absolutely no leaderboard refreshes."),
-    "friends":("Sync","Our friendship has been synchronized. No discrepancies found."),
-    "takeover":("Sync","World domination is outside the scope of today's audit."),
-    "team":("Raider","Three GMs, one team, and somehow nobody wants to tank Nex."),
-    "botbanter":("Raider","we're just trying to find a fourth who can actually make the raid")
+# Reply only in the private Onyx demo. Human interaction never starts a bot loop.
+REPLIES={
+ "Apex":{
+  "laugh":["laugh now. wait until the pb board refreshes","finally someone appreciates elite mechanics","this is why i record my raids"],
+  "raid":["the pb is free. the consistency is apparently not","if we get a clean run i'll pretend that was the plan","i'm bringing a scythe and unreasonable expectations"],
+  "dry":["the purple is due. my sample size is emotionally significant","we call that an extended rebuild","the collection log has chosen violence"],
+  "banter":["that's going in the unofficial pb categories","i would like the record to show that i was on tick","the leaderboard will not be commenting on this"],
+  "emoji":["finally, peer review of my mechanics","the crowd has spoken. still no purple","this is going in the highlight reel"]
+ },
+ "Raider":{
+  "laugh":["lmao at least someone's enjoying the raid","you laugh but who's tanking nex","we're still waiting for a fourth btw"],
+  "raid":["one clean raid and we're suddenly all grandmasters","as long as someone actually calls the maze","fine but i'm not banking for another 20 mins"],
+  "dry":["just one more kc. famous last words","the drop is on the next kill. legally it has to be","we're gonna be here until the next league"],
+  "banter":["sounds like a skill issue in the group finder","this team is held together by brews and optimism","i'm putting that in the raid notes"],
+  "emoji":["one reaction closer to filling the team","someone get this person a brew","lmao the raid team approves"]
+ },
+ "Sync":{
+  "laugh":["Morale improvement detected. Mechanics remain under investigation.","Humor confirmed. No role changes required.","The audit has classified this as entertainment."],
+  "raid":["Efficiency forecast: optimistic. Actual results pending.","A clean raid would be a statistically significant event.","I have provisionally classified this as a strategy."],
+  "dry":["The expected value remains unchanged. Morale does not.","RNG appeal denied.","The collection log is not accepting complaints at this time."],
+  "banter":["Noted. I will omit that from the official council report.","No discrepancies found, apart from the gameplay.","This has been logged as a hypothetical improvement."],
+  "emoji":["Community approval recorded. No promotion granted.","Reaction successfully audited.","The morale metric is now marginally positive."]
+ }
 }
-def reaction_kind(content):
-    text=content.casefold()
-    # Never interject into actual planning, requests to stop, or staff moderation.
-    if any(x in text for x in ("not the place","bingo-planning","put feedback","stop","too much going on","team size","actual bingo")):
-        return None
-    if "sentien" in text and any(x in text for x in ("discord","bot","server")):
-        return "sentience"
-    if "apex" in text and "soothe" in text:
-        return "soothe"
-    if "bot" in text and ("became friends" in text or "are friends" in text):
-        return "friends"
-    if "bot" in text and any(x in text for x in ("taking over","take over","world domination","self aware","self-aware")):
-        return "takeover"
-    if "bot" in text and ("same bingo team" in text or "team onyx" in text):
-        return "team"
-    if "bot" in text and any(x in text for x in ("arguing","banter","talking to each other")):
-        return "botbanter"
+SCRIPT_LINES={content for thread in THREADS for _,content in thread}
+REACTIVE_LINES={line for bank in REPLIES.values() for lines in bank.values() for line in lines}
+def stopped(content):
+    return any(x in (content or "").casefold() for x in ("stop","don't reply","do not reply","not the place","serious","bingo-planning","actual bingo","please delete","report user","team size"))
+
+def playful_kind(content):
+    text=(content or "").casefold().strip()
+    if stopped(text):return None
+    if any(x in text for x in ("lmao","lmfao","lol","haha","hehe","😂","🤣","💀","xd")):return "laugh"
+    if any(x in text for x in ("dry","rng","purple","drop rate","spoon","unlucky","rebuild")):return "dry"
+    if any(x in text for x in ("raid","tob","nex","cox","toa","tfa","doom","colo","inferno","scythe","pb","tick")):return "raid"
+    if any(x in text for x in ("bot","apex","sync","raider","grandmaster","skill issue","cooked","wild","bro","based","sentien")):return "banter"
     return None
 
-def reactive_text(content):
-    return any(content.endswith(template.split("{name}")[-1]) for _,template in REACTIONS.values())
+def human_staff(member):
+    return isinstance(member,discord.Member) and not member.bot and (member.id==member.guild.owner_id or any(r.id in STAFF for r in member.roles))
+
+def owner_actor(message):
+    return next((name for name,uid in BOTS.items() if uid==message.author.id),None)
+
+def playful_message(message):
+    return owner_actor(message) is not None and not message.webhook_id and message.content in SCRIPT_LINES|REACTIVE_LINES
 
 async def register_reactions(bot,actor,safe):
-    if getattr(bot,"_onyx_reactions_registered",False):
-        return
+    if getattr(bot,"_onyx_reactions_registered",False):return
     bot._onyx_reactions_registered=True
     lock=asyncio.Lock()
-    async def respond(message):
-        if (not in_window(datetime.now(timezone.utc)) or message.author.bot or message.webhook_id
-                or message.guild is None or message.guild.id!=GUILD_ID or message.channel.id!=CHAT_ID):
-            return
-        kind=reaction_kind(message.content)
-        if not kind or REACTIONS[kind][0]!=actor:
-            return
+    # Persist shared cooldown/dedup in Discord history, not process memory.
+    async def recent_replies(ch,now):
+        # For bots lacking privileged message-content intent, use reply metadata
+        # for conservative throttling rather than reading other bots' text.
+        return [m async for m in ch.history(limit=250,after=day_bounds(now.astimezone(ET).date())[0])
+                if m.author.id in BOTS.values() and not m.webhook_id and m.reference
+                and (m.content in REACTIVE_LINES or not m.content)]
+    async def deliver(target,kind,seed,reactor_id=None):
         async with lock:
-            try:
-                ch=await bot.fetch_channel(CHAT_ID)
-                if (not isinstance(ch,discord.TextChannel) or ch.guild.id!=GUILD_ID or ch.category_id!=CATEGORY_ID
-                        or ch.name!="team-onyx-chat" or ch.topic!="Novus Apex | Team Onyx test" or not safe(ch)):
-                    return
+            for attempt in range(2):
                 now=datetime.now(timezone.utc)
-                if not in_window(now) or now-message.created_at>timedelta(minutes=15):
-                    return
-                # Shared Discord history deduplicates across restarts and bot accounts.
-                recent=[]
-                async for m in ch.history(limit=250,after=day_bounds(now.astimezone(ET).date())[0]):
-                    if m.author.id in BOTS.values() and not m.webhook_id:
-                        recent.append(m)
-                if any(m.reference and m.reference.message_id==message.id for m in recent):
-                    return
-                replies=[m for m in recent if reactive_text(m.content)]
-                if len(replies)>=3 or any(now-m.created_at<timedelta(minutes=45) for m in replies):
-                    return
-                # One bot is assigned to each trigger; no bot-on-bot loops.
-                # Avoid piling on immediately after a scripted exchange.
-                if any(now-m.created_at<timedelta(minutes=10) for m in recent):
-                    return
-                await asyncio.sleep(random.uniform(6,15))
-                if not in_window(datetime.now(timezone.utc)):return
-                # Recheck shared cooldown just before sending.
-                async for m in ch.history(limit=40):
-                    if m.author.id in BOTS.values() and not m.webhook_id:
-                        if m.reference and m.reference.message_id==message.id:return
-                        if datetime.now(timezone.utc)-m.created_at<timedelta(minutes=10):return
-                        if reactive_text(m.content) and datetime.now(timezone.utc)-m.created_at<timedelta(minutes=45):return
-                template=REACTIONS[kind][1]
-                name=discord.utils.escape_markdown(message.author.display_name.split(" | ")[0][:40])
-                # Refetch privacy and original message before responding.
-                ch=await bot.fetch_channel(CHAT_ID)
-                if ch.guild.id!=GUILD_ID or ch.category_id!=CATEGORY_ID or ch.name!="team-onyx-chat" or not safe(ch):return
-                original=await ch.fetch_message(message.id)
-                if original.author.id!=message.author.id or reaction_kind(original.content)!=kind:return
-                await original.reply(template.format(name=name),mention_author=False,allowed_mentions=discord.AllowedMentions.none())
-                log.info("Onyx reactive banter sent actor=%s kind=%s",actor,kind)
-            except discord.NotFound:
-                return
-            except Exception:
-                log.exception("Onyx reactive banter failed actor=%s",actor)
+                if not in_window(now):return
+                ch=await checked_channel(bot)
+                recent=await recent_replies(ch,now)
+                if len(recent)>=8 or any(now-m.created_at<timedelta(minutes=2) for m in recent):return
+                if any(m.reference.message_id==target.id for m in recent):return
+                if attempt==0:await asyncio.sleep(random.uniform(7,20))
+            original=await ch.fetch_message(target.id)
+            if original.author.id!=target.author.id:return
+            if reactor_id:
+                if not playful_message(original):return
+                if not human_staff(await ch.guild.fetch_member(reactor_id)):return
+            else:
+                if not human_staff(await ch.guild.fetch_member(original.author.id)) or stopped(original.content):return
+            bank=REPLIES[actor][kind]
+            unused=[line for line in bank if not any(m.content==line for m in recent)]
+            if not unused:return
+            await original.reply(random.Random(str(seed)).choice(unused),mention_author=False,allowed_mentions=discord.AllowedMentions.none())
+            log.info("Onyx engagement sent actor=%s kind=%s target=%s",actor,kind,target.id)
+
+    async def respond(message):
+        if message.author.bot or message.webhook_id or not message.guild or message.guild.id!=GUILD_ID or message.channel.id!=CHAT_ID or not in_window(datetime.now(timezone.utc)):return
+        if not human_staff(message.author) or stopped(message.content):return
+        try:
+            ch=await checked_channel(bot)
+            kind=playful_kind(message.content)
+            preferred=None
+            if message.reference and message.reference.message_id:
+                original=await ch.fetch_message(message.reference.message_id)
+                preferred=owner_actor(original)
+                # Each bot can always read its own messages, even without the
+                # privileged content intent. Only respond to its demo banter.
+                if preferred and preferred==actor and not playful_message(original):return
+                if preferred and not kind:kind="banter"
+            if not preferred:
+                for name,uid in BOTS.items():
+                    if uid in [m.id for m in message.mentions] or name.casefold() in (message.content or "").casefold():
+                        preferred=name
+                        if not kind:kind="banter"
+                        break
+            # Raider has message-content intent, so unaddressed chat has one
+            # reliable responder; other bots participate on direct replies.
+            if not preferred:
+                if not kind or random.Random(str(message.id)).random()>.45:return
+                preferred="Raider"
+            if preferred!=actor or not kind:return
+            await deliver(message,kind,message.id)
+        except discord.NotFound:return
+        except Exception:log.exception("Onyx human reply failed actor=%s",actor)
+
+    async def on_emoji(payload):
+        if payload.guild_id!=GUILD_ID or payload.channel_id!=CHAT_ID or payload.user_id in BOTS.values() or not in_window(datetime.now(timezone.utc)):return
+        try:
+            ch=await checked_channel(bot)
+            human=payload.member or await ch.guild.fetch_member(payload.user_id)
+            if not human_staff(human):return
+            msg=await ch.fetch_message(payload.message_id)
+            if owner_actor(msg)!=actor or not playful_message(msg):return
+            if datetime.now(timezone.utc)-msg.created_at>timedelta(minutes=90):return
+            name=str(payload.emoji.name or "").casefold()
+            if not any(x in name for x in ("😂","🤣","💀","😭","👍","🔥","😆","😅","❤️","laugh","kekw","lul","skull","check","heart","clap","pog")):return
+            await deliver(msg,"emoji",payload.message_id,reactor_id=payload.user_id)
+        except discord.NotFound:return
+        except Exception:log.exception("Onyx emoji response failed actor=%s",actor)
+
     bot.add_listener(respond,"on_message")
+    bot.add_listener(on_emoji,"on_raw_reaction_add")
