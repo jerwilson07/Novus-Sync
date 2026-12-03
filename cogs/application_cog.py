@@ -298,10 +298,11 @@ def combined_application_embeds(eligibility, details, submission_line=None):
     if details[0].title not in DETAILS_TITLES:
         raise RuntimeError("Application details embed missing")
     line = submission_line or application_submission_line(eligibility, details[0])
+    compact=any(f.name=="Trial Member Graduation" and "**Raid Trial completed**" in f.value for f in eligibility.fields)
     for i, field in enumerate(eligibility.fields):
         if field.name == "Application Status":
             lines = [x for x in field.value.splitlines() if "**Application submitted**" not in x and "**Application resubmitted**" not in x and "Application pending" not in x]
-            lines.insert(1, line)
+            if not compact:lines.insert(1, line)
             eligibility.set_field_at(i, name=field.name, value="\n".join(lines), inline=False)
             break
     else:
@@ -608,7 +609,31 @@ def applicant_ca_context(values, evidence):
         guide+="\n"+comparison
     return ca,guide
 
+def graduation_ready(trial):
+    return bool(trial and trial.get("graduation") and trial.get("pathway")=="raidtrial" and (trial.get("count") or 0)>=REQUIRED_VOUCHES)
+
+def private_graduation_channel(channel,member):
+    if channel.guild.id!=GUILD or channel.category_id!=CATEGORY or channel.permissions_for(channel.guild.default_role).view_channel:
+        return False
+    if not channel.permissions_for(member).view_channel or not channel.permissions_for(member).send_messages:
+        return False
+    for role in channel.guild.roles:
+        if role.id not in STAFF_IDS and not role.is_bot_managed() and not role.permissions.administrator and channel.permissions_for(role).view_channel:
+            return False
+    for target,ow in channel.overwrites.items():
+        if ow.view_channel is True and not isinstance(target,discord.Role) and target.id!=member.id:
+            if not isinstance(target,discord.Member) or not (target.bot or is_staff(target)):
+                return False
+    return True
+
 def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=None, logo_url=None, applicant_id=None):
+    if not test and graduation_ready(trial):
+        embed=discord.Embed(title=REPORT_TITLE,description=f"**Applicant:** <@{applicant_id}>\n**Current role:** Trial Member",color=discord.Color.green())
+        embed.add_field(name="Trial Member Graduation",value=f"{check()} **Raid Trial completed** • {trial['count']}/{REQUIRED_VOUCHES} unique vouches",inline=False)
+        embed.add_field(name="Application Status",value="▫️ Staff approval pending",inline=False)
+        if logo_url:embed.set_thumbnail(url=logo_url)
+        embed.set_footer(text="Novus Sync - Eligibility Review")
+        return embed
     payload = payload or {}
     values = payload.get("values", {})
     total = sum(values.get(key) or 0 for _, key in RAIDS)
@@ -815,7 +840,7 @@ class ApplicationPromptView(discord.ui.View):
         await self.cog.open_application_form(interaction)
 
 class ApplicationView(LoggedView):
-    def __init__(self, cog, rsn=None, verified=False, approved=False, submitted=False, separate_prompt=False, trial=False):
+    def __init__(self, cog, rsn=None, verified=False, approved=False, submitted=False, separate_prompt=False, trial=False, graduation=False):
         super().__init__(timeout=None)
         self.cog = cog
         self.remove_item(self.verify_gear if verified else self.undo_gear)
@@ -840,7 +865,14 @@ class ApplicationView(LoggedView):
         if approved:
             self.remove_item(self.refresh)
             self.remove_item(self.undo_gear if verified else self.verify_gear)
-        if rsn:
+        if graduation and not approved:
+            for item in list(self.children):
+                if getattr(item,"custom_id",None) not in ("novus:application:vouches:v1","novus:application:approve:v1"):
+                    self.remove_item(item)
+            if self.final_approve not in self.children:
+                self.final_approve.row=1
+                self.add_item(self.final_approve)
+        if rsn and not graduation:
             self.add_item(discord.ui.Button(label="View WOM Profile", url="https://wiseoldman.net/players/" + quote(rsn, safe=""), row=0))
 
     @discord.ui.button(label="Complete Application", style=discord.ButtonStyle.primary, custom_id="novus:application:form:v1", row=2)
@@ -912,12 +944,14 @@ class TrialOfferChoice(LoggedView):
 
 
 class ApprovalChoice(discord.ui.View):
-    def __init__(self, cog, actor_id, message_id, origin):
+    def __init__(self, cog, actor_id, message_id, origin, graduation=False):
         super().__init__(timeout=120)
         self.cog = cog
         self.actor_id = actor_id
         self.message_id = message_id
         self.origin = origin
+        if graduation:
+            self.choose.options=[o for o in self.choose.options if o.value=="raidtrial"]
 
     async def dismiss_prompt(self):
         try:
@@ -1125,7 +1159,10 @@ class ApplicationCog(commands.Cog):
             tc=self.bot.get_cog("TrialKCEligibilityCog")
             pathway,start,deadline=await tc.trial_timing(channel.guild,member) if tc else (None,None,None)
             window=await active_vouch_window(self.bot,channel.guild,member) if pathway=="raidtrial" else None
-            return {"count":len(get_vouches(GUILD,applicant_id,window)) if window else None,"legacy":False,"pathway":pathway}
+            ready=bool(window and window[1]<=datetime.datetime.now(datetime.timezone.utc)<=window[2]
+                       and any(r.id==ROLE_IDS["verified"] for r in member.roles)
+                       and private_graduation_channel(channel,member))
+            return {"count":len(get_vouches(GUILD,applicant_id,window)) if window else None,"legacy":False,"pathway":pathway,"graduation":ready}
         except sqlite3.Error:
             logger.exception("Trial vouch lookup failed applicant=%s", applicant_id)
             return {"count": None, "legacy": True}
@@ -1158,7 +1195,10 @@ class ApplicationCog(commands.Cog):
             embed.set_thumbnail(url=(channel.guild.icon or self.bot.user.display_avatar).url)
             if legacy:
                 embed.add_field(name="Staff review", value="Existing vouch records may predate tracking. Confirm these apply to the current trial.", inline=False)
-            await notice(interaction, True, embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            if not private_graduation_channel(await self.bot.fetch_channel(channel.id),member):
+                return await notice(interaction,True,"This ticket is not private to the applicant and staff; vouches were not posted.",ephemeral=True)
+            await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+            await notice(interaction,True,"Vouches posted in the ticket.",ephemeral=True)
         except Exception:
             logger.exception("Application vouch review failed")
             await notice(interaction, True, "Vouches could not be retrieved. Try /vouches or refresh later.", ephemeral=True)
@@ -1439,8 +1479,9 @@ class ApplicationCog(commands.Cog):
                 except Exception:
                     logger.exception("Applicant CA research baseline could not be saved; application continues")
             trial = await self.trial_context(channel, applicant_id)
-            await self.ensure_form_prompt(channel)
-            message = await channel.send(embed=report_embed(rsn, payload, test, note, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), view=ApplicationView(self, rsn, separate_prompt=True, trial=trial is not None), allowed_mentions=discord.AllowedMentions.none())
+            if not graduation_ready(trial):
+                await self.ensure_form_prompt(channel)
+            message = await channel.send(embed=report_embed(rsn, payload, test, note, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), view=ApplicationView(self, rsn, separate_prompt=True, trial=trial is not None, graduation=graduation_ready(trial)), allowed_mentions=discord.AllowedMentions.none())
             save_report(channel.id, applicant_id, rsn, message.id)
             logger.info("Application KC report published channel=%s message=%s rsn=%s total=%s", channel.id, message.id, rsn, sum((payload or {}).get("values", {}).get(k) or 0 for _,k in RAIDS))
 
@@ -1916,10 +1957,11 @@ class ApplicationCog(commands.Cog):
         if not row or not interaction.message or row[2] != interaction.message.id:
             await notice(interaction, False, "This report is no longer active.", ephemeral=True)
             return
-        if not form_submission(channel.id, row[2]):
+        graduating=graduation_ready(await self.trial_context(channel,row[0]))
+        if not graduating and not form_submission(channel.id, row[2]):
             await notice(interaction, False, "The applicant must complete the application form before approval.", ephemeral=True)
             return
-        if final_approval(channel.id, row[2]) or not gear_reviewer(channel.id, row[2]):
+        if final_approval(channel.id, row[2]) or (not graduating and not gear_reviewer(channel.id, row[2])):
             await notice(interaction, False, "Application already approved or gear review still pending.", ephemeral=True)
             return
         if row[0] == interaction.user.id:
@@ -1927,7 +1969,7 @@ class ApplicationCog(commands.Cog):
             return
         await notice(interaction, False, 
             "Select the completed membership pathway to confirm final approval. Selecting a pathway grants Member access and posts the welcome message." + ("\n**Test ticket: no roles will change.**" if channel.id == TEST_CHANNEL else ""),
-            view=ApprovalChoice(self, interaction.user.id, row[2], interaction), ephemeral=True,
+            view=ApprovalChoice(self, interaction.user.id, row[2], interaction, graduation=graduating), ephemeral=True,
         )
 
     async def complete_approval(self, interaction, message_id, pathway):
@@ -1939,7 +1981,8 @@ class ApplicationCog(commands.Cog):
         lock = self.locks.setdefault(channel.id, asyncio.Lock())
         async with lock:
             row = get_report(channel.id)
-            if not row or row[2] != message_id or not form_submission(channel.id, message_id) or not gear_reviewer(channel.id, message_id) or final_approval(channel.id, message_id):
+            graduating=bool(row and pathway=="raidtrial" and graduation_ready(await self.trial_context(channel,row[0])))
+            if not row or row[2] != message_id or final_approval(channel.id, message_id) or (not graduating and (not form_submission(channel.id, message_id) or not gear_reviewer(channel.id, message_id))):
                 await notice(interaction, True, "Approval is no longer available. Check gear verification and application status.", ephemeral=True)
                 return
             applicant_id, rsn, _ = row
@@ -1981,7 +2024,7 @@ class ApplicationCog(commands.Cog):
                             await notice(interaction, True, "The Raid Trial pathway requires a current Trial Member. Choose another completed pathway.", ephemeral=True)
                             return
                         window=await active_vouch_window(self.bot,channel.guild,member)
-                        if not window:
+                        if not window or not window[1]<=datetime.datetime.now(datetime.timezone.utc)<=window[2]:
                             await notice(interaction,True,"A verified active Raid Trial is required for this pathway.",ephemeral=True)
                             return
                         rows=get_vouches(GUILD,applicant_id,window)
@@ -2114,11 +2157,14 @@ class ApplicationCog(commands.Cog):
         if index is None:
             raise RuntimeError("Approved report status missing")
         kc_result = embed.fields[index].value.partition("\n")[0]
-        embed.set_field_at(index, name="Application Status", value=f"{kc_result}\n{gear_status(gear_reviewer(channel.id, report_id))}\n{check()} **{'Test approval' if test else 'Staff approval'} complete** (by <@{reviewer_id}>)\n**Pathway:** {PATHWAYS[pathway]}", inline=False)
+        compact=pathway=="raidtrial" and any(f.name=="Trial Member Graduation" and "**Raid Trial completed**" in f.value for f in embed.fields)
+        status=f"{check()} **{'Test approval' if test else 'Staff approval'} complete** (by <@{reviewer_id}>)"
+        if not compact:status=f"{kc_result}\n{gear_status(gear_reviewer(channel.id, report_id))}\n"+status+f"\n**Pathway:** {PATHWAYS[pathway]}"
+        embed.set_field_at(index,name="Application Status",value=status,inline=False)
         if not test:
             embed.color = discord.Color.green()
         embed.set_thumbnail(url=(channel.guild.icon or self.bot.user.display_avatar).url)
-        await self.edit_application_report(report, embed, content=None, view=ApplicationView(self, rsn, verified=True, approved=True))
+        await self.edit_application_report(report, embed, content=None, view=ApplicationView(self, rsn, verified=True, approved=True, graduation=compact))
         await self.reconcile_details_status(channel, report_id)
         if get_form_prompt(channel.id):
             await self.update_form_prompt(channel, "**Application complete.**")
@@ -2184,12 +2230,42 @@ class ApplicationCog(commands.Cog):
         guild = self.bot.get_guild(GUILD)
         if not guild:
             return
+        # Reconcile completed active Raid Trials in place before ordinary application recovery.
+        graduated_reports=set()
+        with closing(db()) as conn:
+            review_rows=conn.execute("SELECT r.channel_id,r.message_id,r.applicant_id,r.rsn FROM application_kc_reports r LEFT JOIN application_final_approvals a ON a.channel_id=r.channel_id AND a.message_id=r.message_id WHERE a.message_id IS NULL AND r.applicant_id IS NOT NULL").fetchall()
+        for channel_id,report_id,applicant_id,rsn in review_rows:
+            channel=guild.get_channel(channel_id)
+            member=guild.get_member(applicant_id)
+            if not isinstance(channel,discord.TextChannel) or channel.category_id!=CATEGORY or not member or not is_trial(member):
+                continue
+            try:
+                async with self.locks.setdefault(channel_id,asyncio.Lock()):
+                    trial=await self.trial_context(channel,applicant_id)
+                    if not graduation_ready(trial):continue
+                    report=await channel.fetch_message(report_id)
+                    if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:continue
+                    graduated_reports.add((channel_id,report_id))
+                    desired=report_embed(rsn,None,trial=trial,logo_url=(guild.icon or self.bot.user.display_avatar).url,applicant_id=applicant_id)
+                    view=ApplicationView(self,rsn,trial=True,graduation=True)
+                    if report.embeds[0].to_dict()!=desired.to_dict() or application_button_layout([r.to_dict() for r in report.components])!=application_button_layout(view.to_components()):
+                        await self.edit_application_report(report,desired,content=None,view=view)
+                    if get_form_prompt(channel_id):
+                        prompt=await channel.fetch_message(get_form_prompt(channel_id))
+                        if prompt.author.id==self.bot.user.id and (prompt.components or prompt.content!="**Raid Trial complete. Staff approval pending.**"):
+                            await self.update_form_prompt(channel,"**Raid Trial complete. Staff approval pending.**")
+                    logger.info("Raid Trial graduation review reconciled channel=%s report=%s",channel_id,report_id)
+            except discord.NotFound:
+                continue
+            except Exception:
+                logger.exception("Raid Trial graduation reconciliation failed channel=%s",channel_id)
         # Reconcile saved details for open tickets, including submissions from older versions.
         with closing(db()) as conn:
             submitted_reports = conn.execute(
                 "SELECT r.channel_id, r.message_id FROM application_kc_reports r "
                 "JOIN application_form_submissions s ON s.channel_id=r.channel_id AND s.report_id=r.message_id"
             ).fetchall()
+        submitted_reports=[r for r in submitted_reports if tuple(r) not in graduated_reports]
         for channel_id, report_id in submitted_reports:
             if (channel_id, report_id) in self.details_reconciled:
                 continue
@@ -2260,6 +2336,7 @@ class ApplicationCog(commands.Cog):
                 "WHERE s.report_id IS NULL AND a.message_id IS NULL"
             ).fetchall()
         for channel_id, report_id in pending_reports:
+            if (channel_id,report_id) in graduated_reports:continue
             channel = guild.get_channel(channel_id)
             if not isinstance(channel, discord.TextChannel) or channel.category_id != CATEGORY:
                 continue
@@ -2519,6 +2596,9 @@ class ApplicationCog(commands.Cog):
                 return
             reviewer = gear_reviewer(channel.id, interaction.message.id)
             trial = await self.trial_context(channel, applicant_id)
+            if graduation_ready(trial):
+                await self.edit_application_report(await channel.fetch_message(interaction.message.id),report_embed(rsn,None,trial=trial,logo_url=(channel.guild.icon or self.bot.user.display_avatar).url,applicant_id=applicant_id),content=None,view=ApplicationView(self,rsn,trial=True,graduation=True))
+                return await notice(interaction,True,"Raid Trial graduation review refreshed.",ephemeral=True)
             await self.edit_application_report(await channel.fetch_message(interaction.message.id), report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), content=form_content(channel.id, interaction.message.id), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, interaction.message.id)), separate_prompt=bool(get_form_prompt(channel.id)), trial=trial is not None))
             synced = await self.reconcile_details_status(channel, interaction.message.id)
             await notice(interaction, True, "Eligibility report refreshed." if synced else "Eligibility report refreshed; details card update pending.", ephemeral=True)
@@ -2534,3 +2614,4 @@ async def setup(bot):
     bot.add_view(ApplicationView(cog, verified=True, trial=True))
     bot.add_view(ApplicationView(cog, submitted=True))
     bot.add_view(ApplicationView(cog, submitted=True, verified=True))
+    bot.add_view(ApplicationView(cog, trial=True, graduation=True))
