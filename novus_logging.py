@@ -341,3 +341,107 @@ def start_check_migration(client):
         return
     client._check_history_started=True
     start_logged_task(migrate_existing_checks(client),name="novus-check-history")
+    start_logged_task(migrate_replaced_tfa_emoji(client),name="novus-tfa-emoji-history")
+
+
+# Exact replacement only: never change another emoji or user-authored posts.
+_TFA_OLD_ID = "1571026951001342044"
+_TFA_NEW_ID = "1577916989454811240"
+
+def _replace_tfa_text(value):
+    return value.replace(f"<:tfa:{_TFA_OLD_ID}>", f"<:tfa:{_TFA_NEW_ID}>").replace(
+        f"/emojis/{_TFA_OLD_ID}.", f"/emojis/{_TFA_NEW_ID}.")
+
+def _replace_tfa_fields(value):
+    if isinstance(value, str):
+        return _replace_tfa_text(value)
+    if isinstance(value, list):
+        return [_replace_tfa_fields(v) for v in value]
+    if isinstance(value, dict):
+        result = {k:_replace_tfa_fields(v) for k,v in value.items()}
+        if str(value.get("id")) == _TFA_OLD_ID and value.get("name") == "tfa":
+            result["id"] = _TFA_NEW_ID
+        return result
+    return value
+
+async def migrate_replaced_tfa_emoji(client):
+    """Edit only the bot's own old TFA emoji references, preserving controls."""
+    import sqlite3
+    from datetime import timedelta
+    from discord.http import Route
+    guild = client.get_guild(_NOVUS_GUILD)
+    if guild is None or client.user is None:
+        return
+    log = logging.getLogger("novus.ui")
+    emojis = await guild.fetch_emojis()
+    if not any(str(e.id) == _TFA_NEW_ID and e.name == "tfa" and e.available for e in emojis):
+        log.warning("TFA emoji replacement skipped: new server emoji unavailable")
+        return
+    state_path = os.path.join(os.getenv("NOVUS_DATA_DIR") or ("/data" if os.path.isdir("/data") and os.access("/data", os.W_OK) else "."), "novus-ui-migrations.sqlite3")
+    key = f"tfa-emoji:{_TFA_NEW_ID}:{client.user.id}:{guild.id}"
+    with sqlite3.connect(state_path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS migrations (key TEXT PRIMARY KEY)")
+        if conn.execute("SELECT 1 FROM migrations WHERE key=?", (key,)).fetchone():
+            return
+    channels = {c.id:c for c in list(guild.text_channels) + list(guild.threads)}
+    try:
+        for thread in await guild.active_threads():
+            channels[thread.id] = thread
+    except discord.HTTPException:
+        pass
+    counts = dict(edited=0,errors=0,unreadable=0,channels=0)
+    after = discord.utils.snowflake_time(int(_TFA_OLD_ID)) - timedelta(minutes=1)
+    # Most recently active channels first, newest messages first within each.
+    for channel in sorted(channels.values(), key=lambda c:getattr(c,"last_message_id",None) or c.id, reverse=True):
+        if guild.me is None:
+            counts["errors"] += 1
+            break
+        perms = channel.permissions_for(guild.me)
+        if not perms.view_channel or not perms.read_message_history:
+            counts["unreadable"] += 1
+            continue
+        counts["channels"] += 1
+        try:
+            async for message in channel.history(limit=None,after=after,oldest_first=False):
+                if message.author.id != client.user.id or message.flags.ephemeral:
+                    continue
+                # Refetch only candidate messages to avoid overwriting a concurrent update.
+                parts = {"content":message.content,
+                         "embeds":[e.to_dict() for e in message.embeds],
+                         "components":[c.to_dict() for c in message.components]}
+                if _replace_tfa_fields(parts) == parts:
+                    continue
+                try:
+                    latest = await channel.fetch_message(message.id)
+                    original = {"content":latest.content,
+                                "embeds":[e.to_dict() for e in latest.embeds],
+                                "components":[c.to_dict() for c in latest.components]}
+                    revised = _replace_tfa_fields(original)
+                    edits = {k:v for k,v in revised.items() if v != original[k]}
+                    if not edits:
+                        continue
+                    edits["allowed_mentions"] = {"parse":[]}
+                    # Raw PATCH leaves registered interaction callbacks and attachments alone.
+                    saved = await client.http.request(Route("PATCH","/channels/{channel_id}/messages/{message_id}",channel_id=channel.id,message_id=message.id),json=edits)
+                    if any(_TFA_OLD_ID in json.dumps(saved.get(k, "")) for k in edits if k != "allowed_mentions"):
+                        counts["errors"] += 1
+                        log.warning("TFA emoji replacement readback mismatch message=%s",message.id)
+                    else:
+                        counts["edited"] += 1
+                        log.info("Verified TFA emoji replacement channel=%s message=%s",channel.id,message.id)
+                    await asyncio.sleep(1.4)
+                except discord.NotFound:
+                    continue
+                except discord.HTTPException:
+                    counts["errors"] += 1
+                    log.exception("TFA emoji edit failed message=%s",message.id)
+        except discord.Forbidden:
+            counts["unreadable"] += 1
+        except Exception:
+            counts["errors"] += 1
+            log.exception("TFA emoji history scan failed channel=%s",channel.id)
+        await asyncio.sleep(0.3)
+    log.info("TFA emoji migration complete %s",counts)
+    if not counts["errors"]:
+        with sqlite3.connect(state_path) as conn:
+            conn.execute("INSERT OR IGNORE INTO migrations VALUES (?)",(key,))
