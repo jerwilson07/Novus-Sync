@@ -52,6 +52,44 @@ class ClanDepartureCog(commands.Cog):
             UNION ALL SELECT rsn,wom_id FROM alt_links WHERE guild_id=? AND discord_id=?""",
             (guild_id,discord_id,guild_id,discord_id)).fetchall()
 
+    async def recover_staff_confirmed_departure_link(self, guild_id, roster):
+        # Staff confirmed this former member and explicitly linked the RSN.
+        # Resolve the missing ID only for that exact saved primary; never
+        # infer identity from a Discord nickname or transfer a claimed ID.
+        did, rsn = 754985408470712321, "amadeuspvm"
+        with closing(sqlite3.connect("wom_multi.db")) as conn:
+            c = conn.cursor()
+            rows = self.accounts(c,guild_id,did)
+        if rows != [(rsn,None)]:
+            return
+        player = await self.get(f"/players/{quote(rsn,safe='')}")
+        if not isinstance(player,dict) or type(player.get("id")) is not int or key(player.get("username")) != key(rsn):
+            logger.info("Novus Amadeuspvm departure recovery deferred: exact WOM identity unavailable")
+            return
+        pid = player["id"]
+        if pid in roster or any(key(row["player"].get("username")) == key(rsn) for row in roster.values()):
+            return
+        events = await self.get(f"/groups/{GROUP_ID}/activity", {"limit":50,"offset":0})
+        if not isinstance(events,list) or not all(isinstance(e,dict) for e in events):
+            return
+        with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+            c = conn.cursor()
+            store_group_activity(c,guild_id,GROUP_ID,events)
+            if not departure_events(c,guild_id,GROUP_ID,{pid},dt.datetime.now(dt.timezone.utc)):
+                logger.info("Novus Amadeuspvm departure recovery deferred: no documented leave pid=%s",pid)
+                return
+            if self.accounts(c,guild_id,did) != [(rsn,None)]:
+                return
+            if c.execute("""SELECT 1 FROM links WHERE guild_id=? AND wom_id=?
+                         UNION ALL SELECT 1 FROM alt_links WHERE guild_id=? AND wom_id=?""",
+                         (guild_id,pid,guild_id,pid)).fetchone():
+                logger.warning("Novus Amadeuspvm departure recovery deferred: WOM ID already claimed")
+                return
+            changed = c.execute("""UPDATE links SET wom_id=? WHERE guild_id=? AND discord_id=?
+                                AND rsn=? AND wom_id IS NULL""",(pid,guild_id,did,rsn)).rowcount
+            if changed:
+                logger.info("Novus Amadeuspvm departure recovery linked stable WOM ID=%s discord=%s",pid,did)
+
     async def confirm_account(self, pid, names, roster, *, final=False):
         # Query the durable ID instead of assuming a missing old RSN is a departure.
         player = await self.get(f"/players/id/{pid}")
@@ -131,6 +169,7 @@ class ClanDepartureCog(commands.Cog):
             if added:
                 logger.info("Novus WOM roster detected %s newly present account IDs; staff approval unchanged",len(added))
         self.last_roster_ids = ids
+        await self.recover_staff_confirmed_departure_link(guild.id, roster)
         # No player-specific requests for present members. Staff approval is
         # still required for new/rejoining members who have no Member role.
         candidates = []
