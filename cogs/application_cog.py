@@ -78,6 +78,7 @@ def initialize():
         conn.execute("CREATE TABLE IF NOT EXISTS application_message_tests (test_key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_form_submissions (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, applicant_id INTEGER NOT NULL, response_id INTEGER NOT NULL, submitted_at TEXT NOT NULL, PRIMARY KEY(channel_id, report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_form_prompts (channel_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS application_verification_prompts (channel_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_welcome_delivery (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, welcome_id INTEGER, PRIMARY KEY(channel_id, report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_inactivity_reminders (channel_id INTEGER PRIMARY KEY, report_id INTEGER NOT NULL, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_staff_notices (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY(channel_id,report_id))")
@@ -1103,7 +1104,7 @@ class ApplicationCog(commands.Cog):
         except Exception:
             logger.exception("Application KC verification lookup failed")
 
-    async def resolve_applicant(self, channel):
+    async def resolve_applicant(self, channel, *, return_unverified=False):
         if channel.guild.id!=GUILD or channel.category_id!=CATEGORY or channel.permissions_for(channel.guild.default_role).view_channel:
             return None,None
         candidates = []
@@ -1146,13 +1147,70 @@ class ApplicationCog(commands.Cog):
         if not any(r.id == ROLE_IDS["verified"] for r in member.roles):
             # Never broaden automatic RSN verification to ambiguous invitations.
             if len(candidates)!=1:
-                return None,None
+                return (member.id, None) if return_unverified else (None, None)
             rsn = await self.auto_verify_applicant(channel, member)
-            return (member.id, rsn) if rsn else (None, None)
+            return (member.id, rsn) if rsn or return_unverified else (None, None)
         with closing(db()) as conn:
             saved = conn.execute("SELECT rsn FROM links WHERE guild_id=? AND discord_id=?", (channel.guild.id, member.id)).fetchone()
         rsn = primary_name(saved[0] if saved and saved[0] else member.nick)
         return member.id, rsn
+
+    async def ensure_verification_prompt(self, channel, applicant_id):
+        if not applicant_id or get_report(channel.id):
+            return
+        opening = await application_ticket_opening(channel)
+        if not opening or not ticket_open_state(opening):
+            return
+        with closing(db()) as conn:
+            row = conn.execute("SELECT message_id FROM application_verification_prompts WHERE channel_id=?", (channel.id,)).fetchone()
+        if row:
+            try:
+                await channel.fetch_message(row[0])
+                return
+            except discord.NotFound:
+                pass
+            except discord.HTTPException:
+                return
+        # Recover a delivered prompt if the process stopped before saving.
+        async for message in channel.history(limit=100):
+            if message.author.id == self.bot.user.id and "RSN Verification Required" in message.content and message.content.startswith("## "):
+                with closing(db()) as conn, conn:
+                    conn.execute("INSERT OR REPLACE INTO application_verification_prompts VALUES (?,?)", (channel.id, message.id))
+                return
+        mention = "</rsn:1575000836361162773>"
+        try:
+            commands_list = await self.bot.tree.fetch_commands()
+            command = next((c for c in commands_list if c.name == "rsn" and c.type == discord.AppCommandType.chat_input), None)
+            if command:
+                mention = f"</rsn:{command.id}>"
+        except discord.HTTPException:
+            logger.info("Application verification prompt using last confirmed RSN command ID")
+        content = (
+            f"## {STATUS_WARNING} RSN Verification Required\n"
+            f"Please use {mention} to verify your RuneScape username. "
+            "Your application eligibility report will automatically generate once verified."
+        )
+        message = await channel.send(content, allowed_mentions=discord.AllowedMentions.none())
+        with closing(db()) as conn, conn:
+            conn.execute("INSERT OR REPLACE INTO application_verification_prompts VALUES (?,?)", (channel.id, message.id))
+        logger.info("Application RSN verification prompt posted channel=%s applicant=%s message=%s", channel.id, applicant_id, message.id)
+
+    async def remove_verification_prompt(self, channel):
+        with closing(db()) as conn:
+            row = conn.execute("SELECT message_id FROM application_verification_prompts WHERE channel_id=?", (channel.id,)).fetchone()
+        if not row:
+            return
+        try:
+            message = await channel.fetch_message(row[0])
+            if message.author.id == self.bot.user.id and "RSN Verification Required" in message.content and message.content.startswith("## "):
+                await message.delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException:
+            logger.warning("Application verification prompt cleanup deferred channel=%s", channel.id)
+            return
+        with closing(db()) as conn, conn:
+            conn.execute("DELETE FROM application_verification_prompts WHERE channel_id=? AND message_id=?", (channel.id, row[0]))
 
     async def auto_verify_applicant(self, channel, member):
         # Only a genuine application ticket with one explicit human participant
@@ -1569,14 +1627,17 @@ class ApplicationCog(commands.Cog):
         lock = self.locks.setdefault(channel.id, asyncio.Lock())
         async with lock:
             if get_report(channel.id):
+                await self.remove_verification_prompt(channel)
                 return
             test = channel.id == TEST_CHANNEL
             if test:
                 applicant_id, rsn = None, "Vecs"
             else:
-                applicant_id, rsn = await self.resolve_applicant(channel)
+                applicant_id, rsn = await self.resolve_applicant(channel, return_unverified=True)
             if not rsn:
-                logger.warning("Application applicant not unambiguous in channel %s; skipping report", channel.id)
+                if applicant_id and not test:
+                    await self.ensure_verification_prompt(channel, applicant_id)
+                logger.info("Application report deferred channel=%s applicant=%s; owner or RSN unresolved", channel.id, applicant_id)
                 return
             # Recover a bot-owned report if posting succeeded before the database write.
             async for msg in channel.history(limit=100):
@@ -1588,6 +1649,7 @@ class ApplicationCog(commands.Cog):
                     logger.warning("Unmapped application report has mismatched RSN in %s; manual review needed", channel.id)
                     return
                 save_report(channel.id, applicant_id, rsn, msg.id)
+                await self.remove_verification_prompt(channel)
                 logger.info("Recovered application report channel=%s message=%s", channel.id, msg.id)
                 return
             # Capture the applicant's status before any approval can change roles.
@@ -1613,6 +1675,7 @@ class ApplicationCog(commands.Cog):
                 await self.ensure_form_prompt(channel)
             message = await channel.send(embed=report_embed(rsn, payload, test, note, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), view=ApplicationView(self, rsn, separate_prompt=True, trial=trial is not None, graduation=trial.get("approval_pathway") if graduation_ready(trial) else False), allowed_mentions=discord.AllowedMentions.none())
             save_report(channel.id, applicant_id, rsn, message.id)
+            await self.remove_verification_prompt(channel)
             logger.info("Application KC report published channel=%s message=%s rsn=%s total=%s", channel.id, message.id, rsn, sum((payload or {}).get("values", {}).get(k) or 0 for _,k in RAIDS))
 
     @commands.Cog.listener()
@@ -1699,7 +1762,9 @@ class ApplicationCog(commands.Cog):
         if after.guild.id != GUILD or after.bot:
             return
         role_id = ROLE_IDS["verified"]
-        if any(r.id == role_id for r in before.roles) or not any(r.id == role_id for r in after.roles):
+        if not any(r.id == role_id for r in after.roles):
+            return
+        if any(r.id == role_id for r in before.roles) and before.nick == after.nick:
             return
         for channel in after.guild.text_channels:
             if channel.id == TEST_CHANNEL or channel.category_id != CATEGORY or get_report(channel.id):
@@ -2692,9 +2757,12 @@ class ApplicationCog(commands.Cog):
                 logger.exception("Application gear gate reconciliation failed channel=%s", channel_id)
         cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=24)
         for channel in guild.text_channels:
-            if channel.id == TEST_CHANNEL or channel.category_id != CATEGORY or channel.created_at < cutoff or get_report(channel.id):
+            if channel.id == TEST_CHANNEL or channel.category_id != CATEGORY or channel.created_at < cutoff:
                 continue
             try:
+                if get_report(channel.id):
+                    await self.remove_verification_prompt(channel)
+                    continue
                 # Limit recovery to tickets with a genuine bot-generated opening embed.
                 found = False
                 async for message in channel.history(limit=20, oldest_first=True):
