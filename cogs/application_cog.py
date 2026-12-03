@@ -1399,6 +1399,26 @@ class ApplicationCog(commands.Cog):
         save_form_prompt(channel.id, prompt.id)
         return prompt
 
+    async def remove_completed_form_prompt(self,channel,report_id):
+        if not final_approval(channel.id,report_id):return
+        prompt_id=get_form_prompt(channel.id)
+        if not prompt_id:return
+        try:
+            prompt=await channel.fetch_message(prompt_id)
+        except discord.NotFound:
+            return
+        if prompt.author.id!=self.bot.user.id:return
+        if prompt_id==report_id:
+            if prompt.embeds and prompt.embeds[0].title in REPORT_TITLES and prompt.content=="**Application complete.**":
+                await prompt.edit(content=None,allowed_mentions=discord.AllowedMentions.none())
+        elif not prompt.embeds and not prompt.attachments and prompt.content in ("**Application complete.**","**Trial requirements ready for staff review.**","**Raid Trial complete. Staff approval pending.**",APPLICATION_SUBMITTED,APPLICATION_INTRO):
+            await prompt.delete()
+        else:
+            return
+        with closing(db()) as conn,conn:
+            conn.execute("DELETE FROM application_form_prompts WHERE channel_id=? AND message_id=?",(channel.id,prompt_id))
+        logger.info("Redundant completed application prompt removed channel=%s prompt=%s",channel.id,prompt_id)
+
     async def update_form_prompt(self, channel, content):
         prompt_id = get_form_prompt(channel.id)
         if prompt_id:
@@ -2279,7 +2299,7 @@ class ApplicationCog(commands.Cog):
         await self.edit_application_report(report, embed, content=None, view=ApplicationView(self, rsn, verified=True, approved=True, graduation=compact))
         await self.reconcile_details_status(channel, report_id)
         if get_form_prompt(channel.id):
-            await self.update_form_prompt(channel, "**Application complete.**")
+            await self.remove_completed_form_prompt(channel,report_id)
         graduating=not test and is_recorded_graduation(channel.id,report_id,applicant_id,pathway)
         # Reply reference identifies the welcome even if a restart interrupted the database write.
         async for candidate in channel.history(limit=150, after=report):
@@ -2504,6 +2524,7 @@ class ApplicationCog(commands.Cog):
                 if not native_review_ticket(ch):continue
                 try:
                     async with self.locks.setdefault(cid,asyncio.Lock()):
+                        await self.remove_completed_form_prompt(ch,report_id)
                         await self.ensure_native_delete_button(ch,report_id)
                 except discord.NotFound:
                     continue
