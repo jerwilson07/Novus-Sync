@@ -386,6 +386,19 @@ Any FFA arrangement, including for Ironmen, must be agreed to by **every team me
 Don’t be shy about asking questions or jumping into a group. See you on 346!"""
 
 
+def graduation_welcome(applicant_id,pathway):
+    completed="your Raid Trial" if pathway=="raidtrial" else "your trial membership requirements"
+    return (f"## Congratulations, <@{applicant_id}>!\n\n"
+            f"You've successfully completed {completed} and are now a full Novus member.\n\n"
+            "**Membership granted:** Squire\n\n"
+            "Welcome officially to Novus. See you on 346!")
+
+def is_recorded_graduation(channel_id,report_id,applicant_id,pathway):
+    if not applicant_id:return False
+    with closing(db()) as conn:
+        recorded=conn.execute("SELECT 1 FROM application_trial_graduations WHERE channel_id=? AND report_id=? AND applicant_id=?",(channel_id,report_id,applicant_id)).fetchone()
+    return bool(recorded or pathway=="raidtrial")
+
 def welcome_text(guild):
     channel_names = (
         "assign-roles", "create-lfg", "raid-academy", "join-novus",
@@ -987,6 +1000,7 @@ class ApplicationCog(commands.Cog):
         self.test_checked = False
         self.details_reconciled = set()
         self.welcome_revision_checked = False
+        self.ivyssa_welcome_checked = False
         self.layout_reconciled = set()
         self.recovery_loop.start()
 
@@ -2168,13 +2182,15 @@ class ApplicationCog(commands.Cog):
         await self.reconcile_details_status(channel, report_id)
         if get_form_prompt(channel.id):
             await self.update_form_prompt(channel, "**Application complete.**")
+        graduating=not test and is_recorded_graduation(channel.id,report_id,applicant_id,pathway)
         # Reply reference identifies the welcome even if a restart interrupted the database write.
         async for candidate in channel.history(limit=150, after=report):
-            if candidate.author.id == self.bot.user.id and candidate.reference and candidate.reference.message_id == report_id and "## Welcome to Novus!" in candidate.content:
+            if candidate.author.id == self.bot.user.id and candidate.reference and candidate.reference.message_id == report_id and ("## Welcome to Novus!" in candidate.content or (graduating and candidate.content.startswith(f"## Congratulations, <@{applicant_id}>!"))):
                 mark_welcome_delivered(channel.id, report_id, candidate.id)
                 return
         prefix = "**Staff test - welcome preview (no roles changed)**\n" if test else f"<@{applicant_id}>\n"
-        welcome = await channel.send(prefix + welcome_text(channel.guild), reference=report.to_reference(fail_if_not_exists=False), mention_author=False, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
+        body=graduation_welcome(applicant_id,pathway) if graduating else prefix + welcome_text(channel.guild)
+        welcome = await channel.send(body, reference=report.to_reference(fail_if_not_exists=False), mention_author=False, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
         mark_welcome_delivered(channel.id, report_id, welcome.id)
         logger.info("Application welcome delivered channel=%s report=%s welcome=%s", channel.id, report_id, welcome.id)
 
@@ -2209,8 +2225,39 @@ class ApplicationCog(commands.Cog):
         except Exception:
             logger.exception("Existing application welcome revision failed channel=%s", channel_id)
 
+    async def revise_ivyssa_graduation_welcome(self):
+        # Explicitly requested in-place correction, scoped to the existing
+        # approved Ivyssa application and its recorded welcome message.
+        with closing(db()) as conn:
+            rows=conn.execute("SELECT r.channel_id,r.message_id,r.applicant_id,a.pathway,w.welcome_id FROM application_kc_reports r JOIN application_final_approvals a ON a.channel_id=r.channel_id AND a.message_id=r.message_id JOIN application_welcome_delivery w ON w.channel_id=r.channel_id AND w.report_id=r.message_id WHERE lower(trim(r.rsn))='ivyssa' AND w.welcome_id IS NOT NULL ORDER BY a.rowid DESC").fetchall()
+        for channel_id,report_id,applicant_id,pathway,welcome_id in rows:
+            if not is_recorded_graduation(channel_id,report_id,applicant_id,pathway):continue
+            try:
+                channel=self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
+                if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.category_id!=CATEGORY:continue
+                message=await channel.fetch_message(welcome_id)
+                if message.author.id!=self.bot.user.id or not message.reference or message.reference.message_id!=report_id:continue
+                desired=graduation_welcome(applicant_id,pathway)
+                if message.content==desired:
+                    self.ivyssa_welcome_checked=True
+                    return
+                if not message.content.startswith(f"<@{applicant_id}>") or "## Welcome to Novus!" not in message.content:continue
+                await message.edit(content=desired,allowed_mentions=discord.AllowedMentions.none())
+                confirmed=await channel.fetch_message(welcome_id)
+                if confirmed.content!=desired:raise RuntimeError("Graduation welcome readback mismatch")
+                self.ivyssa_welcome_checked=True
+                logger.info("Ivyssa graduation welcome revised channel=%s message=%s",channel_id,welcome_id)
+                return
+            except discord.NotFound:
+                continue
+            except Exception:
+                logger.exception("Ivyssa graduation welcome revision failed channel=%s",channel_id)
+                return
+
     @tasks.loop(minutes=5)
     async def recovery_loop(self):
+        if not self.ivyssa_welcome_checked:
+            await self.revise_ivyssa_graduation_welcome()
         if not self.welcome_revision_checked:
             await self.revise_existing_welcome()
         for channel_id, report_id in pending_deliveries():
