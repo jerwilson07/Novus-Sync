@@ -191,7 +191,7 @@ class GeneralCog(commands.Cog):
             inline=False,
         )
         if any(role.id==1533946244018344016 for role in getattr(interaction.user,"roles",())):
-            embed.add_field(name="Trial Progress",value="`/rpp` • Personal RPP progress\n`!rpp` • RPP guide\n`!raidtrial` • Raid Trial guide",inline=False)
+            embed.add_field(name="Trial Progress",value="`/rpp` • Personal RPP progress\n`!trial` • All trial pathways",inline=False)
         embed.add_field(
             name="PvM & Progression",
             value=(

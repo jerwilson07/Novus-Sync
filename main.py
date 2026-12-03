@@ -1159,7 +1159,7 @@ class WOMBot(
                         "no new message was sent."
                     )
                 else:
-                    await original_post.edit(content="## ✦ Raid Trial Vouches\n\nFor anyone completing **`!raidtrial`**:\n\n• Get **3 vouches** from different Novus members you've raided with.\n• Have each member use **`/vouch`** and select your Discord name.\n• At **3/3**, staff is notified to review your trial.\n\n-# Vouches do not guarantee membership approval.")
+                    await original_post.edit(content="## ✦ Raid Trial Vouches\n\nFor applicants on the **Raid Trial** pathway (see `!trial`):\n\n• Get **3 vouches** from different Novus members you've raided with.\n• Have each member use **`/vouch`** and select your Discord name.\n• At **3/3**, staff is notified to review your trial.\n\n-# Vouches do not guarantee membership approval.")
                     conn = sqlite3.connect(DB_PATH)
                     try:
                         conn.execute(
@@ -1219,7 +1219,7 @@ class WOMBot(
                     )
                 else:
                     await original_post.edit(
-                        content="## ✦ Raid Trial Vouch System\n**For applicants undergoing `!raidtrial`:**\n\n• **`/vouch`** — Any full Novus Member+ can vouch for a Trial Member they've raided with. Comments are optional; the bot records who submitted it.\n• **One vouch per member** — Duplicate vouches won't count.\n• **Each vouch** — A brief progress update (1/3, 2/3, etc.) appears here without pinging staff.\n• **3 unique vouches** — Staff are tagged with the references and comments for review.\n• **`/vouches`** — Staff can select a current Trial Member to review saved feedback.\n\n-# Vouches trigger staff review, not automatic approval. The bot checks the Trial Member role; staff should confirm `!raidtrial` eligibility.",
+                        content="## ✦ Raid Trial Vouch System\n**For applicants on the **Raid Trial** pathway (see `!trial`):**\n\n• **`/vouch`** — Any full Novus Member+ can vouch for a Trial Member they've raided with. Comments are optional; the bot records who submitted it.\n• **One vouch per member** — Duplicate vouches won't count.\n• **Each vouch** — A brief progress update (1/3, 2/3, etc.) appears here without pinging staff.\n• **3 unique vouches** — Staff are tagged with the references and comments for review.\n• **`/vouches`** — Staff can select a current Trial Member to review saved feedback.\n\n-# Vouches trigger staff review, not automatic approval. The bot checks the Trial Member role; staff should confirm Raid Trial eligibility.",
                         allowed_mentions=discord.AllowedMentions.none()
                     )
                     conn = sqlite3.connect(DB_PATH)

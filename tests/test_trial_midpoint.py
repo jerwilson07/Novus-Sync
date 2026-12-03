@@ -20,7 +20,7 @@ class TrialMidpointTests(unittest.TestCase):
 
     def test_contextual_guidance(self):
         end=dt.datetime(2027,1,1,tzinfo=dt.timezone.utc)
-        for pathway,command in (("kc","!reqs"),("rpp","/rpp"),("raidtrial","!raidtrial")):
+        for pathway,command in (("kc","!reqs"),("rpp","/rpp"),("raidtrial","!trial")):
             card=trial_notice_embed("midpoint",pathway,end,"Remaining requirements")
             fields={field.name:field.value for field in card.fields}
             self.assertIn("Midpoint Check",card.title)

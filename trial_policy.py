@@ -10,9 +10,9 @@ RAID_TRIAL_DAYS = 14
 TRIAL_MONTHS = 1
 ET = ZoneInfo("America/New_York")
 PATHWAY_NAMES = {"kc": "KC Progression", "rpp": "Raid Prep Program", "raidtrial": "Raid Trial"}
-RPP_GUIDANCE = "`!rpp` Requirements • `/rpp` My progress"
+RPP_GUIDANCE = "`!trial` Trial pathways • `/rpp` My progress"
 KC_GUIDANCE = "`!reqs` Membership requirements"
-RAID_GUIDANCE = "`!raidtrial` Guide • `/vouch` Member vouches"
+RAID_GUIDANCE = "`!trial` Trial pathways • `/vouch` Member vouches"
 STAFF_RAID_GUIDANCE = "`/vouches` Review vouches"
 RAIDS = (
     ("CoX", "chambers_of_xeric"),
@@ -51,9 +51,9 @@ TRIAL_HUB_URL = "https://discord.com/channels/1532817291048124466/15447472519838
 def pathway_guidance(pathway, *, active=False):
     commands=[KC_GUIDANCE]
     if pathway=="rpp":
-        commands.append(RPP_GUIDANCE if active else "`!rpp` Program guide")
+        commands.append(RPP_GUIDANCE if active else "`!trial` Trial pathways")
     elif pathway=="raidtrial":
-        commands.append(RAID_GUIDANCE if active else "`!raidtrial` Trial guide")
+        commands.append(RAID_GUIDANCE if active else "`!trial` Trial pathways")
     return " • ".join(commands)
 
 def applicant_guidance(recommendation, *, active_pathway=None):
@@ -61,7 +61,7 @@ def applicant_guidance(recommendation, *, active_pathway=None):
         return pathway_guidance(active_pathway,active=True)
     commands=[KC_GUIDANCE]
     if "RPP" in recommendation:
-        commands.append("`!rpp` Program guide")
-    if "Raid Trial" in recommendation:
-        commands.append("`!raidtrial` Trial guide")
+        commands.append("`!trial` Trial pathways")
+    if "Raid Trial" in recommendation and "`!trial` Trial pathways" not in commands:
+        commands.append("`!trial` Trial pathways")
     return " • ".join(commands)

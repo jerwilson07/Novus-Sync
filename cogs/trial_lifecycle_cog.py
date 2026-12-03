@@ -45,10 +45,10 @@ def personalized_instruction(pathway,line,ready,due,count=None):
         word="vouch" if remaining==1 else "vouches"
         action=(" Contact staff about an extension before earning further vouches." if due else
                 " Continue raiding with Novus members who can submit a vouch using `/vouch` after observing your performance.")
-        return (f"\n**{count}/{REQUIRED_VOUCHES} required vouches received.** You need **{remaining} more {word}** to fulfill your Raid Trial requirements."+action+"\nOnce complete, apply for staff review. `!raidtrial` Guide • `/vouch` Member vouches.",False)
+        return (f"\n**{count}/{REQUIRED_VOUCHES} required vouches received.** You need **{remaining} more {word}** to fulfill your Raid Trial requirements."+action+"\nOnce complete, apply for staff review. `!trial` Guide • `/vouch` Member vouches.",False)
     if pathway=="rpp" and ready:
         if line and "Automated RPP benchmarks met" in line:
-            return ("\n"+check()+" Automated RPP benchmarks met. Submit mentor/recorded proof for staff review. `/rpp` My progress • `!rpp` Requirements.",True)
+            return ("\n"+check()+" Automated RPP benchmarks met. Submit mentor/recorded proof for staff review. `/rpp` My progress • `!trial` Requirements.",True)
         if line and "Standard KC requirements met" in line:
             return ("\n"+check()+" Standard KC requirements are met. You may apply for alternate-pathway consideration; RPP itself still requires mentor/recorded proof.",True)
     if ready:
@@ -74,7 +74,7 @@ def personalized_instruction(pathway,line,ready,due,count=None):
                 details.append(f"{boss}: {int(low)-int(kc)} more KC to minimum")
             elif high and int(kc)<int(high):
                 details.append(f"{boss}: {kc}/{low}-{high} KC (mentor review)")
-        return ("\n"+"\n".join(details)+"\nMentor/recorded proof is still required. Use `/rpp` for your progress and `!rpp` for requirements."+(" Contact staff about an extension." if due else ""),False)
+        return ("\n"+"\n".join(details)+"\nMentor/recorded proof is still required. Use `/rpp` for your progress and `!trial` for requirements."+(" Contact staff about an extension." if due else ""),False)
     return ("\n"+STATUS_WARNING+" Current progress could not be verified. Staff will review your progress and contact you about next steps.",False)
 
 def midpoint_due(pathway,start,deadline,now):
@@ -114,7 +114,7 @@ def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None
         embed.add_field(name="Deadline",value=f"{deadline_tag(deadline)}\n<t:{int(deadline.timestamp())}:R>",inline=True)
     if progress:
         # Guidance is displayed once, separately from the progress summary.
-        summary=re.sub(r" Use `/rpp` for your progress and `!rpp` for requirements\.| Use `!reqs` to review alternate requirements\.| `!raidtrial` Guide • `/vouch` Member vouches\.| `/rpp` My progress • `!rpp` Requirements\.","",progress.strip())
+        summary=re.sub(r" Use `/rpp` for your progress and `!trial` for requirements\.| Use `!reqs` to review alternate requirements\.| `!trial` Guide • `/vouch` Member vouches\.| `/rpp` My progress • `!trial` Requirements\.","",progress.strip())
         embed.add_field(name="Progress",value=summary[:1024],inline=False)
     if kind in ("midpoint","soon","expired","status","extended"):
         if not progress:

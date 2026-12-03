@@ -235,37 +235,7 @@ class TrialKCEligibilityCog(commands.Cog):
         mark_dirty()
         await notice(interaction, False, f"{check()} {member.display_name}: {pathway.name}. No roles changed.", ephemeral=True)
 
-    @commands.Cog.listener()
-    async def on_message(self, message):
-        # A staff-issued command inside a real application ticket is a
-        # pathway decision, not a generic mention of the command elsewhere.
-        channel = message.channel
-        if (not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD
-                or channel.category_id != CATEGORY or channel.id == TEST_CHANNEL
-                or message.author.bot or not is_staff(message.author)
-                or message.content.strip().casefold() != "!raidtrial"):
-            return
-        application = self.bot.get_cog("ApplicationCog")
-        if application is None:
-            return
-        try:
-            applicant_id, _ = await application.resolve_applicant(channel)
-            if not applicant_id:
-                logger.warning("Raid Trial command not classified: applicant unverified channel=%s", channel.id)
-                return
-            with closing(db()) as conn, conn:
-                conn.execute("""INSERT OR IGNORE INTO trial_raid_command_events
-                    (message_id,channel_id,discord_id,staff_id,sent_at)
-                    VALUES (?,?,?,?,?)""",
-                    (message.id,channel.id,applicant_id,message.author.id,message.created_at.isoformat()))
-            member = channel.guild.get_member(applicant_id)
-            row = episode(applicant_id) if member and is_trial(member) else None
-            if row:
-                await self.command_pathway(channel.guild, member, row)
-            logger.info("Raid Trial command recorded applicant=%s ticket=%s message=%s", applicant_id,channel.id,message.id)
-        except Exception:
-            logger.exception("Raid Trial command tracking failed channel=%s",channel.id)
-
+    # Historical command events remain readable; !trial is informational only.
     async def command_pathway(self, guild, member, row):
         started = await self.verified_start(guild,member,row)
         if started is None:
@@ -588,7 +558,7 @@ class TrialKCEligibilityCog(commands.Cog):
                             c.execute("INSERT OR IGNORE INTO trial_pathway_hub_notices VALUES (?,?)",(key,notice_msg.id))
                         logger.info("SirGrotesque RPP hub notice confirmed message=%s episode=%s",notice_msg.id,eid)
         if not done[6]:
-            text=f"**Novus Trial Pathway Updated**\nStaff have moved you to the Raid Prep Program (RPP), giving you a more structured route to full membership. Your new deadline is <t:{int(deadline.timestamp())}:D>. Existing progress counts. `!rpp` Requirements • `/rpp` My progress • `!reqs` Membership requirements. Contact staff for mentor guidance."
+            text=f"**Novus Trial Pathway Updated**\nStaff have moved you to the Raid Prep Program (RPP), giving you a more structured route to full membership. Your new deadline is <t:{int(deadline.timestamp())}:D>. Existing progress counts. `!trial` Requirements • `/rpp` My progress • `!reqs` Membership requirements. Contact staff for mentor guidance."
             try:
                 dm=await member.create_dm()
                 sent=False

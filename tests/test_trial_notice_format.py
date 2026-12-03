@@ -12,7 +12,7 @@ class TrialNoticeTests(unittest.TestCase):
             fields={field.name:field.value for field in card.fields}
             self.assertIn("2/8",fields["Progress"])
             self.assertIn("/rpp",fields["Useful Commands"])
-            self.assertIn("!rpp",fields["Useful Commands"])
+            self.assertIn("!trial",fields["Useful Commands"])
             self.assertIn("!reqs",fields["Useful Commands"])
             self.assertIn("<t:",fields["Deadline"])
         raid=trial_notice_embed("expired","raidtrial",deadline,"2/3 vouches")
