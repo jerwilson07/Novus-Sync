@@ -938,8 +938,21 @@ class TrialKCEligibilityCog(commands.Cog):
                 await self.preview_sirgrotesque_rpp(guild)
             except Exception:
                 logger.exception("SirGrotesque RPP read-only preview failed")
-        # Eligibility is now included in the twice-weekly TrialProgressCog report.
-        # Keep historical notification tables intact; never send a separate KC post.
+        # The scheduled progress report remains unchanged. A completed pathway
+        # now also gets one actionable staff review alert per trial episode.
+        app=self.bot.get_cog("ApplicationCog")
+        vouches=self.bot.get_cog("VouchesCog")
+        role=guild.get_role(ROLE_IDS["trial member"])
+        if app and vouches and role:
+            for member in list(role.members):
+                if member.bot or not is_trial(member):continue
+                try:
+                    row=episode(member.id)
+                    if not row or await self.pathway(guild,member,row) not in ("kc","rpp"):continue
+                    evidence=await app.graduation_evidence(guild,member)
+                    await vouches.notify_pathway_ready(guild,member,evidence)
+                except Exception:
+                    logger.exception("Trial pathway completion review check failed member=%s",member.id)
         await self.revise_staff_schedule(guild)
 
     async def revise_staff_schedule(self,guild):
