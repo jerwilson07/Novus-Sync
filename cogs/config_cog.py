@@ -928,10 +928,7 @@ class ConfigCog(commands.Cog):
                 "from clan rank sync and tenure reports."
             )
         elif has_novus_member_role(user):
-            link_status = (
-                "Primary and alt tenure stay separate. The highest independently "
-                "earned linked-account tenure can raise the member's Discord tenure role."
-            )
+            link_status = ""
         else:
             link_status = (
                 "Account link saved. Linking does not grant clan membership or a tenure role."
@@ -940,8 +937,8 @@ class ConfigCog(commands.Cog):
             f"Linked {user.mention}.\n\n"
             f"**Primary RSN:** `{primary_rsn}`\n"
             f"**Alt accounts:**\n{alt_text}\n\n"
-            f"{nickname_status}\n\n"
-            f"{link_status}",
+            f"{nickname_status}"
+            + (f"\n\n{link_status}" if link_status else ""),
             ephemeral=True,
         )
 
