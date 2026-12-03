@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from trial_policy import REQUIRED_VOUCHES, RAID_GUIDANCE, STAFF_RAID_GUIDANCE
+from trial_policy import REQUIRED_VOUCHES, RAID_GUIDANCE
 
 import discord
 from novus_logging import check, notice
@@ -370,6 +370,13 @@ class VouchesCog(commands.Cog):
                 if not match:continue
                 member=guild.get_member(int(match[1]))
                 if not member or member.display_name.casefold()!="ivyssa":continue
+                embed=msg.embeds[0].copy()
+                for i,field in enumerate(embed.fields):
+                    if field.name=="Application Status" and "/vouches" in field.value:
+                        value="\n".join(line for line in field.value.splitlines() if "/vouches" not in line)
+                        embed.set_field_at(i,name=field.name,value=value,inline=field.inline)
+                        await msg.edit(embed=embed)
+                        break
                 if any(getattr(b,"url",None) for r in msg.components for b in r.children):return
                 await msg.edit(view=ReviewTicketView(self))
                 await self.open_review_ticket(msg)
@@ -432,7 +439,7 @@ class VouchesCog(commands.Cog):
                 timestamp=datetime.datetime.now(datetime.timezone.utc),
             )
             embed.add_field(name="Vouch Progress", value=f"{check()} **{len(rows)}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
-            embed.add_field(name="Application Status", value=f"Vouch requirement met • Staff approval pending\n{STAFF_RAID_GUIDANCE}", inline=False)
+            embed.add_field(name="Application Status", value="Vouch requirement met • Staff approval pending", inline=False)
             embed.set_footer(text="Novus Sync - Raid Trial")
             embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
             embed.add_field(
