@@ -25,6 +25,7 @@ TRIAL_MOD_ROLE_ID = ROLE_IDS["trial moderator"]
 STAFF_ROLE_IDS = (COUNCIL_ROLE_ID, MODERATOR_ROLE_ID, TRIAL_MOD_ROLE_ID)
 NOVUS_MOD_CHAT_CHANNEL_ID = MOD_CHAT_ID
 DB_FILE = "wom_multi.db"
+MAX_VOUCH_COMMENT = 1500
 
 
 def is_staff(member: discord.Member) -> bool:
@@ -177,20 +178,25 @@ def formatted_vouches(rows: list[tuple], limit: int = 10) -> str:
 
 
 def add_vouch_feedback(embed, rows, limit=10):
-    # Preserve the existing review's 3900-character allowance while keeping
-    # individual Discord fields below their 1024-character limit.
-    feedback = formatted_vouches(rows, limit=limit)[:3900]
-    chunks = []
-    current = ""
-    for line in feedback.splitlines():
-        if len(current) + len(line) + 1 > 1024 and current:
-            chunks.append(current)
-            current = ""
-        current = (current + "\n" if current else "") + line
-    if current:
-        chunks.append(current)
-    for i, chunk in enumerate(chunks):
-        embed.add_field(name="Member Feedback" if i == 0 else "Member Feedback (continued)", value=chunk, inline=False)
+    # Keep the full saved comment; paginate across Discord's 1024-character
+    # fields without exceeding the aggregate 6000-character embed limit.
+    feedback=formatted_vouches(rows,limit=limit)
+    budget=min(4800,max(0,6000-len(embed)-350))
+    if len(feedback)>budget:
+        suffix="\n… Additional feedback is saved; display limit reached."
+        feedback=feedback[:max(0,budget-len(suffix))]+suffix
+    chunks=[]
+    while feedback:
+        if len(feedback)<=1024:
+            chunks.append(feedback)
+            break
+        split=feedback.rfind("\n",0,1025)
+        if split<256:split=feedback.rfind(" ",0,1025)
+        if split<256:split=1024
+        chunks.append(feedback[:split])
+        feedback=feedback[split:].lstrip("\n ")
+    for i,chunk in enumerate(chunks):
+        embed.add_field(name="Member Feedback" if i==0 else "Member Feedback (continued)",value=chunk,inline=False)
 
 
 async def trial_member_autocomplete(
@@ -457,11 +463,7 @@ class VouchesCog(commands.Cog):
             embed.add_field(name="Application Status", value="Vouch requirement met • Staff approval pending", inline=False)
             embed.set_footer(text=f"Novus Sync - Trial Review | {window[0]} | raidtrial")
             embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
-            embed.add_field(
-                name="Member Feedback",
-                value=formatted_vouches(rows, limit=3)[:1024],
-                inline=False,
-            )
+            add_vouch_feedback(embed, rows, limit=3)
             roles = " ".join(f"<@&{role_id}>" for role_id in STAFF_ROLE_IDS)
             try:
                 await channel.send(
@@ -489,7 +491,7 @@ class VouchesCog(commands.Cog):
     @app_commands.guild_only()
     @app_commands.describe(
         trial_member="Trial member receiving your vouch",
-        comments="Optional notes on PvM skill, mechanics, or teamwork",
+        comments="Optional notes on PvM skill, mechanics, or teamwork (up to 1,500 characters)",
     )
     async def vouch(
         self,
@@ -515,9 +517,9 @@ class VouchesCog(commands.Cog):
             )
             return
         comments = comments.strip()
-        if len(comments) > 500:
+        if len(comments) > MAX_VOUCH_COMMENT:
             await notice(interaction, False, 
-                "Comments must be 500 characters or fewer.", ephemeral=True
+                f"Comments must be {MAX_VOUCH_COMMENT:,} characters or fewer.", ephemeral=True
             )
             return
 
