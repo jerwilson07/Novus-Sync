@@ -310,43 +310,14 @@ class VouchesCog(commands.Cog):
             report=await channel.fetch_message(row[2])
             if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in app.REPORT_TITLES:
                 raise RuntimeError("Application report identity mismatch")
-            # Restore the prior submission only when tied to this exact trial episode.
-            if not app.form_submission(channel.id,row[2]):
-                with closing(app.db()) as conn:
-                    sources=conn.execute("SELECT channel_id,report_id FROM application_trial_offers WHERE applicant_id=? AND episode_id=? AND channel_id<>?",(member.id,window[0],channel.id)).fetchall()
-                if len(sources)==1:
-                    old_channel,old_report=sources[0]
-                    old_row=app.get_report(old_channel)
-                    submission=app.form_submission(old_channel,old_report)
-                    reviewer=app.gear_reviewer(old_channel,old_report)
-                    if old_row and old_row[0]==member.id and old_row[2]==old_report and old_row[1].casefold()==row[1].casefold() and submission and submission[0]==member.id:
-                        try:
-                            source=await self.bot.fetch_channel(old_channel)
-                            if source.guild.id!=guild.id:raise RuntimeError("Source guild mismatch")
-                            original=await source.fetch_message(submission[1])
-                            if original.author.id!=self.bot.user.id:raise RuntimeError("Source author mismatch")
-                            details=[e.copy() for e in (original.embeds[1:] if submission[1]==old_report else original.embeds)]
-                            if not details or details[0].title not in app.DETAILS_TITLES:raise RuntimeError("Source details missing")
-                            files=await cog.download_gear_files(guild,details)
-                            try:
-                                for e,f in zip([e for e in details if e.image.url],files):e.set_image(url=f"attachment://{f.filename}")
-                                await cog.edit_application_report(report,report.embeds[0].copy(),details=details,attachments=files,view=app.ApplicationView(cog,row[1],submitted=True,separate_prompt=True,trial=True))
-                                await cog.confirm_combined_application(channel,row[2],[f.filename for f in files])
-                                app.save_form_submission(channel.id,row[2],member.id,row[2])
-                                if reviewer:app.set_gear_review(channel.id,row[2],reviewer)
-                                await cog.update_form_prompt(channel,app.APPLICATION_SUBMITTED)
-                            finally:
-                                for f in files:f.close()
-                        except Exception:
-                            logger.exception("Prior application evidence could not be restored; existing requirements remain enforced")
-            # Refresh the actual report, including persisted vouch count and approval controls.
-            reviewer=app.gear_reviewer(channel.id,row[2])
-            submitted=bool(app.form_submission(channel.id,row[2]))
-            payload,note=await cog.get_payload(row[1],member.id,update=False)
+            # A completed verified Raid Trial graduates through the existing
+            # membership approval workflow, without repeating old applications.
             trial=await cog.trial_context(channel,member.id)
-            if not trial or trial.get("count",0)<REQUIRED_VOUCHES:raise RuntimeError("Trial count no longer valid")
+            if not app.graduation_ready(trial):raise RuntimeError("Trial graduation eligibility changed")
             report=await channel.fetch_message(row[2])
-            await cog.edit_application_report(report,app.report_embed(row[1],payload,False,note,reviewer,trial=trial,logo_url=(guild.icon or self.bot.user.display_avatar).url,applicant_id=member.id),view=app.ApplicationView(cog,row[1],verified=bool(reviewer),submitted=submitted,separate_prompt=bool(app.get_form_prompt(channel.id)),trial=True))
+            await cog.edit_application_report(report,app.report_embed(row[1],None,trial=trial,logo_url=(guild.icon or self.bot.user.display_avatar).url,applicant_id=member.id),content=None,view=app.ApplicationView(cog,row[1],trial=True,graduation=True))
+            if app.get_form_prompt(channel.id):
+                await cog.update_form_prompt(channel,"**Raid Trial complete. Staff approval pending.**")
             link=discord.ui.View(timeout=None)
             link.add_item(discord.ui.Button(label="View Application Review",url=channel.jump_url))
             await message.edit(view=link)
