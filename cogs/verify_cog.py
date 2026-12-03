@@ -454,6 +454,14 @@ class VerifyCog(commands.Cog):
                 raise ValueError("This applicant must complete /rsn first.")
             already = full in member.roles
             was_trial = trial in member.roles
+            graduation_episode=None
+            if was_trial:
+                try:
+                    with sqlite3.connect("wom_multi.db",timeout=15) as conn:
+                        saved=conn.execute("SELECT episode_id FROM trial_analytics_episodes WHERE guild_id=? AND discord_id=? AND ended_at IS NULL",(guild.id,member.id)).fetchall()
+                        if len(saved)==1:graduation_episode=saved[0][0]
+                except sqlite3.Error:
+                    logger.exception("Trial graduation episode lookup failed member=%s",member.id)
             add = []
             if not already:
                 add.append(full)
@@ -464,6 +472,15 @@ class VerifyCog(commands.Cog):
             remove = [r for r in (friend, trial) if r in member.roles]
             if remove:
                 await member.remove_roles(*remove, reason=f"Novus approval by {actor.id}")
+            if graduation_episode is not None:
+                try:
+                    confirmed=await guild.fetch_member(member.id)
+                    if full in confirmed.roles and trial not in confirmed.roles:
+                        with sqlite3.connect("wom_multi.db",timeout=15) as conn:
+                            conn.execute("CREATE TABLE IF NOT EXISTS trial_graduation_hub_delivery (episode_id INTEGER PRIMARY KEY, applicant_id INTEGER NOT NULL, approved_at TEXT NOT NULL, message_id INTEGER)")
+                            conn.execute("INSERT OR IGNORE INTO trial_graduation_hub_delivery (episode_id,applicant_id,approved_at) VALUES (?,?,?)",(graduation_episode,member.id,datetime.datetime.now(datetime.timezone.utc).isoformat()))
+                except (sqlite3.Error,discord.HTTPException):
+                    logger.exception("Could not queue confirmed trial graduation member=%s",member.id)
         logged = await self.log_approval(guild, actor, member, already, was_trial=was_trial, pathway=pathway)
         return member, already, logged
 
