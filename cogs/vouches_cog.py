@@ -376,9 +376,12 @@ class VouchesCog(commands.Cog):
 
         from trial_lifecycle import mark_dirty
         mark_dirty()
-        activity_posted = await self.notify_new_vouch(
-            interaction.guild, trial_member, interaction.user, len(rows)
-        )
+        # The threshold review already includes the final vouch.
+        activity_posted = True
+        if len(rows) < REQUIRED_VOUCHES:
+            activity_posted = await self.notify_new_vouch(
+                interaction.guild, trial_member, interaction.user, len(rows)
+            )
         status = await self.notify_if_ready(interaction.guild, trial_member, window)
         message = (
             f"Recorded your vouch for {trial_member.mention}.\n"
