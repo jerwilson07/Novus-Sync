@@ -342,6 +342,7 @@ def start_check_migration(client):
     client._check_history_started=True
     start_logged_task(migrate_existing_checks(client),name="novus-check-history")
     start_logged_task(migrate_replaced_tfa_emoji(client),name="novus-tfa-emoji-history")
+    start_logged_task(migrate_retired_trial_commands(client),name="novus-trial-guide-history")
 
 
 # Exact replacement only: never change another emoji or user-authored posts.
@@ -442,6 +443,99 @@ async def migrate_replaced_tfa_emoji(client):
             log.exception("TFA emoji history scan failed channel=%s",channel.id)
         await asyncio.sleep(0.3)
     log.info("TFA emoji migration complete %s",counts)
+    if not counts["errors"]:
+        with sqlite3.connect(state_path) as conn:
+            conn.execute("INSERT OR IGNORE INTO migrations VALUES (?)",(key,))
+
+
+_TRIAL_OLD_COMMAND = re.compile(r"!(?:rpp|raidtrial)\b", re.IGNORECASE)
+
+def _replace_trial_fields(value):
+    if isinstance(value, str):
+        value = value.replace("For anyone completing **`!raidtrial`**:", "For applicants on the **Raid Trial** pathway (see `!trial`):")
+        value = value.replace("For applicants undergoing `!raidtrial`:", "For applicants on the **Raid Trial** pathway (see `!trial`):")
+        value = value.replace("staff should confirm `!raidtrial` eligibility.", "staff should confirm Raid Trial eligibility.")
+        value = value.replace("`!rpp` • RPP guide\n`!raidtrial` • Raid Trial guide", "`!trial` • All trial pathways")
+        return _TRIAL_OLD_COMMAND.sub("!trial", value)
+    if isinstance(value, list):
+        return [_replace_trial_fields(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _replace_trial_fields(v) if k not in ("custom_id", "url", "proxy_url", "icon_url") else v for k,v in value.items()}
+    return value
+
+async def migrate_retired_trial_commands(client):
+    """Refresh retired trial guide commands in bot-owned messages, preserving controls."""
+    import sqlite3
+    from datetime import timedelta
+    from discord.http import Route
+    guild = client.get_guild(_NOVUS_GUILD)
+    if guild is None or client.user is None:
+        return
+    log = logging.getLogger("novus.ui")
+    state_path = os.path.join(os.getenv("NOVUS_DATA_DIR") or ("/data" if os.path.isdir("/data") and os.access("/data", os.W_OK) else "."), "novus-ui-migrations.sqlite3")
+    key = f"trial-guide-command-v1:{client.user.id}:{guild.id}"
+    with sqlite3.connect(state_path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS migrations (key TEXT PRIMARY KEY)")
+        if conn.execute("SELECT 1 FROM migrations WHERE key=?", (key,)).fetchone():
+            return
+    channels = {c.id:c for c in list(guild.text_channels) + list(guild.threads)}
+    try:
+        for thread in await guild.active_threads():
+            channels[thread.id] = thread
+    except discord.HTTPException:
+        pass
+    counts = dict(edited=0,errors=0,unreadable=0,channels=0)
+    # Most recently active channels first, newest messages first within each.
+    for channel in sorted(channels.values(), key=lambda c:getattr(c,"last_message_id",None) or c.id, reverse=True):
+        if guild.me is None:
+            counts["errors"] += 1
+            break
+        perms = channel.permissions_for(guild.me)
+        if not perms.view_channel or not perms.read_message_history:
+            counts["unreadable"] += 1
+            continue
+        counts["channels"] += 1
+        try:
+            async for message in channel.history(limit=None,oldest_first=False):
+                if message.author.id != client.user.id or message.flags.ephemeral:
+                    continue
+                # Refetch only candidate messages to avoid overwriting a concurrent update.
+                parts = {"content":message.content,
+                         "embeds":[e.to_dict() for e in message.embeds],
+                         "components":[c.to_dict() for c in message.components]}
+                if _replace_trial_fields(parts) == parts:
+                    continue
+                try:
+                    latest = await channel.fetch_message(message.id)
+                    original = {"content":latest.content,
+                                "embeds":[e.to_dict() for e in latest.embeds],
+                                "components":[c.to_dict() for c in latest.components]}
+                    revised = _replace_trial_fields(original)
+                    edits = {k:v for k,v in revised.items() if v != original[k]}
+                    if not edits:
+                        continue
+                    edits["allowed_mentions"] = {"parse":[]}
+                    # Raw PATCH leaves registered interaction callbacks and attachments alone.
+                    saved = await client.http.request(Route("PATCH","/channels/{channel_id}/messages/{message_id}",channel_id=channel.id,message_id=message.id),json=edits)
+                    if any(_replace_trial_fields(saved.get(k, "")) != saved.get(k, "") for k in edits if k != "allowed_mentions"):
+                        counts["errors"] += 1
+                        log.warning("Trial guide command replacement readback mismatch message=%s",message.id)
+                    else:
+                        counts["edited"] += 1
+                        log.info("Verified Trial guide command replacement channel=%s message=%s",channel.id,message.id)
+                    await asyncio.sleep(1.4)
+                except discord.NotFound:
+                    continue
+                except discord.HTTPException:
+                    counts["errors"] += 1
+                    log.exception("Trial guide command edit failed message=%s",message.id)
+        except discord.Forbidden:
+            counts["unreadable"] += 1
+        except Exception:
+            counts["errors"] += 1
+            log.exception("Trial guide command history scan failed channel=%s",channel.id)
+        await asyncio.sleep(0.3)
+    log.info("Trial guide command migration complete %s",counts)
     if not counts["errors"]:
         with sqlite3.connect(state_path) as conn:
             conn.execute("INSERT OR IGNORE INTO migrations VALUES (?)",(key,))
