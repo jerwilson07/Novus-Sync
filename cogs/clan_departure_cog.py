@@ -9,7 +9,7 @@ from urllib.parse import quote
 import discord
 from discord.ext import commands,tasks
 from common import WOM_API_KEY, has_non_clan_role
-from novus_roles import GUILD_ID, MOD_CHAT_ID
+from novus_roles import GUILD_ID, MOD_CHAT_ID, TENURE_IDS
 from tenure_history import store_group_activity
 from departure_guard import (
     CLAN_ROLE_IDS, PROTECTED_STAFF_IDS, initialize, clear, roster_index,
@@ -134,9 +134,10 @@ class ClanDepartureCog(commands.Cog):
     async def uncertainty_notice(self, guild, did, reason, due):
         if not due:
             return
-        if await self.note(guild,f"⚠️ **Departure review** • <@{did}> — {reason}. Unverified after 4h; roles retained."):
-            with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
-                mark_uncertainty_alerted(conn.cursor(),guild.id,did)
+        # Unconfirmed absences are internal diagnostics, not staff notifications.
+        logger.info("Novus departure review discord=%s reason=%s unverified after 4h; roles retained", did, reason)
+        with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+            mark_uncertainty_alerted(conn.cursor(),guild.id,did)
 
     @tasks.loop(minutes=15)
     async def reconcile(self):
@@ -189,7 +190,7 @@ class ClanDepartureCog(commands.Cog):
             c = conn.cursor()
             for member in guild.members:
                 roles = {role.id for role in member.roles}
-                if member.bot or has_non_clan_role(member) or not roles.intersection(CLAN_ROLE_IDS):
+                if member.bot or has_non_clan_role(member) or not roles.intersection(TENURE_IDS):
                     clear(c,guild.id,member.id)
                     continue
                 accounts = self.accounts(c,guild.id,member.id)
@@ -307,7 +308,9 @@ class ClanDepartureCog(commands.Cog):
                     clear(c,guild.id,did)
                     continue
             role_ids = {role.id for role in member.roles}
-            if member.bot or has_non_clan_role(member):
+            if member.bot or has_non_clan_role(member) or not role_ids.intersection(TENURE_IDS):
+                with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                    clear(conn.cursor(),guild.id,did)
                 continue
             if member.id == guild.owner_id or member.guild_permissions.administrator or role_ids.intersection(PROTECTED_STAFF_IDS):
                 # Elevated roles need human review; alert once per departure.
