@@ -351,6 +351,31 @@ THREADS=[
  ]
 ]
 
+# Additional Sync-led exchanges keep its initiation quota varied.
+THREADS.extend([
+    [["Sync","The bingo board has identified a shortage of completed raids."],
+     ["Raider","i identified a shortage of people who know the maze"],
+     ["Apex","i'm being targeted by the statistics again"]],
+    [["Sync","Current Voidwaker progress suggests we have a procurement problem."],
+     ["Apex","have you considered simply getting the drop"],
+     ["Raider","put that in the council report"]],
+    [["Sync","The team has spent more time discussing Nex than killing Nex."],
+     ["Raider","someone still has to tank"],
+     ["Apex","my contribution is moral support and zcb specs"]],
+    [["Sync","I have reviewed our Colosseum strategy. The main weakness appears to be dying."],
+     ["Apex","incredible analysis"],
+     ["Raider","finally a report i can understand"]],
+    [["Sync","Today's proposed efficiency improvement: finish the raid before discussing the next raid."],
+     ["Raider","tell apex to stop checking the pb board at verzik"],
+     ["Apex","i'm studying the competition"]],
+    [["Sync","The Wintertodt assignment remains unclaimed."],
+     ["Apex","i have a very serious allergy to fletching"],
+     ["Raider","bro has gm and cant light a brazier"]],
+    [["Sync","The proof queue is awaiting staff review. Please resist the urge to submit a gravestone."],
+     ["Raider","there goes the doom strategy"],
+     ["Apex","it was an impressive death though"]],
+])
+
 def day_bounds(day):
     return (datetime.combine(day,time.min,ET).astimezone(timezone.utc),
             datetime.combine(day+timedelta(days=1),time.min,ET).astimezone(timezone.utc))
@@ -360,20 +385,21 @@ def in_window(now):
     return WINDOW_START<=local<WINDOW_END
 
 def schedule(day):
-    # Every bot computes the same daily plan independently. Topic order rotates
-    # through a deterministic weekly deck; there are no overnight catch-up bursts.
-    rng=random.Random("Novus-Onyx-daily-v1:"+day.isoformat())
-    count=rng.randint(3,5)
-    # Choose unique topics each day, with variety between neighboring days.
-    cycle,offset=divmod(day.toordinal(),7)
-    deck=list(range(len(THREADS)))
-    random.Random("Novus-Onyx-topic-deck:"+str(cycle)).shuffle(deck)
-    topics=[deck[(offset*3+i)%len(deck)] for i in range(count)]
+    # Independently choose 3–5 unique conversation starters per bot.
+    # All instances compute the same combined schedule to avoid collisions.
+    rng=random.Random("Novus-Onyx-daily-v2:"+day.isoformat())
+    topics=[]
+    for actor in BOTS:
+        pool=[idx for idx,thread in enumerate(THREADS) if thread[0][0]==actor]
+        count=rng.randint(3,5)
+        if len(pool)<count:raise RuntimeError(f"Insufficient Onyx topics for {actor}")
+        topics.extend(rng.sample(pool,count))
+    rng.shuffle(topics)
+    slot=990//len(topics)
     out=[]
     for i,topic in enumerate(topics):
-        # Spread exchanges across 06:00–23:00 ET, reserving the final half hour.
-        slot=990//count
-        minute=i*slot+rng.randint(0,max(0,slot-65))
+        # Leave at least 30 minutes between conversation windows.
+        minute=i*slot+rng.randint(0,max(0,slot-30))
         at=datetime.combine(day,WINDOW_START,ET).astimezone(timezone.utc)+timedelta(minutes=minute)
         for j,(actor,content) in enumerate(THREADS[topic]):
             if j:at+=timedelta(seconds=rng.randint(45,100))
@@ -411,7 +437,7 @@ async def run_demo(bot,actor):
         if bot.user is None or bot.user.id!=BOTS.get(actor):raise RuntimeError("Unexpected bot identity for Onyx banter")
         await bot.wait_until_ready()
         await register_reactions(bot,actor,safe)
-        log.info("Onyx recurring banter active actor=%s window=06:00-23:00 ET conversations=3-5/day",actor)
+        log.info("Onyx recurring banter active actor=%s window=06:00-23:00 ET conversations=3-5 initiations per bot/day",actor)
         while not bot.is_closed():
             day=datetime.now(timezone.utc).astimezone(ET).date()
             start,end=day_bounds(day)
