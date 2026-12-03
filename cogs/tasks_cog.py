@@ -2800,6 +2800,12 @@ class TasksCog(commands.Cog):
                     cursor, guild.id, member.id, desired_nickname,
                     desired_nickname,
                 )
+            elif (member.id == guild.owner_id
+                  or (guild.me is not None and guild.me.top_role <= member.top_role)):
+                # Discord protects owners and equal/higher roles, including Council.
+                # Leave the nickname alone without attempting an impossible edit or DM.
+                clear_nickname_resync_notice(cursor, guild.id, member.id)
+                logger.debug("WOM nickname sync skipped for hierarchy-protected member %s", member.id)
             elif (
                 not removal_needs_confirmation
                 or nickname_change_confirmed(

@@ -743,9 +743,9 @@ class CouncilAnalyticsCog(commands.Cog):
             for file in files:file.close()
 
     async def remove_november_key_context(self,guild,channel):
-        """Repair image bindings while removing the text-only context card."""
+        """Remove legacy context without counting the text-only leaders card as an image."""
         key="2026-11"
-        revision="repair-dashboard-images-2026-12-01-v2"
+        revision="repair-dashboard-images-2026-12-01-v3"
         if query("SELECT value FROM council_analytics_meta WHERE key=?",(revision,)):
             return
         saved=query("SELECT message_id FROM council_monthly_reports WHERE report_key=?",(key,))
@@ -753,51 +753,46 @@ class CouncilAnalyticsCog(commands.Cog):
             return
         message=await channel.fetch_message(saved[0][0])
         title="✦ December 1 Council Report | November 2026 Review"
-        if message.author.id!=self.bot.user.id or not self.report_matches(message,key,title):
-            raise RuntimeError("Council report identity mismatch")
-        if self.council_channel(guild)!=channel:
-            raise RuntimeError("Council privacy changed")
+        if message.author.id!=self.bot.user.id or not self.report_matches(message,key,title) or self.council_channel(guild)!=channel:
+            raise RuntimeError("Council report identity/privacy mismatch")
         summary=next((e.copy() for e in message.embeds if e.title==title),None)
         if summary is None:
             raise RuntimeError("Original report summary unavailable")
-        original=[a for a in message.attachments if a.filename.startswith("novus-") and a.filename.endswith(".png")]
-        files=[]
-        cards=[]
+        leader=next((e.copy() for e in message.embeds if e.title=="Monthly PvM Leaders"),None)
+        # Recover actual PNGs; the existing independent leaderboard repair already
+        # knows how to recover attachment and embedded CDN images.
+        recovered=await self.recover_november_dashboard_files(message)
+        if not recovered or not any(name.startswith("novus-pvm-") for name,_ in recovered):
+            raise RuntimeError("Original dashboard images unavailable")
+        charts=[e for e in message.embeds if e.image.url or e.image.proxy_url]
+        if (not any(e.title=="Key context" for e in message.embeds)
+                and len(charts)==len(recovered)
+                and all(e.image.url and str(e.image.url).startswith("https://") for e in charts)):
+            # A subsequent successful repair may already have resolved this migration.
+            with closing(db()) as conn,conn:
+                conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
+            logger.info("Council dashboard images already verified message=%s images=%s",message.id,len(charts))
+            return
+        files=[];cards=[]
         try:
-            # Re-upload the exact original dashboard bytes instead of reusing
-            # fetched embeds whose image URL may be stale or stripped by Discord.
-            if original:
-                for attachment in original:
-                    data=await attachment.read()
-                    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-                        raise RuntimeError("Original dashboard is not a PNG")
-                    files.append(discord.File(io.BytesIO(data),filename=attachment.filename))
-                    cards.append(discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+attachment.filename))
-            else:
-                # If Discord discarded the files, rebuild the same historical
-                # reporting window, preserving the original summary and metrics.
-                end=dt.datetime(2026,12,1,tzinfo=ET)
-                rebuilt,_,data=await self.build(guild,previous_month(end),end,key)
-                images=await asyncio.to_thread(render_dashboards,data)
-                _,cards,files=dashboard_message(rebuilt,images,data,guild=guild)
-                logger.warning("Original dashboard files missing; regenerated November reporting window")
-            if not cards or len(cards)!=len(files):
-                raise RuntimeError("Dashboard image count mismatch")
+            for name,data in recovered:
+                files.append(discord.File(io.BytesIO(data),filename=name))
+                cards.append(discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+name))
+            ordered=place_monthly_pvm_card(cards,files,leader)
             if self.council_channel(guild)!=channel:
                 raise RuntimeError("Council privacy changed")
-            filenames=[f.filename for f in files]
-            await message.edit(embeds=[summary]+cards,attachments=files,allowed_mentions=discord.AllowedMentions.none())
+            await message.edit(embeds=[summary]+ordered,attachments=files,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(message.id)
-            actual=[e.image.url for e in confirmed.embeds[1:]]
             if (not self.report_matches(confirmed,key,title)
-                    or len(actual)!=len(cards)
-                    or any(not u or not str(u).startswith("https://") for u in actual)
-                    or [a.filename for a in confirmed.attachments]!=filenames
-                    or any(e.title=="Key context" for e in confirmed.embeds)):
+                    or len(confirmed.embeds)!=len(ordered)+1
+                    or sum(bool(e.image.url) for e in confirmed.embeds[1:])!=len(files)
+                    or [e.title for e in confirmed.embeds[1:]]!=[e.title for e in ordered]
+                    or any(e.title=="Key context" for e in confirmed.embeds)
+                    or [(f.name,f.value) for f in confirmed.embeds[0].fields]!=[(f.name,f.value) for f in summary.fields]):
                 raise RuntimeError("Council dashboard image readback mismatch")
             with closing(db()) as conn,conn:
                 conn.execute("INSERT OR IGNORE INTO council_analytics_meta VALUES (?,?)",(revision,str(message.id)))
-            logger.info("Council dashboard images repaired in place message=%s images=%s",message.id,len(cards))
+            logger.info("Council dashboard images repaired in place message=%s images=%s",message.id,len(files))
         finally:
             for file in files:
                 file.close()
