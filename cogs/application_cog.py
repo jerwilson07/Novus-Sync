@@ -1475,6 +1475,9 @@ class ApplicationCog(commands.Cog):
                         break
             if attachments is not None:
                 kwargs["attachments"] = attachments
+            view=kwargs.get("view")
+            if view is not None and native_review_ticket(message.channel):
+                self.add_native_delete_control(view)
             return await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
         finally:
             for file in temporary:
@@ -2320,30 +2323,26 @@ class ApplicationCog(commands.Cog):
         except Exception:
             logger.exception("Existing application welcome revision failed channel=%s", channel_id)
 
+    def add_native_delete_control(self,view):
+        if any(getattr(c,"custom_id",None)=="novus:application:archive-delete:v1" for c in view.children):return
+        button=discord.ui.Button(label="Delete Ticket",style=discord.ButtonStyle.danger,custom_id="novus:application:archive-delete:v1",row=4)
+        button.callback=NativeTicketDeleteView(self).delete_ticket.callback
+        view.add_item(button)
+
     async def ensure_native_delete_button(self,channel,report_id):
         if not native_review_ticket(channel):return
         report=await channel.fetch_message(report_id)
         if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:return
         if any(getattr(c,"custom_id",None)=="novus:application:archive-delete:v1" for r in report.components for c in r.children):return
-        view=discord.ui.View.from_message(report,timeout=None)
-        # Register the persistent handler separately; preserve existing buttons.
-        view.add_item(discord.ui.Button(label="Delete Ticket",style=discord.ButtonStyle.danger,custom_id="novus:application:archive-delete:v1",row=4))
-        await report.edit(view=view)
-        self.bot.add_view(NativeTicketDeleteView(self),message_id=report.id)
-        # Restore the application's own callbacks after editing a reconstructed view.
-        for child in view.children:
-            custom=getattr(child,"custom_id",None)
-            if not custom or custom=="novus:application:archive-delete:v1":continue
-            for source in (ApplicationView(self,trial=True,submitted=True,verified=True),ApplicationView(self),ApplicationView(self,trial=True,submitted=True)):
-                original=next((c for c in source.children if getattr(c,"custom_id",None)==custom),None)
-                if original:
-                    child.callback=original.callback
-                    break
-        # Re-register the combined view so message-specific dispatch keeps all callbacks.
-        delete_view=NativeTicketDeleteView(self)
-        for child in view.children:
-            if getattr(child,"custom_id",None)=="novus:application:archive-delete:v1":child.callback=delete_view.delete_ticket.callback
-        self.bot.add_view(view,message_id=report.id)
+        row=get_report(channel.id)
+        if not row or row[2]!=report_id:return
+        approved=bool(final_approval(channel.id,report_id))
+        trial=await self.trial_context(channel,row[0]) if not approved else None
+        compact=any(f.name=="Trial Member Graduation" and any(x in f.value for x in ("**Raid Trial completed**","**KC requirement met**","**RPP benchmarks met**")) for f in report.embeds[0].fields)
+        view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel.id,report_id)),approved=approved,submitted=bool(form_submission(channel.id,report_id)),separate_prompt=bool(get_form_prompt(channel.id)),trial=bool(trial),graduation=(trial["approval_pathway"] if graduation_ready(trial) else (compact if approved else False)))
+        self.add_native_delete_control(view)
+        await report.edit(view=view,allowed_mentions=discord.AllowedMentions.none())
+        logger.info("Native ticket delete control attached channel=%s report=%s",channel.id,report_id)
 
     async def archive_native_ticket(self,interaction,report_id):
         channel=await self.bot.fetch_channel(interaction.channel_id)
@@ -2367,6 +2366,8 @@ class ApplicationCog(commands.Cog):
             if not safe(destination):raise RuntimeError("Transcript destination privacy or permissions failed")
             if channel.threads:raise RuntimeError("Ticket has threads; manual archive required")
             async for _ in channel.archived_threads(limit=1):raise RuntimeError("Ticket has archived threads; manual archive required")
+            async for _ in channel.archived_threads(limit=1,private=True):raise RuntimeError("Ticket has private archived threads; manual archive required")
+            if any(t.parent_id==channel.id for t in await channel.guild.active_threads()):raise RuntimeError("Ticket has active threads; manual archive required")
             # Capture messages, embed data, and actual attachment bytes before deletion.
             limit=min(channel.guild.filesize_limit,25*1024*1024)
             buf=io.BytesIO()
