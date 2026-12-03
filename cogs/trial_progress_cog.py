@@ -25,6 +25,20 @@ LINK="https://discord.com/channels/1532817291048124466/1537889319220551753/15771
 TITLE="✦ Novus Trial Member Progress"
 REVIEW_LINK=f"[**Apply for Full Membership**]({LINK})"
 OLD_REVIEW_LINK=f"[**Apply for Staff Review**]({LINK})"
+VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/1532817291048124466/1544747251983843349/1574465292791320678)"
+
+
+def format_trial_report_resources(content):
+    """Normalize known commands, preserving progress data and other markdown."""
+    commands={"!rpp":"!trial","!raidtrial":"!trial","!trial":"!trial","!reqs":"!reqs","/rpp":"/rpp","/vouch":"/vouch","/vouches":"/vouches"}
+    pattern=r"(?<![\w/])`?(!raidtrial|!reqs|!trial|!rpp|/vouches|/vouch|/rpp)`?(?![\w/])"
+    content=re.sub(pattern,lambda m: "`"+commands[m.group(1)]+"`",content)
+    if VOUCH_GUIDE_LINK not in content:
+        lines=content.split("\n")
+        footer=next((i for i in range(len(lines)-1,-1,-1) if lines[i].startswith("-# Last updated:")),len(lines))
+        lines[footer:footer]=["-# "+VOUCH_GUIDE_LINK,""]
+        content="\n".join(lines)
+    return content
 
 def db():
     return sqlite3.connect("wom_multi.db",timeout=5)
@@ -412,6 +426,17 @@ class TrialProgressCog(commands.Cog):
             # Retire old reports only after the current report is verified pinned.
             if existing and not await ensure_report_pin(hub,existing,self.bot.user.id):
                 return False
+            # Refresh only the explicitly requested existing report, without
+            # touching its progress, dates, mentions, attachments or pin.
+            if existing and existing.id==1576674777857396817 and not existing.attachments:
+                revised=format_trial_report_resources(existing.content)
+                if revised!=existing.content and len(revised)<=2000:
+                    await existing.edit(content=revised,allowed_mentions=discord.AllowedMentions.none())
+                    confirmed=await hub.fetch_message(existing.id)
+                    if not owned_report(confirmed) or confirmed.content!=revised or not confirmed.pinned:
+                        raise RuntimeError("Trial report resource update readback failed")
+                    existing=confirmed
+                    logger.info("Trial report resources updated and verified message=%s",existing.id)
             # Retry cleanup only for previously confirmed replacements.
             with closing(db()) as c:
                 retired=c.execute("SELECT message_id FROM trial_progress_retired").fetchall()
@@ -489,6 +514,7 @@ class TrialProgressCog(commands.Cog):
             if guidance:
                 content+="\n-# "+" • ".join(guidance)+"\n"
             content+=f"\n{footer}"
+            content=format_trial_report_resources(content)
             content=style_progress(content,self.progress_emojis)
             # Don't truncate member mentions or progress. Rare larger reports
             # use a single message with text attachment rather than losing rows.
