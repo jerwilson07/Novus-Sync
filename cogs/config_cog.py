@@ -2180,8 +2180,6 @@ class ConfigCog(commands.Cog):
                 summary.append(f"{label}: **{len(items)}**")
         if not summary:
             summary.append("No link changes.")
-        if unmatched_members:
-            summary.append(f"Unmatched Discord members: **{len(unmatched_members)}**")
         if unmatched_wom_accounts:
             summary.append(f"Unmatched full WOM accounts: **{len(unmatched_wom_accounts)}**")
         if not unmatched_members and not unmatched_wom_accounts:
@@ -2197,12 +2195,16 @@ class ConfigCog(commands.Cog):
             rows = []
             for member in unmatched_members[:10]:
                 rsn, reason = details.get(member.id, (None, "No safe match; staff review required"))
-                name = discord.utils.escape_markdown(discord.utils.escape_mentions(member.display_name))[:60]
-                stored = discord.utils.escape_markdown(discord.utils.escape_mentions(str(rsn)))[:40] if rsn else "Not recorded"
-                rows.append(f"**{name}** ({member.mention})\n  RSN: {stored} | {reason}")
+                short_reason = {
+                    "Candidate WOM account already linked to another Discord user": "Already linked elsewhere",
+                    "Ambiguous WOM name match": "Ambiguous match",
+                    "Stored RSN and Discord names not matched in WOM roster": "Not in WOM roster",
+                    "No stored primary RSN or matching Discord name in WOM": "No RSN on file",
+                }.get(reason, "Needs review")
+                rows.append(f"- {member.mention} · {short_reason}")
             if len(unmatched_members) > 10:
                 rows.append(f"...and {len(unmatched_members) - 10} more unmatched members.")
-            sections.append("**Discord Members Still Unmatched**\n" + "\n".join(rows))
+            sections.append(f"**Unmatched Discord Members ({len(unmatched_members)})**\n" + "\n".join(rows))
 
         if linked_members:
             sections.append(
