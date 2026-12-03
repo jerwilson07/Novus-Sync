@@ -427,12 +427,24 @@ async def run_demo(bot,actor):
                 try:
                     ch=await checked_channel(bot)
                     seen={}
+                    messages=[]
                     async for msg in ch.history(limit=250,after=start):
                         if msg.webhook_id or msg.author.id not in BOTS.values():continue
+                        messages.append(msg)
                         seen[(msg.author.id,msg.content)]=msg
                     if (BOTS[actor],content) in seen:continue
-                    prior=next(((a,c) for x,y,_,a,c in plan if x==i and y==j-1),None)
-                    previous=seen.get((BOTS[prior[0]],prior[1])) if prior else None
+                    prior=next(((t,a,c) for x,y,t,a,c in plan if x==i and y==j-1),None)
+                    previous=seen.get((BOTS[prior[1]],prior[2])) if prior else None
+                    if prior and previous is None and not bot.intents.message_content:
+                        # Discord may redact content of other bot accounts.
+                        # Accept only a single plain message from the expected
+                        # author in its scheduled window and matching reply shape.
+                        t,a,c=prior
+                        candidates=[m for m in messages if m.author.id==BOTS[a]
+                            and not m.content and not m.embeds and not m.attachments
+                            and t<=m.created_at<=t+timedelta(minutes=4)
+                            and bool(m.reference)==(j>1)]
+                        if len(candidates)==1:previous=candidates[0]
                     if prior and previous is None:
                         # Never send an orphaned reply after a missed/deleted message.
                         continue
