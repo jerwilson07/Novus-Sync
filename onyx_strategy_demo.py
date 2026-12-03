@@ -16,7 +16,7 @@ GUILD_ID=1532817291048124466
 STAFF={1532829195657285843,1532830356875513906,1532830960062693396,1533587986204069908,1555579727031435436}
 BOTS={"Apex":1568701512161693757,"Sync":1544463223535833148,"Raider":1532842216765132981}
 ET=ZoneInfo("America/New_York")
-WINDOW_START=time(9)
+WINDOW_START=time(6)
 WINDOW_END=time(23)
 
 log=logging.getLogger(__name__)
@@ -371,8 +371,8 @@ def schedule(day):
     topics=[deck[(offset*3+i)%len(deck)] for i in range(count)]
     out=[]
     for i,topic in enumerate(topics):
-        # Spread across a 9 AM to 8 PM ET start window. Finish by 9 PM.
-        slot=780//count
+        # Spread exchanges across 06:00–23:00 ET, reserving the final half hour.
+        slot=990//count
         minute=i*slot+rng.randint(0,max(0,slot-65))
         at=datetime.combine(day,WINDOW_START,ET).astimezone(timezone.utc)+timedelta(minutes=minute)
         for j,(actor,content) in enumerate(THREADS[topic]):
@@ -411,7 +411,7 @@ async def run_demo(bot,actor):
         if bot.user is None or bot.user.id!=BOTS.get(actor):raise RuntimeError("Unexpected bot identity for Onyx banter")
         await bot.wait_until_ready()
         await register_reactions(bot,actor,safe)
-        log.info("Onyx recurring banter active actor=%s window=09:00-23:00 ET conversations=3-5/day",actor)
+        log.info("Onyx recurring banter active actor=%s window=06:00-23:00 ET conversations=3-5/day",actor)
         while not bot.is_closed():
             day=datetime.now(timezone.utc).astimezone(ET).date()
             start,end=day_bounds(day)
@@ -420,10 +420,10 @@ async def run_demo(bot,actor):
                 if sender!=actor:continue
                 now=datetime.now(timezone.utc)
                 if now>=end:break
-                if now>when+timedelta(minutes=4):continue
+                if now>when+timedelta(minutes=15):continue
                 if now<when:await asyncio.sleep((when-now).total_seconds())
                 now=datetime.now(timezone.utc)
-                if now>=end or not in_window(now) or now>when+timedelta(minutes=4):continue
+                if now>=end or not in_window(now) or now>when+timedelta(minutes=15):continue
                 try:
                     ch=await checked_channel(bot)
                     seen={}
@@ -442,7 +442,7 @@ async def run_demo(bot,actor):
                         t,a,c=prior
                         candidates=[m for m in messages if m.author.id==BOTS[a]
                             and not m.content and not m.embeds and not m.attachments
-                            and t<=m.created_at<=t+timedelta(minutes=4)
+                            and t<=m.created_at<=t+timedelta(minutes=15)
                             and bool(m.reference)==(j>1)]
                         if len(candidates)==1:previous=candidates[0]
                     if prior and previous is None:
@@ -450,7 +450,9 @@ async def run_demo(bot,actor):
                         continue
                     if previous:
                         elapsed=(now-previous.created_at).total_seconds()
-                        if elapsed<20 or elapsed>420:continue
+                        if elapsed<20:
+                            await asyncio.sleep(20-elapsed)
+                        if elapsed>900:continue
                     else:
                         # Do not interrupt a conversation humans are actively having.
                         if any(now-m.created_at<timedelta(minutes=3)
@@ -466,10 +468,12 @@ async def run_demo(bot,actor):
                 except asyncio.CancelledError:raise
                 except Exception as exc:
                     # Fail closed on permission/identity changes or a transient API error.
-                    log.warning("Onyx banter slot skipped actor=%s reason=%s",actor,type(exc).__name__)
+                    log.warning("Onyx banter slot skipped actor=%s reason=%s: %s",actor,type(exc).__name__,str(exc))
             await asyncio.sleep(max(1,(end-datetime.now(timezone.utc)).total_seconds()+1))
     except asyncio.CancelledError:raise
     except Exception:log.exception("Onyx GM banter stopped actor=%s",actor)
+    finally:
+        bot._onyx_strategy_demo_started=False
 
 
 # Reply only in the private Onyx demo. Human interaction never starts a bot loop.
