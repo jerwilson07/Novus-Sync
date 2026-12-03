@@ -3,6 +3,7 @@ import asyncio
 import datetime
 import logging
 import os
+import re
 import sqlite3
 from contextlib import closing
 from trial_policy import REQUIRED_VOUCHES, RAID_GUIDANCE, STAFF_RAID_GUIDANCE
@@ -12,7 +13,7 @@ from novus_logging import check, notice
 from discord import app_commands
 from discord.ext import commands
 
-from novus_roles import ROLE_IDS, MOD_CHAT_ID, STAFF_IDS
+from novus_roles import ROLE_IDS, MOD_CHAT_ID, STAFF_IDS, GUILD_ID, APPLICATION_CATEGORY_ID
 from common import has_non_clan_role, has_novus_member_role
 
 
@@ -218,10 +219,30 @@ async def trial_member_autocomplete(
     return choices
 
 
+class ReviewTicketView(discord.ui.View):
+    def __init__(self,cog):
+        super().__init__(timeout=None)
+        self.cog=cog
+
+    @discord.ui.button(label="Open Application Review",style=discord.ButtonStyle.success,custom_id="novus:raidtrial:application:v1")
+    async def open_review(self,interaction,button):
+        if not interaction.guild or interaction.guild.id!=GUILD_ID or not is_staff(interaction.user):
+            return await notice(interaction,False,"Only authorized staff may open application reviews.",ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            channel=await self.cog.open_review_ticket(interaction.message)
+            await notice(interaction,True,f"Application review: {channel.mention}",ephemeral=True)
+        except Exception:
+            logger.exception("Raid Trial application review failed")
+            await notice(interaction,True,"Application review could not be prepared. Check the existing ticket and trial status before retrying.",ephemeral=True)
+
+
 class VouchesCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._notify_lock = asyncio.Lock()
+        self._review_lock = asyncio.Lock()
+        self._ivyssa_checked = False
         init_vouch_tables()
 
     @staticmethod
@@ -234,6 +255,127 @@ class VouchesCog(commands.Cog):
         return guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID) or discord.utils.get(
             guild.text_channels, name="mod-chat"
         )
+
+    async def open_review_ticket(self,message):
+        from cogs import application_cog as app
+        async with self._review_lock:
+            guild=message.guild
+            if not guild or guild.id!=GUILD_ID or message.author.id!=self.bot.user.id or message.channel.id!=self.staff_channel(guild).id:
+                raise RuntimeError("Invalid staff review source")
+            if not message.embeds or message.embeds[0].title!="Trial Member Ready for Staff Review":
+                raise RuntimeError("Review message mismatch")
+            match=re.fullmatch(r"\*\*Trial Member:\*\* <@!?(\d+)>",message.embeds[0].description or "")
+            if not match:raise RuntimeError("Review member mismatch")
+            member=await guild.fetch_member(int(match[1]))
+            window=await active_vouch_window(self.bot,guild,member)
+            if not window or datetime.datetime.now(datetime.timezone.utc)>window[2] or len(get_vouches(guild.id,member.id,window))<REQUIRED_VOUCHES:
+                raise RuntimeError("Raid Trial not eligible")
+            if not any(r.id==ROLE_IDS["verified"] for r in member.roles):raise RuntimeError("RSN not verified")
+            cog=self.bot.get_cog("ApplicationCog")
+            category=guild.get_channel(APPLICATION_CATEGORY_ID)
+            if not cog or not isinstance(category,discord.CategoryChannel) or category.id!=1560643746188632205:
+                raise RuntimeError("Application service/category unavailable")
+            marker=f"novus-raidtrial-review:{member.id}:{window[0]}"
+            def private(ch):
+                if ch.permissions_for(guild.default_role).view_channel:return False
+                if not ch.permissions_for(member).view_channel or not ch.permissions_for(member).send_messages:return False
+                for role in guild.roles:
+                    if role.id not in STAFF_IDS and not role.is_bot_managed() and not role.permissions.administrator and ch.permissions_for(role).view_channel:return False
+                for target,ow in ch.overwrites.items():
+                    if ow.view_channel is True and not isinstance(target,discord.Role) and target.id not in (member.id,self.bot.user.id):
+                        return False
+                return True
+            # Reuse an unambiguous existing private application before creating a channel.
+            channel=None
+            for ch in category.text_channels:
+                row=app.get_report(ch.id)
+                if ch.topic==marker or (row and row[0]==member.id and not app.final_approval(ch.id,row[2]) and private(ch)):
+                    if not private(ch):raise RuntimeError("Existing review permissions unsafe")
+                    if channel and channel.id!=ch.id:raise RuntimeError("Multiple active application tickets")
+                    channel=ch
+            if channel is None:
+                overwrites={guild.default_role:discord.PermissionOverwrite(view_channel=False),
+                            member:discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,attach_files=True),
+                            guild.me:discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,manage_channels=True,attach_files=True,embed_links=True)}
+                for rid in STAFF_IDS:
+                    role=guild.get_role(rid)
+                    if role:overwrites[role]=discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,attach_files=True,embed_links=True)
+                name=re.sub(r"[^a-z0-9-]","-",member.display_name.casefold()).strip("-") or str(member.id)
+                channel=await guild.create_text_channel(f"{name[:70]}-application",category=category,topic=marker,overwrites=overwrites,reason="Completed Raid Trial application review")
+                channel=await self.bot.fetch_channel(channel.id)
+                if not private(channel):raise RuntimeError("New application permissions unsafe")
+            await cog.publish(channel)
+            row=app.get_report(channel.id)
+            if not row or row[0]!=member.id:raise RuntimeError("Eligibility report not published")
+            report=await channel.fetch_message(row[2])
+            if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in app.REPORT_TITLES:
+                raise RuntimeError("Application report identity mismatch")
+            # Restore the prior submission only when tied to this exact trial episode.
+            if not app.form_submission(channel.id,row[2]):
+                with closing(app.db()) as conn:
+                    sources=conn.execute("SELECT channel_id,report_id FROM application_trial_offers WHERE applicant_id=? AND episode_id=? AND channel_id<>?",(member.id,window[0],channel.id)).fetchall()
+                if len(sources)==1:
+                    old_channel,old_report=sources[0]
+                    old_row=app.get_report(old_channel)
+                    submission=app.form_submission(old_channel,old_report)
+                    reviewer=app.gear_reviewer(old_channel,old_report)
+                    if old_row and old_row[0]==member.id and old_row[2]==old_report and old_row[1].casefold()==row[1].casefold() and submission and submission[0]==member.id:
+                        try:
+                            source=await self.bot.fetch_channel(old_channel)
+                            if source.guild.id!=guild.id:raise RuntimeError("Source guild mismatch")
+                            original=await source.fetch_message(submission[1])
+                            if original.author.id!=self.bot.user.id:raise RuntimeError("Source author mismatch")
+                            details=[e.copy() for e in (original.embeds[1:] if submission[1]==old_report else original.embeds)]
+                            if not details or details[0].title not in app.DETAILS_TITLES:raise RuntimeError("Source details missing")
+                            files=await cog.download_gear_files(guild,details)
+                            try:
+                                for e,f in zip([e for e in details if e.image.url],files):e.set_image(url=f"attachment://{f.filename}")
+                                await cog.edit_application_report(report,report.embeds[0].copy(),details=details,attachments=files,view=app.ApplicationView(cog,row[1],submitted=True,separate_prompt=True,trial=True))
+                                await cog.confirm_combined_application(channel,row[2],[f.filename for f in files])
+                                app.save_form_submission(channel.id,row[2],member.id,row[2])
+                                if reviewer:app.set_gear_review(channel.id,row[2],reviewer)
+                                await cog.update_form_prompt(channel,app.APPLICATION_SUBMITTED)
+                            finally:
+                                for f in files:f.close()
+                        except Exception:
+                            logger.exception("Prior application evidence could not be restored; existing requirements remain enforced")
+            # Refresh the actual report, including persisted vouch count and approval controls.
+            reviewer=app.gear_reviewer(channel.id,row[2])
+            submitted=bool(app.form_submission(channel.id,row[2]))
+            payload,note=await cog.get_payload(row[1],member.id,update=False)
+            trial=await cog.trial_context(channel,member.id)
+            if not trial or trial.get("count",0)<REQUIRED_VOUCHES:raise RuntimeError("Trial count no longer valid")
+            report=await channel.fetch_message(row[2])
+            await cog.edit_application_report(report,app.report_embed(row[1],payload,False,note,reviewer,trial=trial,logo_url=(guild.icon or self.bot.user.display_avatar).url,applicant_id=member.id),view=app.ApplicationView(cog,row[1],verified=bool(reviewer),submitted=submitted,separate_prompt=bool(app.get_form_prompt(channel.id)),trial=True))
+            link=discord.ui.View(timeout=None)
+            link.add_item(discord.ui.Button(label="View Application Review",url=channel.jump_url))
+            await message.edit(view=link)
+            logger.info("Raid Trial application review opened member=%s channel=%s report=%s",member.id,channel.id,row[2])
+            return channel
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        # One-time request: open Ivyssa's existing staff review, never a fuzzy match.
+        if self._ivyssa_checked:return
+        self._ivyssa_checked=True
+        await asyncio.sleep(8)
+        guild=self.bot.get_guild(GUILD_ID)
+        if not guild:return
+        channel=self.staff_channel(guild)
+        if not channel:return
+        try:
+            async for msg in channel.history(limit=150):
+                if msg.author.id!=self.bot.user.id or not msg.embeds or msg.embeds[0].title!="Trial Member Ready for Staff Review":continue
+                match=re.fullmatch(r"\*\*Trial Member:\*\* <@!?(\d+)>",msg.embeds[0].description or "")
+                if not match:continue
+                member=guild.get_member(int(match[1]))
+                if not member or member.display_name.casefold()!="ivyssa":continue
+                if any(getattr(b,"url",None) for r in msg.components for b in r.children):return
+                await msg.edit(view=ReviewTicketView(self))
+                await self.open_review_ticket(msg)
+                return
+        except Exception:
+            logger.exception("Ivyssa application review startup action failed")
 
     async def notify_new_vouch(
         self, guild: discord.Guild, trial: discord.Member,
@@ -303,6 +445,7 @@ class VouchesCog(commands.Cog):
                 await channel.send(
                     content=roles,
                     embed=embed,
+                    view=ReviewTicketView(self),
                     allowed_mentions=discord.AllowedMentions(
                         everyone=False, users=False, roles=True
                     ),
@@ -469,4 +612,6 @@ class VouchesCog(commands.Cog):
 
 
 async def setup(bot: commands.Bot):
-    await bot.add_cog(VouchesCog(bot))
+    cog=VouchesCog(bot)
+    await bot.add_cog(cog)
+    bot.add_view(ReviewTicketView(cog))
