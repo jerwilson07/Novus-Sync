@@ -2486,6 +2486,29 @@ class ApplicationCog(commands.Cog):
 
     @tasks.loop(minutes=5)
     async def recovery_loop(self):
+        # Backfill the explicit existing review ticket before other recovery work.
+        guild=self.bot.get_guild(GUILD)
+        if guild:
+            with closing(db()) as conn:
+                native_rows=conn.execute("SELECT channel_id,message_id FROM application_kc_reports ORDER BY channel_id=? DESC",(NATIVE_TICKET_BACKFILL,)).fetchall()
+            for cid,report_id in native_rows:
+                ch=guild.get_channel(cid)
+                if ch is None and cid==NATIVE_TICKET_BACKFILL:
+                    try:
+                        ch=await self.bot.fetch_channel(cid)
+                    except discord.NotFound:
+                        continue
+                    except discord.HTTPException:
+                        logger.exception("Native ticket fetch failed channel=%s",cid)
+                        continue
+                if not native_review_ticket(ch):continue
+                try:
+                    async with self.locks.setdefault(cid,asyncio.Lock()):
+                        await self.ensure_native_delete_button(ch,report_id)
+                except discord.NotFound:
+                    continue
+                except Exception:
+                    logger.exception("Native ticket delete button reconciliation failed channel=%s",cid)
         await self.deliver_graduation_hub()
         if not self.ivyssa_welcome_checked:
             await self.revise_ivyssa_graduation_welcome()
@@ -2778,19 +2801,6 @@ class ApplicationCog(commands.Cog):
         with closing(db()) as conn,conn:
             conn.execute("INSERT OR IGNORE INTO application_inactivity_reminders VALUES (?,?,?)",(channel.id,report.id,sent.id))
         logger.info("Application 24-hour reminder recorded channel=%s report=%s message=%s",channel.id,report.id,sent.id)
-
-        # Add native ticket deletion controls after normal view reconciliation.
-        with closing(db()) as conn:
-            native_rows=conn.execute("SELECT channel_id,message_id FROM application_kc_reports").fetchall()
-        for cid,report_id in native_rows:
-            ch=guild.get_channel(cid)
-            if not native_review_ticket(ch):continue
-            try:
-                await self.ensure_native_delete_button(ch,report_id)
-            except discord.NotFound:
-                continue
-            except Exception:
-                logger.exception("Native ticket delete button reconciliation failed channel=%s",cid)
 
     @recovery_loop.before_loop
     async def before_recovery(self):
