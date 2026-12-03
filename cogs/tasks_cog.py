@@ -876,6 +876,7 @@ class TasksCog(commands.Cog):
         self.sync_roles_loop.start()
         self.history_backfill_loop.start()
         self.nickname_only_loop.start()
+        self._sully_spelling_audit_task = start_logged_task(self._audit_sully_spelling(), name="novus-sully-spelling-audit")
         self.cleanup_inactive_guilds.start()
         self.backup_database.start()
         self.update_stats.start()
@@ -6656,6 +6657,69 @@ class TasksCog(commands.Cog):
         logger.info("Hourly Novus nickname-only pass guild=%s links=%s outcomes=%s",
                     guild.id, len(links), counts)
         return counts
+
+    async def _audit_sully_spelling(self):
+        """One-account, read-only provenance check requested by Council."""
+        await self.bot.wait_until_ready()
+        guild = self.bot.get_guild(NOVUS_GUILD_ID)
+        if guild is None:
+            return
+        marker = "itssully-spelling-audit-20261203-v1"
+        with closing(sqlite3.connect("wom_multi.db")) as conn:
+            if self._one_time_delivery_sent(conn.cursor(), marker):
+                return
+            rows = conn.execute(
+                "SELECT discord_id,rsn,wom_id FROM links WHERE guild_id=? AND lower(rsn)=? "
+                "UNION SELECT discord_id,rsn,wom_id FROM alt_links WHERE guild_id=? AND lower(rsn)=?",
+                (guild.id,"itssully",guild.id,"itssully")).fetchall()
+            if len(rows)!=1 or rows[0][2] is None:
+                logger.info("ItsSully provenance audit: unique verified link unavailable (matches=%s)",len(rows))
+                return
+            did,rsn,pid=rows[0]
+            submitted=[]
+            observed=[]
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='rsn_spelling'").fetchone():
+                submitted=conn.execute(
+                    "SELECT spelling,player_id FROM rsn_spelling WHERE guild_id=? AND discord_id=? AND name_key=?",
+                    (guild.id,did,"itssully")).fetchall()
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE name='rsn_chat_spelling_v2'").fetchone():
+                observed=conn.execute(
+                    "SELECT spelling,seen_at FROM rsn_chat_spelling_v2 WHERE guild_id=? AND player_id=? AND name_key=?",
+                    (guild.id,pid,"itssully")).fetchall()
+        member=guild.get_member(did)
+        if member is None:
+            try:
+                member=await guild.fetch_member(did)
+            except discord.HTTPException:
+                pass
+        # Report only the matched account's capitalization, not chat contents.
+        logger.info("ItsSully provenance audit: saved_link=%r submitted_rsn=%r stored_chat=%r discord_nickname=%r",
+                    rsn,submitted,observed,getattr(member,"nick",None))
+        channel=guild.get_channel(CLAN_CHAT_CHANNEL_ID)
+        if channel is None:
+            logger.warning("ItsSully provenance audit: chat channel unavailable")
+            return
+        try:
+            hooks=[h.id for h in await channel.webhooks() if h.name==WEBHOOK_NAME]
+            if len(hooks)!=1:
+                logger.warning("ItsSully provenance audit: webhook not uniquely verified")
+                return
+            matches={}
+            scanned=0
+            async for msg in channel.history(limit=2000,oldest_first=False,
+                    after=datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=7)):
+                scanned+=1
+                if not trusted_message(msg,hooks[0]):
+                    continue
+                for spelling in extract_senders(msg.content):
+                    if sanitize_rsn(spelling).casefold()=="itssully":
+                        matches.setdefault(spelling,(msg.id,msg.created_at.isoformat()))
+                if len(matches)>=4:
+                    break
+            logger.info("ItsSully provenance audit: trusted_chat_matches=%r scanned=%s",matches,scanned)
+            self._mark_one_time_delivery(marker,datetime.datetime.now(datetime.timezone.utc).isoformat())
+        except discord.HTTPException:
+            logger.exception("ItsSully provenance audit: chat history unavailable")
 
     async def refresh_clan_chat_spelling(self, guild, memberships, linked_ids):
         """Read bounded webhook history; persist names only, never chat content."""
