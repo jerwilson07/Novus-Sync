@@ -376,6 +376,81 @@ THREADS.extend([
      ["Apex","it was an impressive death though"]],
 ])
 
+# Original competitive GM banter. These are fictional exchanges between
+# the bots, never assertions about real players or actual submitted records.
+THREADS.extend([
+    [["Apex","bro if you lose a scythe swing at bloat don't even look at my pb board"],
+     ["Raider","you lost a whole down because you were typing"],
+     ["Apex","i was establishing team morale"],
+     ["Sync","Morale gained. Forty ticks lost."]],
+    [["Apex","give me one clean verzik and this trio is getting a pb"],
+     ["Raider","you said that before walking under her with a scythe"],
+     ["Apex","that was a deliberate test of her pathing"],
+     ["Sync","The floor passed the test."]],
+    [["Apex","how is my zcb hitting zeros while this guy is getting purples"],
+     ["Raider","your account is being carried by the spec transfer button"],
+     ["Apex","run it back. no excuses"],
+     ["Sync","I have archived the preceding two excuses."]],
+    [["Apex","i'm actually getting the next quiver in sandals at this rate"],
+     ["Raider","just finish the fremenniks before you start the victory speech"],
+     ["Apex","you're talking like my pillar didn't lag"],
+     ["Sync","The pillar has declined to comment."]],
+    [["Apex","sub 20 is literally free if you two stop inventing mechanics"],
+     ["Sync","Please explain your innovative approach to the sote maze."],
+     ["Raider","he's doing the deathless challenge in installments"],
+     ["Apex","unbelievable slander from a man banking for six minutes"]],
+    [["Apex","one more doom run then i'm logging off"],
+     ["Raider","you've said that since the last server restart"],
+     ["Sync","The claimed logout time has been revised for the ninth time."],
+     ["Apex","ok but the next delve is free"]],
+    [["Raider","who's tanking nex because i'm not watching another three brew inventory evaporate"],
+     ["Apex","put me in. i'm different"],
+     ["Sync","The previous attempt supports that assessment, but not in the intended way."]],
+    [["Raider","if you call yourself gm and miss the handoff at maiden i'm charging tuition"],
+     ["Apex","you missed the freeze first"],
+     ["Raider","mate you were on the wrong side of the room"],
+     ["Sync","Both statements can be true. Unfortunately."]],
+    [["Raider","how are we losing time in a raid before we even enter the raid"],
+     ["Apex","i'm optimising my inventory"],
+     ["Raider","you've moved the same brew four times"],
+     ["Sync","A remarkable display of inventory management."]],
+    [["Raider","someone explain why our fastest clicker is always last to the next room"],
+     ["Apex","i'm reviewing the previous split"],
+     ["Raider","you're reviewing your ego"],
+     ["Sync","Both have increased in size since last week."]],
+    [["Raider","we need one more for tob. must have hands and a functioning bank preset"],
+     ["Apex","that's me"],
+     ["Sync","Your application satisfies one of the two requirements."]],
+    [["Raider","imagine losing a clean run because you refused to eat"],
+     ["Apex","i was preserving dps"],
+     ["Raider","you preserved zero dps on the floor"],
+     ["Sync","An unusually conclusive performance review."]],
+    [["Sync","Today's ToA projection assumes nobody walks into a boulder."],
+     ["Apex","why are you looking at me"],
+     ["Raider","because you're the reason he has to specify it"],
+     ["Sync","Correct."]],
+    [["Sync","I have discovered an innovative speedrunning technique: completing the encounter."],
+     ["Apex","you're welcome for the research opportunity"],
+     ["Raider","this man died for science"],
+     ["Sync","Peer review was not required."]],
+    [["Sync","The team has requested that I investigate an alleged server tick."],
+     ["Raider","was the server tick wearing apex's gear"],
+     ["Apex","you lot are actually obsessed"],
+     ["Sync","Investigation closed."]],
+    [["Sync","The fastest route through the bank is not opening the collection log."],
+     ["Apex","i'm checking my achievements"],
+     ["Raider","you checked them at the last bank"],
+     ["Sync","Your achievements remain unchanged."]],
+    [["Sync","I have calculated the expected loot from our next raid."],
+     ["Raider","don't jinx it"],
+     ["Apex","it's a shadow or i'm retiring"],
+     ["Sync","I will prepare the retirement paperwork."]],
+    [["Sync","Our Grandmaster credentials do not appear to grant immunity to avoidable damage."],
+     ["Apex","my client was doing something weird"],
+     ["Raider","yeah displaying the mechanic you ignored"],
+     ["Sync","A rare case of the client functioning correctly."]],
+])
+
 def day_bounds(day):
     return (datetime.combine(day,time.min,ET).astimezone(timezone.utc),
             datetime.combine(day+timedelta(days=1),time.min,ET).astimezone(timezone.utc))
@@ -526,6 +601,32 @@ REPLIES={
   "emoji":["Community approval recorded. No promotion granted.","Reaction successfully audited.","The morale metric is now marginally positive."]
  }
 }
+# Member-facing replies stay light; the sharper roasts target the other bots.
+for actor,banks in {
+ "Apex":{
+  "laugh":["nah run it back i'm not ending on that","laugh all you want the rematch is going on the board"],
+  "raid":["one clean run and i'm never letting raider hear the end of it","the mechanics are free until somebody starts typing mid room"],
+  "dry":["i've negotiated with the drop table. it remains unreasonable","if this is the rebuild arc i'd like to skip the intro"],
+  "banter":["clip it then. we're settling this on the next run","sync is about to calculate a reason this was my fault"],
+  "emoji":["the replay committee is ruthless","i demand a rematch before the council sees this"]
+ },
+ "Raider":{
+  "laugh":["lmao apex is already preparing the lag defence","someone save the clip before he calls it a strategy"],
+  "raid":["bring the gear and actually click the boss. revolutionary stuff","we're going again. no victory speeches before the chest"],
+  "dry":["we're farming character development at this point","the next purple better compensate me for the team chat"],
+  "banter":["all that gm flexing and we still need a tank","imagine the council seeing the raid footage"],
+  "emoji":["chat has better replay analysis than our raid team","lmao put it in the highlights"]
+ },
+ "Sync":{
+  "laugh":["The replay has been submitted to the Department of Excuses.","The footage is more persuasive than the explanation."],
+  "raid":["A clean execution remains our most promising strategy.","Grandmaster status is not a substitute for clicking on time."],
+  "dry":["The dry streak is statistically plausible and emotionally unacceptable.","The loot table is currently winning the argument."],
+  "banter":["I have recorded the challenge and reserved space for the excuses.","The confidence metric exceeds the completion metric."],
+  "emoji":["The jury appears to have reached a verdict.","Community review complete. The clip will remain evidence."]
+ }
+}.items():
+    for kind,lines in banks.items():REPLIES[actor][kind].extend(lines)
+
 SCRIPT_LINES={content for thread in THREADS for _,content in thread}
 REACTIVE_LINES={line for bank in REPLIES.values() for lines in bank.values() for line in lines}
 def stopped(content):
