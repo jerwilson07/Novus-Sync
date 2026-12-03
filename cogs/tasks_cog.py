@@ -5053,7 +5053,7 @@ class TasksCog(commands.Cog):
 
         if upcoming_promotions:
             sections.append(
-                "**Upcoming In-Game Promotions (Next Day)**\n"
+                "**Upcoming In-Game Promotions**\n"
                 + "\n".join(
                     f"- {entry['member'].mention}: "
                     + (f"`{entry['rsn']}`: " if entry.get("rsn") else "")
