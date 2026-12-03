@@ -41,6 +41,7 @@ class ClanDepartureCog(commands.Cog):
                                                  params=params, timeout=20) as response:
                 if response.status == 200:
                     return await response.json()
+                logger.warning("Novus departure WOM request deferred path=%s status=%s", path, response.status)
         except Exception:
             logger.warning("Novus departure verification WOM request unavailable")
         return None
@@ -55,16 +56,20 @@ class ClanDepartureCog(commands.Cog):
         # Query the durable ID instead of assuming a missing old RSN is a departure.
         player = await self.get(f"/players/id/{pid}")
         if not isinstance(player,dict) or player.get("id") != pid or not key(player.get("username")):
+            logger.info("Novus departure check deferred pid=%s reason=stable_player_lookup_unverified",pid)
             return False
         current = player["username"]
         names = set(names) | {key(current)}
         if any(key(row["player"].get("username")) in names for row in roster.values()):
+            logger.info("Novus departure check deferred pid=%s reason=linked_name_present_in_roster",pid)
             return False
         # Search both saved and current names; pending name changes can be
         # attached to a provisional player ID before WOM merges the profiles.
         for name in sorted(names):
             changes = await self.get("/names", {"username":name,"limit":50})
             if possible_rename(changes,pid,names,roster):
+                logger.info("Novus departure check deferred pid=%s reason=%s",pid,
+                            "name_history_unverified" if not isinstance(changes,list) or len(changes)>=50 or any(not isinstance(row,dict) for row in changes) else "possible_rename")
                 return False
         if final:
             groups = await self.get(f"/players/{quote(current,safe='')}/groups", {"limit":50})
@@ -162,7 +167,11 @@ class ClanDepartureCog(commands.Cog):
                 linked_ids = {row[0] for row in c.execute(
                     "SELECT wom_id FROM links WHERE guild_id=? UNION SELECT wom_id FROM alt_links WHERE guild_id=?",
                     (guild.id,guild.id)).fetchall() if row[0] is not None}
-                if not evidence or paired_rename_possible(c,guild.id,GROUP_ID,evidence,roster,linked_ids):
+                rename_pair = bool(evidence and paired_rename_possible(c,guild.id,GROUP_ID,evidence,roster,linked_ids))
+                if not evidence or rename_pair:
+                    logger.info("Novus departure deferred discord=%s linked_rsns=%s wom_ids=%s reason=%s",
+                                did,[name for name,_ in accounts],sorted(absent),
+                                "possible_paired_rename" if rename_pair else "no_confirmed_latest_leave_event")
                     clear(c,guild.id,did)
                     deferred += 1
                     continue
@@ -182,6 +191,7 @@ class ClanDepartureCog(commands.Cog):
             with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
                 ready = observe(conn.cursor(),guild.id,did,sig,now)
             if not ready:
+                logger.info("Novus departure awaiting grace discord=%s linked_rsns=%s",did,[name for name,_ in accounts])
                 continue
             # Refresh all evidence immediately before a destructive Discord edit.
             fresh,_ = await sync.get_wom_group(GROUP_ID)
