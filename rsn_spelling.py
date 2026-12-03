@@ -60,6 +60,15 @@ def resolve(cursor, guild_id, discord_id, player, fallback=None, *, read_only=Fa
     username = player.get("username")
     pid = player.get("id")
     name_key = key(username or display)
+    # Council-confirmed display spelling, scoped to a verified Novus link.
+    # Never use this as an identity lookup or apply it after a real rename.
+    if guild_id == 1532817291048124466 and name_key == "itssully" and type(pid) is int:
+        linked = cursor.execute(
+            """SELECT rsn FROM links WHERE guild_id=? AND discord_id=? AND wom_id=?
+               UNION ALL SELECT rsn FROM alt_links WHERE guild_id=? AND discord_id=? AND wom_id=?""",
+            (guild_id,discord_id,pid,guild_id,discord_id,pid)).fetchall()
+        if any(key(row[0]) == name_key for row in linked):
+            return "ItsSully"
     confirmed = None
     chat_spelling = None
     if pid is not None and name_key:

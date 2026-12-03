@@ -97,3 +97,14 @@ class RSNSpellingTests(unittest.TestCase):
     def test_three_way_conflict_preserves_member_input(self):
         from rsn_spelling import choose_display_spelling
         self.assertEqual(choose_display_spelling("xAffluence","Xaffluence","XAffluence","xaffluence"),"xAffluence")
+
+    def test_council_confirmed_itssully_spelling_is_scoped_to_verified_novus_link(self):
+        guild = 1532817291048124466
+        self.c.execute("INSERT INTO links VALUES(?,?,?,?)",(guild,8,"itssully",42))
+        player={"id":42,"username":"itssully","displayName":"itssully"}
+        self.assertEqual(resolve(self.c,guild,8,player),"ItsSully")
+        self.assertEqual(resolve(self.c,guild,8,player,read_only=True),"ItsSully")
+        self.assertEqual(resolve(self.c,guild,9,player),"itssully")
+        self.assertEqual(resolve(self.c,guild,8,dict(player,id=43)),"itssully")
+        self.assertEqual(resolve(self.c,1,8,player),"itssully")
+        self.assertEqual(resolve(self.c,guild,8,{"id":42,"username":"renamed","displayName":"Renamed"}),"Renamed")
