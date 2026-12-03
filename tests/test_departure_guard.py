@@ -27,6 +27,14 @@ class DepartureGuardTests(unittest.TestCase):
         self.assertTrue(possible_rename([{"oldName":"old","newName":"new","status":"approved","playerId":2}],1,{"old"},{2:member(2,"new")}))
         self.assertFalse(possible_rename([],1,{"old"},{}))
         self.assertTrue(possible_rename(None,1,{"old"},{}))
+    def test_stale_pending_rename_only_releases_if_destination_absent(self):
+        pending={"oldName":"old","newName":"new","status":"pending","playerId":1,
+                 "createdAt":(NOW-dt.timedelta(days=3)).isoformat()}
+        self.assertFalse(possible_rename([pending],1,{"old"},{},now=NOW))
+        self.assertTrue(possible_rename([pending],1,{"old"},{2:member(2,"new")},now=NOW))
+        self.assertTrue(possible_rename([dict(pending,createdAt=(NOW-dt.timedelta(hours=3)).isoformat())],1,{"old"},{},now=NOW))
+        self.assertTrue(possible_rename([dict(pending,createdAt=None)],1,{"old"},{},now=NOW))
+        self.assertTrue(possible_rename(None,1,{"old"},{},now=NOW))
     def test_requires_sustained_observations(self):
         for i in range(22):
             self.assertFalse(observe(self.c,1,2,"sig",NOW+dt.timedelta(minutes=15*i)))
