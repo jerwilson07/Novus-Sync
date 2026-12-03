@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from trial_policy import REQUIRED_VOUCHES, RAID_GUIDANCE
+from trial_policy import REQUIRED_VOUCHES, RAID_GUIDANCE, PATHWAY_NAMES
 
 import discord
 from novus_logging import check, notice
@@ -77,6 +77,7 @@ def init_vouch_tables():
         conn.execute("""CREATE TABLE IF NOT EXISTS trial_vouch_episode_notifications (
             guild_id INTEGER NOT NULL, trial_member_id INTEGER NOT NULL, episode_id INTEGER NOT NULL,
             notified_at TEXT NOT NULL, PRIMARY KEY(guild_id,trial_member_id,episode_id))""")
+        conn.execute("CREATE TABLE IF NOT EXISTS trial_pathway_review_alerts (episode_id INTEGER NOT NULL, pathway TEXT NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY(episode_id,pathway))")
 
 def parse_stamp(value):
     try:
@@ -267,15 +268,20 @@ class VouchesCog(commands.Cog):
             match=re.fullmatch(r"\*\*Trial Member:\*\* <@!?(\d+)>",message.embeds[0].description or "")
             if not match:raise RuntimeError("Review member mismatch")
             member=await guild.fetch_member(int(match[1]))
-            window=await active_vouch_window(self.bot,guild,member)
-            if not window or datetime.datetime.now(datetime.timezone.utc)>window[2] or len(get_vouches(guild.id,member.id,window))<REQUIRED_VOUCHES:
-                raise RuntimeError("Raid Trial not eligible")
+            cog=self.bot.get_cog("ApplicationCog")
+            if not cog:raise RuntimeError("Application service unavailable")
+            evidence=await cog.graduation_evidence(guild,member,fresh=True)
+            if not app.graduation_ready(evidence):raise RuntimeError("Trial not eligible")
+            footer=message.embeds[0].footer.text or ""
+            expected=f"Novus Sync - Trial Review | {evidence['episode_id']} | {evidence['pathway']}"
+            if footer!=expected and not (footer=="Novus Sync - Raid Trial" and evidence["pathway"]=="raidtrial"):
+                raise RuntimeError("Review pathway or episode changed")
             if not any(r.id==ROLE_IDS["verified"] for r in member.roles):raise RuntimeError("RSN not verified")
             cog=self.bot.get_cog("ApplicationCog")
             category=guild.get_channel(APPLICATION_CATEGORY_ID)
             if not cog or not isinstance(category,discord.CategoryChannel) or category.id!=1560643746188632205:
                 raise RuntimeError("Application service/category unavailable")
-            marker=f"novus-raidtrial-review:{member.id}:{window[0]}"
+            marker=f"novus-raidtrial-review:{member.id}:{evidence['episode_id']}"
             def private(ch):
                 if ch.permissions_for(guild.default_role).view_channel:return False
                 if not ch.permissions_for(member).view_channel or not ch.permissions_for(member).send_messages:return False
@@ -301,7 +307,7 @@ class VouchesCog(commands.Cog):
                     role=guild.get_role(rid)
                     if role:overwrites[role]=discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,attach_files=True,embed_links=True)
                 name=re.sub(r"[^a-z0-9-]","-",member.display_name.casefold()).strip("-") or str(member.id)
-                channel=await guild.create_text_channel(f"{name[:70]}-application",category=category,topic=marker,overwrites=overwrites,reason="Completed Raid Trial application review")
+                channel=await guild.create_text_channel(f"{name[:70]}-application",category=category,topic=marker,overwrites=overwrites,reason="Completed trial application review")
                 channel=await self.bot.fetch_channel(channel.id)
                 if not private(channel):raise RuntimeError("New application permissions unsafe")
             await cog.publish(channel)
@@ -313,11 +319,11 @@ class VouchesCog(commands.Cog):
             # A completed verified Raid Trial graduates through the existing
             # membership approval workflow, without repeating old applications.
             trial=await cog.trial_context(channel,member.id)
-            if not app.graduation_ready(trial):raise RuntimeError("Trial graduation eligibility changed")
+            if not app.graduation_ready(trial) or trial.get("episode_id")!=evidence["episode_id"] or trial.get("approval_pathway")!=evidence["approval_pathway"]:raise RuntimeError("Trial graduation eligibility changed")
             report=await channel.fetch_message(row[2])
-            await cog.edit_application_report(report,app.report_embed(row[1],None,trial=trial,logo_url=(guild.icon or self.bot.user.display_avatar).url,applicant_id=member.id),content=None,view=app.ApplicationView(cog,row[1],trial=True,graduation=True))
+            await cog.edit_application_report(report,app.report_embed(row[1],None,trial=trial,logo_url=(guild.icon or self.bot.user.display_avatar).url,applicant_id=member.id),content=None,view=app.ApplicationView(cog,row[1],trial=True,graduation=trial["approval_pathway"]))
             if app.get_form_prompt(channel.id):
-                await cog.update_form_prompt(channel,"**Raid Trial complete. Staff approval pending.**")
+                await cog.update_form_prompt(channel,"**Trial requirements ready for staff review.**")
             link=discord.ui.View(timeout=None)
             link.add_item(discord.ui.Button(label="View Application Review",url=channel.jump_url))
             await message.edit(view=link)
@@ -354,6 +360,44 @@ class VouchesCog(commands.Cog):
                 return
         except Exception:
             logger.exception("Ivyssa application review startup action failed")
+
+    async def notify_pathway_ready(self,guild,member,evidence):
+        from cogs.application_cog import graduation_ready
+        if not graduation_ready(evidence) or evidence["pathway"] not in ("kc","rpp"):return
+        eid,path=evidence["episode_id"],evidence["pathway"]
+        async with self._notify_lock:
+            channel=self.staff_channel(guild)
+            if not isinstance(channel,discord.TextChannel) or channel.id!=MOD_CHAT_ID or guild.id!=GUILD_ID:return
+            if channel.permissions_for(guild.default_role).view_channel:return
+            if any(channel.permissions_for(role).view_channel for role in guild.roles if role.id not in STAFF_IDS and not role.is_bot_managed() and not role.permissions.administrator):return
+            for target,ow in channel.overwrites.items():
+                if ow.view_channel is True and not isinstance(target,discord.Role) and (not isinstance(target,discord.Member) or not (target.bot or is_staff(target))):return
+            with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn:
+                if conn.execute("SELECT 1 FROM trial_pathway_review_alerts WHERE episode_id=? AND pathway=?",(eid,path)).fetchone():return
+            footer=f"Novus Sync - Trial Review | {eid} | {path}"
+            found=None
+            async for msg in channel.history(limit=200):
+                if msg.author.id==self.bot.user.id and msg.embeds and msg.embeds[0].title=="Trial Member Ready for Staff Review" and msg.embeds[0].footer.text==footer and msg.embeds[0].description==f"**Trial Member:** {member.mention}":
+                    found=msg
+                    break
+            if not found:
+                live=await guild.fetch_member(member.id)
+                if not is_trial(live):return
+                cog=self.bot.get_cog("ApplicationCog")
+                current=await cog.graduation_evidence(guild,live) if cog else None
+                if not graduation_ready(current) or current["episode_id"]!=eid or current["pathway"]!=path:return
+                embed=discord.Embed(title="Trial Member Ready for Staff Review",description=f"**Trial Member:** {live.mention}",color=discord.Color.green(),timestamp=datetime.datetime.now(datetime.timezone.utc))
+                embed.add_field(name="Trial Member Graduation",value=current["summary"],inline=False)
+                embed.add_field(name="Application Status",value="Mentor/proof review and staff approval pending" if path=="rpp" else "KC requirement met • Staff approval pending",inline=False)
+                embed.set_footer(text=footer)
+                embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
+                roles=" ".join(f"<@&{rid}>" for rid in STAFF_ROLE_IDS)
+                found=await channel.send(content=roles,embed=embed,view=ReviewTicketView(self),allowed_mentions=discord.AllowedMentions(everyone=False,users=False,roles=[discord.Object(id=rid) for rid in STAFF_ROLE_IDS]))
+            confirmed=await channel.fetch_message(found.id)
+            if confirmed.author.id!=self.bot.user.id or not confirmed.embeds or confirmed.embeds[0].footer.text!=footer:raise RuntimeError("Trial review notification readback mismatch")
+            with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn,conn:
+                conn.execute("INSERT OR IGNORE INTO trial_pathway_review_alerts VALUES (?,?,?)",(eid,path,found.id))
+            logger.info("Trial pathway review notification confirmed episode=%s pathway=%s message=%s",eid,path,found.id)
 
     async def notify_new_vouch(
         self, guild: discord.Guild, trial: discord.Member,
@@ -411,7 +455,7 @@ class VouchesCog(commands.Cog):
             )
             embed.add_field(name="Vouch Progress", value=f"{check()} **{len(rows)}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
             embed.add_field(name="Application Status", value="Vouch requirement met • Staff approval pending", inline=False)
-            embed.set_footer(text="Novus Sync - Raid Trial")
+            embed.set_footer(text=f"Novus Sync - Trial Review | {window[0]} | raidtrial")
             embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
             embed.add_field(
                 name="Member Feedback",
