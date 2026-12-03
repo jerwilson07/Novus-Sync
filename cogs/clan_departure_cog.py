@@ -9,7 +9,7 @@ from urllib.parse import quote
 import discord
 from discord.ext import commands,tasks
 from common import WOM_API_KEY, has_non_clan_role
-from novus_roles import GUILD_ID, MOD_CHAT_ID, TENURE_IDS
+from novus_roles import GUILD_ID, TENURE_IDS
 from tenure_history import store_group_activity
 from departure_guard import (
     CLAN_ROLE_IDS, PROTECTED_STAFF_IDS, initialize, clear, roster_index,
@@ -119,17 +119,6 @@ class ClanDepartureCog(commands.Cog):
                 if row["groupId"] == GROUP_ID:
                     return False
         return True
-
-    async def note(self, guild, message):
-        channel = guild.get_channel(MOD_CHAT_ID)
-        if channel is None:
-            return False
-        try:
-            await channel.send(message, allowed_mentions=discord.AllowedMentions.none())
-            return True
-        except discord.HTTPException:
-            logger.warning("Novus departure staff notice could not be delivered")
-            return False
 
     async def uncertainty_notice(self, guild, did, reason, due):
         if not due:
@@ -321,7 +310,7 @@ class ClanDepartureCog(commands.Cog):
                     if row and row[0] == sig:
                         continue
                     c.execute("INSERT OR REPLACE INTO clan_departure_review VALUES(?,?,?)",(guild.id,did,sig))
-                await self.note(guild,f"⚠️ Confirmed WOM absence: {member.mention} has elevated roles. Staff review required; no roles removed.")
+                logger.warning("Novus confirmed WOM absence discord=%s has elevated roles; staff review required, no roles removed", did)
                 continue
             roles = [role for role in member.roles if role.id in CLAN_ROLE_IDS]
             if not roles:
@@ -341,7 +330,7 @@ class ClanDepartureCog(commands.Cog):
             with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
                 clear(conn.cursor(),guild.id,did)
             removed += 1
-            await self.note(guild,f"✦ **Confirmed clan departure** • {member.mention}\nClan roles removed after repeated WOM and name-change checks. Verified and personal ping roles retained.")
+            logger.info("Novus confirmed clan departure discord=%s; clan roles removed, verified and personal ping roles retained", did)
         logger.info("Novus departure guard candidates=%s deferred=%s removed=%s",len(candidates),deferred,removed)
 
 async def setup(bot):
