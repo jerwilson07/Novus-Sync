@@ -1307,6 +1307,7 @@ class ConfigCog(commands.Cog):
             "refreshed_members": [],
             "alt_links_added": [],
             "unmatched_members": [],
+            "unmatched_discord_details": {},
             "unmatched_wom_accounts": [],
             "history_links": [],
             "history_checked": 0,
@@ -2082,6 +2083,31 @@ class ConfigCog(commands.Cog):
                 unmatched_wom_accounts, result, data.get("id"),
             )
 
+            # Explain only members still unmatched after historical recovery.
+            # Reporting is read-only; never create a link from these diagnostics.
+            stored_primaries = {discord_id: (rsn, wom_id) for discord_id, rsn, wom_id in all_primary_rows}
+            for member in unmatched_members:
+                stored_rsn, stored_id = stored_primaries.get(member.id, (None, None))
+                candidates = [part.strip() for part in re.split(r"[|/]", member.display_name) if part.strip()][:1]
+                candidates.extend([getattr(member, "global_name", None), member.name])
+                keys = {sanitize_rsn(name).casefold() for name in candidates if name}
+                if stored_rsn:
+                    keys.add(sanitize_rsn(stored_rsn).casefold())
+                matches = [match for key in keys for match in wom_by_key.get(key, [])]
+                if stored_id is not None and stored_id in wom_by_id:
+                    matches.append(wom_by_id[stored_id])
+                if any(claimed_by_other(match, member.id) for match in matches):
+                    reason = "Candidate WOM account already linked to another Discord user"
+                elif any(len(wom_by_key.get(key, [])) > 1 for key in keys):
+                    reason = "Ambiguous WOM name match"
+                elif matches:
+                    reason = "No safe primary match; staff review required"
+                elif stored_rsn:
+                    reason = "Stored RSN and Discord names not matched in WOM roster"
+                else:
+                    reason = "No stored primary RSN or matching Discord name in WOM"
+                result["unmatched_discord_details"][member.id] = (stored_rsn, reason)
+
             # Discord interaction replies are ephemeral, so staff cannot
             # troubleshoot them from Railway unless we also log a summary.
             # Only log public WOM RSNs / Discord numeric IDs, never tokens.
@@ -2165,6 +2191,18 @@ class ConfigCog(commands.Cog):
         response += "\n\n" + "\n".join(summary)
 
         sections = []
+
+        if unmatched_members:
+            details = result.get("unmatched_discord_details", {})
+            rows = []
+            for member in unmatched_members[:10]:
+                rsn, reason = details.get(member.id, (None, "No safe match; staff review required"))
+                name = discord.utils.escape_markdown(discord.utils.escape_mentions(member.display_name))[:60]
+                stored = discord.utils.escape_markdown(discord.utils.escape_mentions(str(rsn)))[:40] if rsn else "Not recorded"
+                rows.append(f"**{name}** ({member.mention})\n  RSN: {stored} | {reason}")
+            if len(unmatched_members) > 10:
+                rows.append(f"...and {len(unmatched_members) - 10} more unmatched members.")
+            sections.append("**Discord Members Still Unmatched**\n" + "\n".join(rows))
 
         if linked_members:
             sections.append(
@@ -2358,7 +2396,9 @@ class ConfigCog(commands.Cog):
             self.format_autolink_result(
                 result
             ),
-            ephemeral=True
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+            wait=bool(result.get("unmatched_members")),
         )
 
     # ========================================================
