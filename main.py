@@ -1134,7 +1134,7 @@ class WOMBot(
         # One-time concise formatting update to the existing pinned raid-trial guide.
         # Only edit the known bot-owned message; never post a duplicate.
         try:
-            update_key = "novus_raidtrial_hub_format_20261123_v5"
+            update_key = "novus_raidtrial_hub_format_20261203_v6"
             conn = sqlite3.connect(DB_PATH)
             try:
                 already_updated = conn.execute(
@@ -1152,14 +1152,19 @@ class WOMBot(
                 original_post = await trial_hub.fetch_message(original_message_id)
                 if (
                     original_post.author.id != self.user.id
-                    or not original_post.content.startswith("## ✦ Raid Trial Vouches")
+                    or original_post.content not in ("## ✦ Raid Trial Vouches\n\nFor applicants on the **Raid Trial** pathway (see `!trial`):\n\n• Get **3 vouches** from different Novus members you've raided with.\n• Have each member use **`/vouch`** and select your Discord name.\n• At **3/3**, staff is notified to review your trial.\n\n-# Vouches do not guarantee membership approval.", "## ✦ Raid Trial Vouches\n\nFor applicants on the **Raid Trial** pathway (see `!trial`):\n\n• Earn **3 unique vouches** from Novus members you\u0027ve raided with within **2 weeks**.\n• Have each member use `/vouch` and select your Discord name.\n• At **3/3 vouches**, staff is automatically notified to review your trial.\n\n-# Vouches do not guarantee full membership approval.")
                 ):
                     logger.warning(
                         "Expected Raid Trial Vouches post not found; "
                         "no new message was sent."
                     )
                 else:
-                    await original_post.edit(content="## ✦ Raid Trial Vouches\n\nFor applicants on the **Raid Trial** pathway (see `!trial`):\n\n• Get **3 vouches** from different Novus members you've raided with.\n• Have each member use **`/vouch`** and select your Discord name.\n• At **3/3**, staff is notified to review your trial.\n\n-# Vouches do not guarantee membership approval.")
+                    revised_content = "## ✦ Raid Trial Vouches\n\nFor applicants on the **Raid Trial** pathway (see `!trial`):\n\n• Earn **3 unique vouches** from Novus members you\u0027ve raided with within **2 weeks**.\n• Have each member use `/vouch` and select your Discord name.\n• At **3/3 vouches**, staff is automatically notified to review your trial.\n\n-# Vouches do not guarantee full membership approval."
+                    if original_post.content != revised_content:
+                        await original_post.edit(content=revised_content, allowed_mentions=discord.AllowedMentions.none())
+                    confirmed = await trial_hub.fetch_message(original_message_id)
+                    if confirmed.author.id != self.user.id or confirmed.content != revised_content:
+                        raise RuntimeError("Raid Trial Vouches edit readback failed")
                     conn = sqlite3.connect(DB_PATH)
                     try:
                         conn.execute(
@@ -1175,7 +1180,7 @@ class WOMBot(
                     finally:
                         conn.close()
                     logger.info(
-                        "Simplified original Raid Trial Vouches post in "
+                        "Updated and verified original Raid Trial Vouches post in "
                         "#trial-member-hub (%s); message %s.",
                         trial_hub_channel_id, original_message_id
                     )
