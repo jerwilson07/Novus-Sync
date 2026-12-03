@@ -17,7 +17,7 @@ from cogs.ticket_access_cog import MEE6_ID, ticket_open_state
 from cogs.ticket_introduction import metadata
 from discord.ext import commands, tasks
 
-from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID
+from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress
 from cogs.vouches_cog import get_vouches, add_vouch_feedback, is_trial, active_vouch_window
@@ -70,6 +70,7 @@ def initialize():
         conn.execute("CREATE TABLE IF NOT EXISTS application_final_approvals (channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL, pathway TEXT NOT NULL, approved_at TEXT NOT NULL, PRIMARY KEY(channel_id, message_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_trial_offers (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, applicant_id INTEGER NOT NULL, staff_id INTEGER NOT NULL, pathway TEXT NOT NULL, requested_at TEXT NOT NULL, episode_id INTEGER, notice_id INTEGER, PRIMARY KEY(channel_id,report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_trial_graduations (episode_id INTEGER PRIMARY KEY, applicant_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, pathway TEXT NOT NULL, approved_at TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS trial_graduation_hub_delivery (episode_id INTEGER PRIMARY KEY, applicant_id INTEGER NOT NULL, approved_at TEXT NOT NULL, message_id INTEGER)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_message_tests (test_key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_form_submissions (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, applicant_id INTEGER NOT NULL, response_id INTEGER NOT NULL, submitted_at TEXT NOT NULL, PRIMARY KEY(channel_id, report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_form_prompts (channel_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL)")
@@ -1001,6 +1002,7 @@ class ApplicationCog(commands.Cog):
         self.details_reconciled = set()
         self.welcome_revision_checked = False
         self.ivyssa_welcome_checked = False
+        self.graduation_hub_lock = asyncio.Lock()
         self.layout_reconciled = set()
         self.recovery_loop.start()
 
@@ -2225,6 +2227,48 @@ class ApplicationCog(commands.Cog):
         except Exception:
             logger.exception("Existing application welcome revision failed channel=%s", channel_id)
 
+    async def deliver_graduation_hub(self):
+        # Backfill Ivyssa's confirmed graduation only; announce future confirmed
+        # graduations without flooding the hub with historical records.
+        async with self.graduation_hub_lock:
+            guild=self.bot.get_guild(GUILD)
+            if not guild:return
+            hub=guild.get_channel(TRIAL_HUB_ID)
+            if not isinstance(hub,discord.TextChannel) or hub.name!="trial-member-hub":return
+            with closing(db()) as conn,conn:
+                conn.execute("""INSERT OR IGNORE INTO trial_graduation_hub_delivery
+                    (episode_id,applicant_id,approved_at)
+                    SELECT g.episode_id,g.applicant_id,g.approved_at
+                    FROM application_trial_graduations g
+                    JOIN application_kc_reports r ON r.channel_id=g.channel_id AND r.message_id=g.report_id
+                    WHERE g.approved_at>='2026-12-03T00:45:00+00:00'
+                    OR (lower(trim(r.rsn))='ivyssa' AND g.approved_at>='2026-12-03T00:00:00+00:00')""")
+                rows=conn.execute("SELECT episode_id,applicant_id,approved_at FROM trial_graduation_hub_delivery WHERE message_id IS NULL").fetchall()
+            for episode_id,applicant_id,approved_at in rows:
+                try:
+                    member=await guild.fetch_member(applicant_id)
+                    role_ids={r.id for r in member.roles}
+                    if ROLE_IDS["member"] not in role_ids or ROLE_IDS["trial member"] in role_ids:continue
+                    stamp=datetime.datetime.fromisoformat(approved_at)
+                    if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=datetime.timezone.utc)
+                    content=f"{check()} Congratulations to <@{applicant_id}> on graduating from **Trial Member** to **full Novus Member**!"
+                    found=None
+                    async for msg in hub.history(limit=None,after=stamp-datetime.timedelta(seconds=5)):
+                        if msg.author.id==self.bot.user.id and msg.content==content:
+                            found=msg
+                            break
+                    if found is None:
+                        found=await hub.send(content,allowed_mentions=discord.AllowedMentions.none())
+                    confirmed=await hub.fetch_message(found.id)
+                    if confirmed.author.id!=self.bot.user.id or confirmed.content!=content:raise RuntimeError("Graduation hub readback mismatch")
+                    with closing(db()) as conn,conn:
+                        conn.execute("UPDATE trial_graduation_hub_delivery SET message_id=? WHERE episode_id=?",(found.id,episode_id))
+                    logger.info("Trial graduation hub announcement confirmed episode=%s channel=%s message=%s",episode_id,hub.id,found.id)
+                except discord.NotFound:
+                    continue
+                except Exception:
+                    logger.exception("Trial graduation hub delivery failed episode=%s",episode_id)
+
     async def revise_ivyssa_graduation_welcome(self):
         # Explicitly requested in-place correction, scoped to the existing
         # approved Ivyssa application and its recorded welcome message.
@@ -2256,6 +2300,7 @@ class ApplicationCog(commands.Cog):
 
     @tasks.loop(minutes=5)
     async def recovery_loop(self):
+        await self.deliver_graduation_hub()
         if not self.ivyssa_welcome_checked:
             await self.revise_ivyssa_graduation_welcome()
         if not self.welcome_revision_checked:
