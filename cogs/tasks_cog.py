@@ -4895,9 +4895,11 @@ class TasksCog(commands.Cog):
             self.get_promotion_audit_entries(
                 c,
                 guild,
-                group_data
+                group_data,
+                upcoming_days=1
             )
         )
+        upcoming_promotions = promotion_audit["upcoming"]
         due_today_promotions = (
             promotion_audit[
                 "due_today"
@@ -5046,6 +5048,17 @@ class TasksCog(commands.Cog):
                     )
                     for entry
                     in overdue_promotions
+                )
+            )
+
+        if upcoming_promotions:
+            sections.append(
+                "**Upcoming In-Game Promotions (Next Day)**\n"
+                + "\n".join(
+                    f"- {entry['member'].mention}: "
+                    + (f"`{entry['rsn']}`: " if entry.get("rsn") else "")
+                    + f"{entry['current_rank']} → {entry['target_rank']}"
+                    for entry in upcoming_promotions
                 )
             )
 
