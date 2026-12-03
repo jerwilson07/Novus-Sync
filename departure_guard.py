@@ -116,8 +116,13 @@ def observe(cursor, guild_id, discord_id, signature, now):
         (guild_id,discord_id,signature,first.isoformat(),now.isoformat(),checks))
     return now-first >= GRACE and checks >= MIN_CHECKS
 
-def possible_rename(changes, pid, names, roster):
-    """Pending exact names or an approved mapping to a present account block removal."""
+def possible_rename(changes, pid, names, roster, now=None):
+    """Protect fresh pending requests and any rename pointing to the live roster.
+
+    A dated pending request older than 24h cannot indefinitely veto a separately
+    documented departure if its destination is also absent. Missing dates fail closed.
+    """
+    now = now or dt.datetime.now(UTC)
     if not isinstance(changes, list) or len(changes) >= 50:
         return True
     current_names = {key(row["player"].get("username")) for row in roster.values()}
@@ -128,7 +133,16 @@ def possible_rename(changes, pid, names, roster):
         if change.get("playerId") != pid and old not in names and new not in names:
             continue
         status = change.get("status")
-        if status == "pending" or (status == "approved" and new in current_names):
+        if status == "pending":
+            if not new or new in current_names:
+                return True
+            requested = parse_timestamp(change.get("createdAt"))
+            if not requested or now - requested < dt.timedelta(hours=24):
+                return True
+            # Stale pending requests to absent names are not proof of presence.
+            # The caller still requires leave events, repeated stable-ID checks,
+            # and a fresh player-group check before changing any roles.
+        elif status == "approved" and new in current_names:
             return True
     return False
 
