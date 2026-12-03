@@ -14,7 +14,7 @@ from tenure_history import store_group_activity
 from departure_guard import (
     CLAN_ROLE_IDS, PROTECTED_STAFF_IDS, initialize, clear, roster_index,
     missing_accounts, departure_events, signature_for, observe, possible_rename, key,
-    paired_rename_possible,
+    paired_rename_possible, observe_absence, mark_uncertainty_alerted, clear_confirmation,
 )
 
 logger = logging.getLogger("WOMBot")
@@ -123,11 +123,20 @@ class ClanDepartureCog(commands.Cog):
     async def note(self, guild, message):
         channel = guild.get_channel(MOD_CHAT_ID)
         if channel is None:
-            return
+            return False
         try:
             await channel.send(message, allowed_mentions=discord.AllowedMentions.none())
+            return True
         except discord.HTTPException:
             logger.warning("Novus departure staff notice could not be delivered")
+            return False
+
+    async def uncertainty_notice(self, guild, did, reason, due):
+        if not due:
+            return
+        if await self.note(guild,f"⚠️ **Departure review** • <@{did}> — {reason}. Unverified after 4h; roles retained."):
+            with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                mark_uncertainty_alerted(conn.cursor(),guild.id,did)
 
     @tasks.loop(minutes=15)
     async def reconcile(self):
@@ -136,9 +145,9 @@ class ClanDepartureCog(commands.Cog):
             await self.run_pass()
         except Exception:
             logger.exception("Novus clan departure guard pass failed")
-            # Any interrupted observation breaks the grace period.
+            # Interrupted verification cannot authorize removal; retain the escalation clock.
             with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
-                clear(conn.cursor(),GUILD_ID)
+                clear_confirmation(conn.cursor(),GUILD_ID)
 
     async def run_pass(self):
         guild = self.bot.get_guild(GUILD_ID)
@@ -158,7 +167,7 @@ class ClanDepartureCog(commands.Cog):
         roster = roster_index(group,GROUP_ID)
         if roster is None:
             with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
-                clear(conn.cursor(),guild.id)
+                clear_confirmation(conn.cursor(),guild.id)
             logger.warning("Novus departure guard skipped: incomplete WOM roster (%s)",status)
             return
         if not guild.chunked:
@@ -173,6 +182,9 @@ class ClanDepartureCog(commands.Cog):
         # No player-specific requests for present members. Staff approval is
         # still required for new/rejoining members who have no Member role.
         candidates = []
+        unresolved = []
+        seen_at = dt.datetime.now(dt.timezone.utc)
+        roster_names = {key(row["player"].get("username")) for row in roster.values()}
         with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
             c = conn.cursor()
             for member in guild.members:
@@ -181,11 +193,19 @@ class ClanDepartureCog(commands.Cog):
                     clear(c,guild.id,member.id)
                     continue
                 accounts = self.accounts(c,guild.id,member.id)
-                absent = missing_accounts(accounts,roster)
-                if absent is None:
+                if (not accounts or any(not key(name) or pid in roster or key(name) in roster_names
+                                        for name,pid in accounts)):
                     clear(c,guild.id,member.id)
                     continue
-                candidates.append((member.id,accounts,absent))
+                absence_ready, alert_due = observe_absence(c,guild.id,member.id,accounts,seen_at)
+                absent = missing_accounts(accounts,roster)
+                if absent is None:
+                    clear_confirmation(c,guild.id,member.id)
+                    unresolved.append((member.id,alert_due))
+                    continue
+                candidates.append((member.id,accounts,absent,absence_ready,alert_due))
+        for did,due in unresolved:
+            await self.uncertainty_notice(guild,did,"WOM identity not confirmed",due)
         if not candidates:
             return
         # New left/join events are fetched separately from the slower historic
@@ -193,13 +213,15 @@ class ClanDepartureCog(commands.Cog):
         events = await self.get(f"/groups/{GROUP_ID}/activity", {"limit":50,"offset":0})
         if not isinstance(events,list) or not all(isinstance(e,dict) for e in events):
             with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
-                clear(conn.cursor(),guild.id)
+                clear_confirmation(conn.cursor(),guild.id)
+            for did,_,_,_,due in candidates:
+                await self.uncertainty_notice(guild,did,"WOM activity unavailable",due)
             return
         with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
             store_group_activity(conn.cursor(),guild.id,GROUP_ID,events)
         now = dt.datetime.now(dt.timezone.utc)
         removed = deferred = 0
-        for did,accounts,absent in candidates:
+        for did,accounts,absent,absence_ready,alert_due in candidates:
             with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
                 c = conn.cursor()
                 evidence = departure_events(c,guild.id,GROUP_ID,absent,now)
@@ -211,9 +233,12 @@ class ClanDepartureCog(commands.Cog):
                     logger.info("Novus departure deferred discord=%s linked_rsns=%s wom_ids=%s reason=%s",
                                 did,[name for name,_ in accounts],sorted(absent),
                                 "possible_paired_rename" if rename_pair else "no_confirmed_latest_leave_event")
-                    clear(c,guild.id,did)
-                    deferred += 1
-                    continue
+                    clear_confirmation(c,guild.id,did)
+            if not evidence or rename_pair:
+                await self.uncertainty_notice(guild,did,
+                    "Possible name change" if rename_pair else "Departure event not confirmed",alert_due)
+                deferred += 1
+                continue
             # Recheck possible renames every pass, including pending requests.
             verified = True
             for pid in sorted(absent):
@@ -223,12 +248,13 @@ class ClanDepartureCog(commands.Cog):
                     break
             if not verified:
                 with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
-                    clear(conn.cursor(),guild.id,did)
+                    clear_confirmation(conn.cursor(),guild.id,did)
+                await self.uncertainty_notice(guild,did,"Identity or name-change verification incomplete",alert_due)
                 deferred += 1
                 continue
             sig = signature_for(evidence)
             with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
-                ready = observe(conn.cursor(),guild.id,did,sig,now)
+                ready = observe(conn.cursor(),guild.id,did,sig,now,absence_ready=absence_ready)
             if not ready:
                 logger.info("Novus departure awaiting grace discord=%s linked_rsns=%s",did,[name for name,_ in accounts])
                 continue
@@ -237,7 +263,12 @@ class ClanDepartureCog(commands.Cog):
             latest = roster_index(fresh,GROUP_ID)
             if latest is None or missing_accounts(accounts,latest) != absent:
                 with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
-                    clear(conn.cursor(),guild.id,did)
+                    if latest is None:
+                        clear_confirmation(conn.cursor(),guild.id,did)
+                    else:
+                        clear(conn.cursor(),guild.id,did)
+                if latest is None:
+                    await self.uncertainty_notice(guild,did,"Final WOM roster unavailable",alert_due)
                 continue
             for pid in sorted(absent):
                 names = {key(name) for name,ident in accounts if ident == pid}
@@ -246,12 +277,14 @@ class ClanDepartureCog(commands.Cog):
                     break
             if not verified:
                 with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
-                    clear(conn.cursor(),guild.id,did)
+                    clear_confirmation(conn.cursor(),guild.id,did)
+                await self.uncertainty_notice(guild,did,"Final identity or group check incomplete",alert_due)
                 continue
             recent = await self.get(f"/groups/{GROUP_ID}/activity", {"limit":50,"offset":0})
             if not isinstance(recent,list) or not all(isinstance(e,dict) for e in recent):
                 with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
-                    clear(conn.cursor(),guild.id,did)
+                    clear_confirmation(conn.cursor(),guild.id,did)
+                await self.uncertainty_notice(guild,did,"Final WOM activity unavailable",alert_due)
                 continue
             with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
                 c = conn.cursor()

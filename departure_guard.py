@@ -9,6 +9,8 @@ UTC = dt.timezone.utc
 GRACE = dt.timedelta(hours=5, minutes=30)
 MAX_CHECK_GAP = dt.timedelta(minutes=45)
 MIN_CHECKS = 20
+UNCERTAINTY_WINDOW = dt.timedelta(hours=4)
+MIN_CONFIRMED_CHECKS = 2
 CLAN_ROLE_IDS = TENURE_IDS | frozenset(ROLE_IDS[name] for name in (
     "member", "trial member", "challenger", "vanguard", "paragon",
     "master", "grandmaster", "raid elder", "infernal",
@@ -28,9 +30,53 @@ def initialize(cursor):
         guild_id INTEGER NOT NULL, discord_id INTEGER NOT NULL,
         signature TEXT NOT NULL, PRIMARY KEY(guild_id,discord_id))""")
 
+def initialize_absence(cursor):
+    cursor.execute("""CREATE TABLE IF NOT EXISTS clan_departure_absence (
+        guild_id INTEGER NOT NULL, discord_id INTEGER NOT NULL,
+        signature TEXT NOT NULL, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+        checks INTEGER NOT NULL, alerted INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(guild_id,discord_id))""")
+
+def clear_confirmation(cursor, guild_id, discord_id=None):
+    initialize(cursor)
+    if discord_id is None:
+        cursor.execute("DELETE FROM clan_departure_candidates WHERE guild_id=?", (guild_id,))
+    else:
+        cursor.execute("DELETE FROM clan_departure_candidates WHERE guild_id=? AND discord_id=?", (guild_id,discord_id))
+
+def observe_absence(cursor, guild_id, discord_id, accounts, now):
+    """Track complete-roster absences separately from identity verification."""
+    initialize_absence(cursor)
+    sig = json.dumps(sorted((key(name), str(pid)) for name,pid in accounts))
+    row = cursor.execute("""SELECT signature,first_seen,last_seen,checks,alerted
+        FROM clan_departure_absence WHERE guild_id=? AND discord_id=?""",
+        (guild_id,discord_id)).fetchone()
+    first = last = None
+    checks = alerted = 0
+    if row and row[0] == sig:
+        first,last,checks,alerted = parse_timestamp(row[1]),parse_timestamp(row[2]),row[3],row[4]
+    if not first or not last or now < last:
+        first,last,checks,alerted = now,now,1,0
+    elif now-last > MAX_CHECK_GAP:
+        last,checks = now,1
+    elif now-last >= dt.timedelta(minutes=10):
+        last,checks = now,checks+1
+    cursor.execute("""INSERT INTO clan_departure_absence VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(guild_id,discord_id) DO UPDATE SET signature=excluded.signature,
+        first_seen=excluded.first_seen,last_seen=excluded.last_seen,
+        checks=excluded.checks,alerted=excluded.alerted""",
+        (guild_id,discord_id,sig,first.isoformat(),last.isoformat(),checks,alerted))
+    return now-first >= GRACE and checks >= MIN_CHECKS, now-first >= UNCERTAINTY_WINDOW and not alerted
+
+def mark_uncertainty_alerted(cursor, guild_id, discord_id):
+    initialize_absence(cursor)
+    cursor.execute("UPDATE clan_departure_absence SET alerted=1 WHERE guild_id=? AND discord_id=?",
+                   (guild_id,discord_id))
+
 def clear(cursor, guild_id, discord_id=None):
     initialize(cursor)
-    for table in ("clan_departure_candidates", "clan_departure_review"):
+    initialize_absence(cursor)
+    for table in ("clan_departure_candidates", "clan_departure_review", "clan_departure_absence"):
         if discord_id is None:
             cursor.execute(f"DELETE FROM {table} WHERE guild_id=?", (guild_id,))
         else:
@@ -93,7 +139,7 @@ def departure_events(cursor, guild_id, group_id, ids, now):
 def signature_for(events):
     return json.dumps([(pid, stamp.isoformat()) for pid,stamp in sorted(events.items())])
 
-def observe(cursor, guild_id, discord_id, signature, now):
+def observe(cursor, guild_id, discord_id, signature, now, *, absence_ready=False):
     """Require sustained, regularly repeated absence, not a timer alone."""
     initialize(cursor)
     row = cursor.execute("""SELECT signature,first_seen,last_seen,checks
@@ -114,7 +160,7 @@ def observe(cursor, guild_id, discord_id, signature, now):
         signature=excluded.signature,first_seen=excluded.first_seen,
         last_seen=excluded.last_seen,checks=excluded.checks""",
         (guild_id,discord_id,signature,first.isoformat(),now.isoformat(),checks))
-    return now-first >= GRACE and checks >= MIN_CHECKS
+    return (now-first >= GRACE and checks >= MIN_CHECKS) or (absence_ready and checks >= MIN_CONFIRMED_CHECKS)
 
 def possible_rename(changes, pid, names, roster, now=None):
     """Protect fresh pending requests and any rename pointing to the live roster.

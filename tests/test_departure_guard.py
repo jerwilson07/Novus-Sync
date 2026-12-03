@@ -42,6 +42,32 @@ class DepartureGuardTests(unittest.TestCase):
         clear(self.c,1,2)
         self.assertFalse(observe(self.c,1,2,"sig",NOW+dt.timedelta(hours=6)))
         self.assertFalse(observe(self.c,1,2,"sig",NOW+dt.timedelta(hours=8)))
+    def test_uncertainty_window_and_confirmed_departure_share_clock(self):
+        accounts=[("old",1)]
+        for i in range(23):
+            when=NOW+dt.timedelta(minutes=15*i)
+            ready,alert=observe_absence(self.c,1,2,accounts,when)
+            if i==16:
+                self.assertTrue(alert)
+                mark_uncertainty_alerted(self.c,1,2)
+            if i>16:
+                self.assertFalse(alert)
+            if i<22:
+                self.assertFalse(ready)
+        self.assertTrue(ready)
+        self.assertFalse(observe(self.c,1,2,"leave",when,absence_ready=True))
+        self.assertTrue(observe(self.c,1,2,"leave",when+dt.timedelta(minutes=15),absence_ready=True))
+        clear(self.c,1,2)
+        self.assertEqual(observe_absence(self.c,1,2,accounts,when),(False,False))
+    def test_uncertainty_cannot_authorize_removal_alone(self):
+        accounts=[("old",1)]
+        for i in range(23):
+            when=NOW+dt.timedelta(minutes=15*i)
+            ready,_=observe_absence(self.c,1,2,accounts,when)
+        self.assertTrue(ready)
+        self.assertFalse(observe(self.c,1,2,"leave",when,absence_ready=True))
+        clear_confirmation(self.c,1,2)
+        self.assertFalse(observe(self.c,1,2,"leave",when+dt.timedelta(minutes=15),absence_ready=True))
     def test_event_rejoin_invalidates_departure(self):
         store_group_activity(self.c,1,2,[{"groupId":2,"playerId":3,"type":"left","createdAt":NOW.isoformat()}])
         self.assertEqual(departure_events(self.c,1,2,{3},NOW),{3:NOW})
