@@ -16,7 +16,7 @@ from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB,rpp_bench
 from cogs.vouches_cog import is_trial,get_vouches
 from trial_policy import STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, PATHWAY_NAMES
 from cogs.tasks_cog import COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID
-from novus_logging import check
+from novus_logging import check, STATUS_WARNING
 from novus_progress import load_progress_emojis, style_progress
 
 ET=ZoneInfo("America/New_York")
@@ -29,6 +29,52 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
+
+
+def compact_rpp_report(content):
+    """Compact only RPP member blocks, preserving original KC, dates and eligibility links."""
+    lines=content.split("\n")
+    in_rpp=False
+    i=0
+    while i<len(lines):
+        line=lines[i]
+        if line.startswith("### "):
+            in_rpp=line.strip()=="### Raid Prep Program"
+        if not in_rpp or not re.match(r"^\*\*<@!?\d+>\*\*",line):
+            i+=1
+            continue
+        end=i+1
+        while end<len(lines) and lines[end].strip() and not lines[end].startswith(("## ","### ")):
+            end+=1
+        block=lines[i+1:end]
+        summary=next((x for x in block if "RuneProfile CA data unverified" in x or re.search(r"\*\*\d+/\d+ required CAs(?: \(partial\))?\*\*",x)),None)
+        if not summary:
+            i=end
+            continue
+        ca_match=re.search(r"\*\*(\d+/\d+) required CAs( \(partial\))?\*\*",summary)
+        ca_label=(ca_match.group(1)+(" confirmed" if ca_match.group(2) else "")) if ca_match else "Unverified"
+        boss_rows=[]
+        kc_met=0
+        for value in block:
+            match=re.fullmatch(r"(\S+) (.+?): (\d+|\?)/(\d+)(?:-(\d+))? KC(?: • (\d+|\?)/(\d+) CAs)?",value)
+            if match:
+                icon,name,kc,low,high,ca_done,ca_total=match.groups()
+                target=low+("-"+high if high else "")
+                if kc.isdigit() and int(kc)>=int(high or low):
+                    kc_met+=1
+                tail=f" • {ca_done}/{ca_total} CAs" if ca_done is not None and ca_match else ""
+                boss_rows.append((value,f"{icon} {name}: {kc}/{target}{tail}"))
+        if len(boss_rows)!=8:
+            i=end
+            continue
+        # Do not claim the benchmark count if all KC is missing.
+        kc_label=f"{kc_met}/8" if any(re.search(r": \d+/",row[0]) for row in boss_rows) else "Unverified"
+        if any(re.search(r": \?/",row[0]) for row in boss_rows) and kc_label!="Unverified":
+            kc_label+=" confirmed"
+        replacements=dict(boss_rows)
+        lines[i+1:end]=[f"**KC benchmarks:** {kc_label} • **CAs:** {ca_label}" if x==summary else replacements.get(x,x) for x in block]
+        i=end
+    return "\n".join(lines)
 
 
 def format_trial_report_resources(content):
@@ -50,7 +96,7 @@ def format_trial_report_resources(content):
         del lines[footer-1]
         footer-=1
     lines[footer:footer]=["",REPORT_COMMANDS,""]
-    return "\n".join(lines)
+    return compact_rpp_report("\n".join(lines))
 
 
 def db():
@@ -223,8 +269,9 @@ class TrialProgressCog(commands.Cog):
                 progress=await tc.rpp_member_progress(payload)
                 complete={t["id"] for t in progress["ca"] if t["status"]=="complete"}
                 verified=any(t["status"] in ("complete","incomplete") for t in progress["ca"])
-                current_ca=complete if verified else None
-                detail=f"{bar(len(complete),progress['ca_total'])} **{len(complete)}/{progress['ca_total']} required CAs**" if verified else "▫️ RuneProfile CA data unverified"
+                fully_verified=all(t["status"] in ("complete","incomplete") for t in progress["ca"])
+                current_ca=complete if fully_verified else None
+                detail=f"**{len(complete)}/{progress['ca_total']} required CAs{' (partial)' if not fully_verified else ''}**" if verified else f"{STATUS_WARNING} RuneProfile CA data unverified"
                 if verified:
                     with closing(db()) as c:
                         prev=c.execute("SELECT completed FROM trial_progress_ca WHERE episode_id=?",(eid,)).fetchone()
@@ -239,7 +286,8 @@ class TrialProgressCog(commands.Cog):
                     icon=rpp_benchmark_icon(kc,boss['minimum'],boss['upper'])
                     line=f"{icon} {boss['name']}: {kc if kc is not None else '?'}/{limit} KC"
                     if ca:
-                        line+=f" • {sum(t['status']=='complete' for t in ca)}/{len(ca)} CAs"
+                        ca_known=all(t["status"] in ("complete","incomplete") for t in ca)
+                        line+=f" • {sum(t['status']=='complete' for t in ca) if ca_known else '?'}/{len(ca)} CAs"
                     detail+="\n"+line
             review=rpp_review_text(progress,payload,now) if pathway=="rpp" else None
             eligibility=review or kc_eligibility_text(pathway,payload,now)
