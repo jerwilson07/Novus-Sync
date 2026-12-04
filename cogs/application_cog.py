@@ -170,9 +170,10 @@ def compact_eligibility(embed):
         elif field.name == "Pathway Assessment":
             lines = [line for line in field.value.splitlines()
                      if not line.strip().startswith(("**KC:**", "**RPP:**", "**Trial duration:**", "-# Suggestions require staff confirmation.", "Suggestions require staff confirmation."))]
-            lines = [re.sub(r"(\*\*Raid Trial:\*\* \d+ vouches) / \d+ weeks",r"\1",line) for line in lines]
+            lines = [line for line in lines if not re.match(r"^\*\*Raid Trial:\*\* \d+ vouches\b", line.strip())]
             lines = [line.replace(" (no recorded raid KC)", "").replace(" (no recorded raid KC; review other experience)", "") for line in lines]
             lines = [line.split(" • ",1)[0].replace(" (staff discretion)", "") if "Raid Trial" in line and line.startswith(("**Consider:**", "**Suggested:**", "**Recommended:**", "**Recommendation:**")) else line for line in lines]
+            lines = [re.sub(r"\bRaid Trial\b(?! vouches)", "Raid Trial vouches", line) if line.startswith(("**Consider:**", "**Suggested:**", "**Recommended:**", "**Recommendation:**")) else line for line in lines]
             if any(line.strip() for line in lines):
                 embed.set_field_at(i,name=field.name,value="\n".join(lines).strip(),inline=field.inline)
             else:
