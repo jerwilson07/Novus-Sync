@@ -68,7 +68,7 @@ def rpp_benchmark_icon(kc, minimum, upper):
         return STATUS_X
     return STATUS_WARNING
 
-def rpp_display_fields(values, progress, parsed, *, profile_missing=False):
+def rpp_display_fields(values, progress, parsed, *, profile_missing=False, show_ca_total=True):
     """One presentation standard for personal and staff RPP progress embeds."""
     known=[values.get(key) for _,key in RAIDS]
     valid=[kc for kc in known if type(kc) is int and kc>=0]
@@ -94,12 +94,12 @@ def rpp_display_fields(values, progress, parsed, *, profile_missing=False):
     return [
         (f"Raid KC - {total}","\n".join(f"{name}: {fmt(values.get(key))}" for name,key in RAIDS),True),
         ("RPP Boss Progress","\n".join(boss_lines),True),
-        ("RuneProfile",f"{profile}\nRequired CAs: **{ca_text}**",False),
+        ("RuneProfile",f"{profile}\nRequired CAs: **{ca_text}**" if show_ca_total else profile,False),
         ("Required CA Tasks","\n".join(ca_lines),False),
     ]
 
-def add_rpp_display_fields(embed, values, progress, parsed, *, profile_missing=False):
-    for name,value,inline in rpp_display_fields(values,progress,parsed,profile_missing=profile_missing):
+def add_rpp_display_fields(embed, values, progress, parsed, *, profile_missing=False, show_ca_total=True):
+    for name,value,inline in rpp_display_fields(values,progress,parsed,profile_missing=profile_missing,show_ca_total=show_ca_total):
         embed.add_field(name=name,value=value,inline=inline)
 
 def episode(member_id):
@@ -167,16 +167,8 @@ class TrialKCEligibilityCog(commands.Cog):
             embed=discord.Embed(title="✦ Novus RPP • Your Progress",description=description,
                 color=discord.Color.green() if all_kc and all_ca else discord.Color.blurple(),timestamp=dt.datetime.now(dt.timezone.utc))
             from cogs.runeprofile_cog import parse_tasks
-            add_rpp_display_fields(embed,values,progress,parse_tasks(task_data))
-            snapshot=payload.get("snapshot")
-            try:
-                snapshot_time=dt.datetime.fromisoformat(snapshot.replace("Z","+00:00"))
-                if snapshot_time.tzinfo is None:
-                    snapshot_time=snapshot_time.replace(tzinfo=dt.timezone.utc)
-                snapshot_label=f"<t:{int(snapshot_time.timestamp())}:R>"
-            except (ValueError,TypeError,AttributeError):
-                snapshot_label="Timestamp unavailable"
-            embed.add_field(name="Data & Next Steps",value=f"WOM snapshot: {snapshot_label}. Update WOM and sync RuneProfile after completing tasks."+(f"\n{check()} Automated benchmarks met." if all_kc and all_ca else ""),inline=False)
+            add_rpp_display_fields(embed,values,progress,parse_tasks(task_data),show_ca_total=False)
+            embed.add_field(name="Data & Next Steps",value="Update WOM and RuneProfile after completing tasks.",inline=False)
             embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
             embed.set_footer(text="Novus Sync - Raid Prep Program")
             from cogs.trial_progress_cog import LINK
