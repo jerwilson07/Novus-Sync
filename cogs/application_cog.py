@@ -156,27 +156,35 @@ def compact_eligibility(embed):
     embed = embed.copy()
     if embed.description and any(line.startswith("**Applicant:** <@") for line in embed.description.splitlines()):
         embed.description = "\n".join(line for line in embed.description.splitlines() if not line.startswith("**RSN:** ")).strip()
+    rpp_progress_lines = []
     for i in reversed(range(len(embed.fields))):
         field = embed.fields[i]
         if field.name == "Useful Commands":
             embed.remove_field(i)
         elif field.name in ("Combat Achievements", "Combat Achievements & RPP"):
-            lines = [line for line in field.value.splitlines()
-                     if not re.match(r"^\*\*(?:CA Tier:|CA tier not reached\b|.+? Tier CA\b)", line.strip(), re.I)]
-            lines = [line for line in lines if not line.strip().startswith("-# RuneProfile:")]
-            if any(line.strip() for line in lines):
-                embed.set_field_at(i,name=field.name,value="\n".join(lines).strip(),inline=field.inline)
-            else:
-                embed.remove_field(i)
+            # RPP progress belongs with the recommendation, without a separate heading.
+            for line in field.value.splitlines():
+                if line.strip().startswith(("**RPP CAs:**", "**RPP KC:**")):
+                    rpp_progress_lines.append(line.strip())
+            embed.remove_field(i)
         elif field.name == "Pathway Assessment":
             lines = [line for line in field.value.splitlines()
-                     if not line.strip().startswith(("**RPP:**", "**Trial duration:**", "-# Suggestions require staff confirmation.", "Suggestions require staff confirmation."))]
+                     if not line.strip().startswith(("**KC:**", "**RPP:**", "**Trial duration:**", "-# Suggestions require staff confirmation.", "Suggestions require staff confirmation."))]
             lines = [re.sub(r"(\*\*Raid Trial:\*\* \d+ vouches) / \d+ weeks",r"\1",line) for line in lines]
             lines = [line.replace(" (no recorded raid KC)", "").replace(" (no recorded raid KC; review other experience)", "") for line in lines]
+            lines = [line.split(" • ",1)[0].replace(" (staff discretion)", "") if "Raid Trial" in line and line.startswith(("**Consider:**", "**Suggested:**", "**Recommended:**", "**Recommendation:**")) else line for line in lines]
             if any(line.strip() for line in lines):
                 embed.set_field_at(i,name=field.name,value="\n".join(lines).strip(),inline=field.inline)
             else:
                 embed.remove_field(i)
+    if rpp_progress_lines:
+        index = next((i for i,f in enumerate(embed.fields) if f.name=="Pathway Assessment"), None)
+        if index is None:
+            embed.add_field(name="Pathway Assessment",value="\n".join(dict.fromkeys(rpp_progress_lines)),inline=False)
+        else:
+            field=embed.fields[index]
+            lines=list(dict.fromkeys(field.value.splitlines()+rpp_progress_lines))
+            embed.set_field_at(index,name=field.name,value="\n".join(lines),inline=field.inline)
     return embed
 
 def public_report(embed):
