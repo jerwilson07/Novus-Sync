@@ -168,9 +168,6 @@ class TrialKCEligibilityCog(commands.Cog):
                 color=discord.Color.green() if all_kc and all_ca else discord.Color.blurple(),timestamp=dt.datetime.now(dt.timezone.utc))
             from cogs.runeprofile_cog import parse_tasks
             add_rpp_display_fields(embed,values,progress,parse_tasks(task_data))
-            embed.add_field(name="Manual Proof / Mentor Review",value="\n".join(
-                f"• {task}" for task in progress["manual_proof_required"])+
-                "\nSubmit recorded proof or obtain mentor verification. These tasks are not automatically tracked.",inline=False)
             snapshot=payload.get("snapshot")
             try:
                 snapshot_time=dt.datetime.fromisoformat(snapshot.replace("Z","+00:00"))
