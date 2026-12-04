@@ -216,7 +216,8 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
     if approved or "approval** complete" in status or "approval complete**" in status:
         text = "Application approved. Welcome to Novus!"
     elif "**Trial membership granted**" in status:
-        text = "Trial membership granted. Staff will guide you through the next steps."
+        public_trial_lines = [line for line in lines if line in {f"**Pathway:** {label}" for label in PATHWAY_NAMES.values()} or re.fullmatch(r"\*\*Deadline:\*\* <t:\d+:D>",line)]
+        text = "\n".join([f"{check()} **Trial membership granted**", *public_trial_lines])
     elif submitted or graduated or "**Application submitted**" in status or "**Application resubmitted**" in status:
         text = "Thanks! Your application is ready for staff review."
     else:
@@ -245,7 +246,7 @@ def compact_trial_grant_notice(content):
         "kc":"Visit <#1544747251983843349> for guidance and to track your progress.",
         "raidtrial":"Visit <#1544747251983843349> for guidance and use `/vouches` to track your progress.",
     }[pathway]
-    return f"{lines[0]}\n\n**Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}"
+    return f"{lines[0]}\n\n{check()} **Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}"
 
 
 def gear_reviewer(channel_id, message_id):
@@ -2962,7 +2963,14 @@ class ApplicationCog(commands.Cog):
                                 continue
                             card=private_eligibility(report)
                             desired=active_trial_card(card,trial)
-                            if desired.to_dict()!=card.to_dict():
+                            public=applicant_status_embed(desired,submitted=True)
+                            if public_report(report.embeds[0]) and report.embeds[0].to_dict()!=public.to_dict():
+                                await self.edit_application_report(report,desired)
+                                confirmed=await channel.fetch_message(report_id)
+                                if confirmed.embeds[0].to_dict()!=public.to_dict():
+                                    raise RuntimeError("Applicant trial status readback mismatch")
+                                logger.info("Applicant trial status verified channel=%s report=%s",channel_id,report_id)
+                            elif desired.to_dict()!=card.to_dict():
                                 store_private_eligibility(channel_id,report_id,desired)
                                 logger.info("Active trial staff card updated channel=%s report=%s pathway=%s",channel_id,report_id,trial["pathway"])
                 except Exception:
