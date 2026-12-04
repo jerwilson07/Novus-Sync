@@ -505,7 +505,12 @@ async def checked_channel(bot):
         raise RuntimeError("Bot lacks access to Onyx chat")
     return ch
 
+BINGO_ONLINE=False  # Temporary Bingo 2027 pause.
+
 async def run_demo(bot,actor):
+    if not BINGO_ONLINE:
+        log.info("Onyx demo offline actor=%s",actor)
+        return
     if getattr(bot,"_onyx_strategy_demo_started",False):return
     bot._onyx_strategy_demo_started=True
     try:
