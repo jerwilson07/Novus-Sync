@@ -229,15 +229,23 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
     return e
 
 def compact_trial_grant_notice(content):
-    """Keep trial deadlines, pathway guidance and gear status, without redundant instructions."""
-    lines=[]
-    for line in content.splitlines():
-        if line == f"Complete RPP within {TRIAL_MONTHS} month, including proof.":
-            continue
-        line=line.replace(" • "+KC_GUIDANCE, "").replace(KC_GUIDANCE+" • ", "").replace(KC_GUIDANCE, "")
-        if line.strip():
-            lines.append(line)
-    return "\n".join(lines)
+    """Standard short trial grant notice, retaining the original member and deadline."""
+    lines=content.splitlines()
+    if not lines or not re.fullmatch(r"<@!?\d+>",lines[0]):
+        return content
+    pathway_line=next((line for line in lines if line.startswith("**Pathway:** ")),None)
+    deadline_line=next((line for line in lines if line.startswith("**Deadline:** ")),None)
+    if not pathway_line or not deadline_line:
+        return content
+    pathway=next((key for key,label in TRIAL_OFFER_PATHWAYS.items() if pathway_line==f"**Pathway:** {label}"),None)
+    if pathway not in ("rpp","kc","raidtrial"):
+        return content
+    guidance={
+        "rpp":"Visit <#1544747251983843349> for guidance and use `/rpp` to track your progress.",
+        "kc":"Visit <#1544747251983843349> for guidance and to track your progress.",
+        "raidtrial":"Visit <#1544747251983843349> for guidance and use `/vouches` to track your progress.",
+    }[pathway]
+    return f"{lines[0]}\n\n**Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}\n\n-# Gear requirements must be verified before full membership."
 
 
 def gear_reviewer(channel_id, message_id):
@@ -2281,7 +2289,7 @@ class ApplicationCog(commands.Cog):
         text=compact_trial_grant_notice(legacy_text)
         sent=None
         async for candidate in channel.history(limit=None,after=report):
-            if candidate.author.id==self.bot.user.id and candidate.content in (text, legacy_text):
+            if candidate.author.id==self.bot.user.id and compact_trial_grant_notice(candidate.content)==text:
                 sent=candidate
                 if candidate.content != text:
                     sent=await candidate.edit(content=text,allowed_mentions=discord.AllowedMentions.none())
@@ -2729,7 +2737,7 @@ class ApplicationCog(commands.Cog):
             return
         try:
             message=await channel.fetch_message(notice_id)
-            if message.author.id!=self.bot.user.id or not message.content.startswith(f"<@{offer[0]}>\n**Trial membership granted**\n"):
+            if message.author.id!=self.bot.user.id or not message.content.startswith(f"<@{offer[0]}>\n") or "**trial membership granted**" not in message.content.casefold():
                 return
             desired=compact_trial_grant_notice(message.content)
             if desired!=message.content:
