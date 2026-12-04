@@ -242,7 +242,7 @@ def compact_trial_grant_notice(content):
     if pathway not in ("rpp","kc","raidtrial"):
         return content
     guidance={
-        "rpp":"Visit <#1544747251983843349> for guidance and use `/rpp` to track your progress.",
+        "rpp":"Visit <#1544747251983843349> for guidance and use `/rpp` to track your progress.\n\n-# Install Wise Old Man and RuneProfile from RuneLite’s Plugin Hub to track your KC and Combat Achievements.",
         "kc":"Visit <#1544747251983843349> for guidance and to track your progress.",
         "raidtrial":"Visit <#1544747251983843349> for guidance and use `/vouches` to track your progress.",
     }[pathway]
