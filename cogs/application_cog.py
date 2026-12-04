@@ -726,6 +726,34 @@ def applicant_ca_context(values, evidence):
         guide+="\n"+comparison
     return ca,guide
 
+def active_trial_card(card, trial):
+    """Show the assigned trial, not a stale pre-trial recommendation."""
+    if not trial or trial.get("pathway") not in PATHWAY_NAMES:
+        return card
+    card=card.copy()
+    lines=(card.description or "").splitlines()
+    lines=[line for line in lines if not line.startswith(("**Current role:**","**Pathway:**","**Deadline:**"))]
+    insert_at=next((i+1 for i,line in enumerate(lines) if line.startswith("**Applicant:**")),0)
+    deadline=trial.get("deadline")
+    trial_lines=["**Current role:** Trial Member",f"**Pathway:** {PATHWAY_NAMES[trial['pathway']]}",
+                 f"**Deadline:** <t:{int(deadline.timestamp())}:D>" if deadline else "**Deadline:** Unavailable"]
+    lines[insert_at:insert_at]=trial_lines
+    card.description="\n".join(lines)
+    for i in reversed(range(len(card.fields))):
+        field=card.fields[i]
+        if field.name=="Pathway Assessment":
+            progress=[line for line in field.value.splitlines() if line.startswith(("**RPP CAs:**","**RPP KC:**"))] if trial["pathway"]=="rpp" else []
+            if progress:
+                card.set_field_at(i,name="RPP Progress",value="\n".join(progress),inline=False)
+            else:
+                card.remove_field(i)
+        elif field.name=="RPP Progress" and trial["pathway"]!="rpp":
+            card.remove_field(i)
+        elif field.name=="Raid Trial Reference":
+            card.remove_field(i)
+    return card
+
+
 def graduation_ready(trial):
     return bool(trial and trial.get("graduation") and trial.get("approval_pathway") in ("raidtrial","standard","alternative","rpp"))
 
@@ -752,7 +780,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         embed.add_field(name="Application Status",value="▫️ Staff approval pending",inline=False)
         if logo_url:embed.set_thumbnail(url=logo_url)
         embed.set_footer(text="Novus Sync - Eligibility Review")
-        return embed
+        return active_trial_card(embed, trial)
     has_payload = bool(payload)
     payload = payload or {}
     values = payload.get("values", {})
@@ -873,7 +901,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     if data_status:
         embed.add_field(name="Data Status", value="\n".join(data_status), inline=False)
     embed.set_footer(text=footer)
-    return space_application_embeds(embed, [])[0]
+    return active_trial_card(space_application_embeds(embed, [])[0], trial)
 
 def report_has_no_raid_data(message):
     """Allow restyling unavailable reports without overwriting observed KC."""
@@ -960,6 +988,7 @@ class ApplicationView(LoggedView):
         super().__init__(timeout=300 if private_report_id else None)
         self.cog = cog
         self.private_report_id = private_report_id
+        self.review_message = None
         self.remove_item(self.verify_gear if verified else self.undo_gear)
         if not verified and not submitted:
             self.verify_gear.disabled = True
@@ -1035,7 +1064,7 @@ class ApplicationView(LoggedView):
 
     @discord.ui.button(label="Offer Trial Membership", style=discord.ButtonStyle.primary, custom_id="novus:application:trial:offer:v1", row=1)
     async def offer_trial(self, interaction, button):
-        await self.cog.open_trial_offer(interaction, report_id=self.private_report_id)
+        await self.cog.open_trial_offer(interaction, report_id=self.private_report_id, parent=self)
 
     @discord.ui.button(label="Approve Applicant", style=discord.ButtonStyle.success, custom_id="novus:application:approve:v1", row=2)
     async def final_approve(self, interaction, button):
@@ -1090,12 +1119,13 @@ class NativeTicketDeleteConfirm(discord.ui.View):
         self.stop()
 
 class TrialOfferChoice(LoggedView):
-    def __init__(self,cog,actor_id,report_id,origin):
+    def __init__(self,cog,actor_id,report_id,origin,parent=None):
         super().__init__(timeout=120)
         self.cog=cog
         self.actor_id=actor_id
         self.report_id=report_id
         self.origin=origin
+        self.parent=parent
 
     @discord.ui.select(placeholder="Select trial pathway (grants Trial Member)",options=[
         discord.SelectOption(label=PATHWAY_NAMES["kc"],value="kc",description=f"{TRIAL_MONTHS} month to meet requirements"),
@@ -1106,6 +1136,8 @@ class TrialOfferChoice(LoggedView):
         if interaction.user.id!=self.actor_id:
             return await notice(interaction,False,"Only the initiating staff member may confirm.",ephemeral=True)
         if await self.cog.complete_trial_offer(interaction,self.report_id,select.values[0]):
+            if self.parent is not None:
+                await self.cog.update_granted_staff_panel(interaction.channel,self.report_id,self.parent)
             try:
                 await self.origin.delete_original_response()
             except discord.HTTPException:
@@ -1401,7 +1433,7 @@ class ApplicationCog(commands.Cog):
         from cogs.trial_kc_eligibility_cog import episode
         row=episode(member.id)
         pathway,start,deadline=await tc.trial_timing(guild,member)
-        result={"count":None,"legacy":False,"pathway":pathway,"graduation":False}
+        result={"count":None,"legacy":False,"pathway":pathway,"graduation":False,"deadline":deadline}
         now=datetime.datetime.now(datetime.timezone.utc)
         if not row or not start or not deadline or not start<=now<=deadline:return result
         if not any(r.id==ROLE_IDS["verified"] for r in member.roles):return result
@@ -1418,7 +1450,7 @@ class ApplicationCog(commands.Cog):
             key=(member.id,eid,pathway)
             cached=self.graduation_evidence_cache.get(key)
             if not fresh and cached and time.monotonic()-cached[0]<1800:
-                return dict(cached[1])
+                return {**cached[1],"deadline":deadline}
             payload=await tc.wom_payload(member)
             if payload:
                 if pathway=="kc":
@@ -1444,7 +1476,8 @@ class ApplicationCog(commands.Cog):
         if not is_trial(member):return None
         try:
             trial=await self.graduation_evidence(channel.guild,member,fresh=fresh)
-            if trial is None:return None
+            if trial is None:
+                return {"count":None,"legacy":True,"pathway":None,"graduation":False}
             trial["graduation"]=trial["graduation"] and private_graduation_channel(channel,member)
             return trial
         except Exception:
@@ -1475,8 +1508,28 @@ class ApplicationCog(commands.Cog):
                 payload, note = await self.get_payload(rsn, applicant_id, update=False)
                 card = report_embed(rsn,payload,channel.id==TEST_CHANNEL,note,reviewer,trial=trial,logo_url=(channel.guild.icon or self.bot.user.display_avatar).url,applicant_id=applicant_id)
                 store_private_eligibility(channel.id, report_id, card)
+            card=active_trial_card(card,trial)
             view = ApplicationView(self, rsn, verified=bool(reviewer), approved=approved, submitted=bool(form_submission(channel.id,report_id)), separate_prompt=True, trial=bool(trial), graduation=trial["approval_pathway"] if graduation_ready(trial) else False, private_report_id=report_id)
-            await interaction.followup.send(embed=card,view=view,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+            view.review_message=await interaction.followup.send(embed=card,view=view,ephemeral=True,wait=True,allowed_mentions=discord.AllowedMentions.none())
+
+    async def update_granted_staff_panel(self,channel,report_id,parent):
+        # Edit only the private staff response that initiated this trial.
+        try:
+            if parent.review_message is None:
+                return
+            row=get_report(channel.id)
+            if not row or row[2]!=report_id:
+                return
+            report=await channel.fetch_message(report_id)
+            trial=await self.trial_context(channel,row[0])
+            approved=bool(final_approval(channel.id,report_id))
+            card=active_trial_card(private_eligibility(report),trial) if not approved else private_eligibility(report)
+            view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel.id,report_id)),approved=approved,submitted=bool(form_submission(channel.id,report_id)),separate_prompt=True,trial=bool(trial),graduation=trial["approval_pathway"] if graduation_ready(trial) else False,private_report_id=report_id)
+            view.review_message=await parent.review_message.edit(embed=card,view=view,allowed_mentions=discord.AllowedMentions.none())
+            parent.stop()
+            logger.info("Staff trial review panel refreshed channel=%s report=%s",channel.id,report_id)
+        except Exception:
+            logger.exception("Staff trial review panel could not be edited; reopen Staff Review channel=%s",channel.id)
 
     async def show_trial_vouches(self, interaction, *, report_id=None):
         channel = interaction.channel
@@ -2181,14 +2234,19 @@ class ApplicationCog(commands.Cog):
                 for file in files:
                     file.close()
 
-    async def open_trial_offer(self, interaction, *, report_id=None):
+    async def open_trial_offer(self, interaction, *, report_id=None, parent=None):
         channel=interaction.channel
         if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.category_id!=CATEGORY or not is_staff(interaction.user):
             return await notice(interaction,False,"Only staff may offer trial membership.",ephemeral=True)
         row=get_report(channel.id)
         if not row or not interaction.message or row[2]!=(report_id or interaction.message.id) or not form_submission(channel.id,row[2]) or final_approval(channel.id,row[2]) or row[0]==interaction.user.id:
             return await notice(interaction,False,"A submitted, unapproved application and another staff reviewer are required.",ephemeral=True)
-        await notice(interaction,False,"Select a pathway to grant Trial Member access now. This starts the trial, not full membership. Gear verification stays unchanged.",view=TrialOfferChoice(self,interaction.user.id,row[2],interaction),ephemeral=True)
+        member=await channel.guild.fetch_member(row[0])
+        if is_trial(member) or trial_offer(channel.id,row[2]):
+            if parent is not None:
+                await self.update_granted_staff_panel(channel,row[2],parent)
+            return await notice(interaction,False,"Trial membership is already recorded. Reopen Staff Review for the current status.",ephemeral=True)
+        await notice(interaction,False,"Select a pathway to grant Trial Member access now. This starts the trial, not full membership. Gear verification stays unchanged.",view=TrialOfferChoice(self,interaction.user.id,row[2],interaction,parent=parent),ephemeral=True)
 
     async def complete_trial_offer(self,interaction,report_id,pathway):
         channel=interaction.channel
@@ -2278,7 +2336,8 @@ class ApplicationCog(commands.Cog):
         report=await channel.fetch_message(report_id)
         if report.author.id!=self.bot.user.id or len(report.embeds)<2 or not report.embeds[1].image.url:
             raise RuntimeError("Application evidence unavailable")
-        card=private_eligibility(report)
+        trial=await self.trial_context(channel,did)
+        card=active_trial_card(private_eligibility(report),trial)
         reviewer=gear_reviewer(channel.id,report_id)
         await self.edit_application_report(report,card,view=ApplicationView(self,row[1],verified=bool(reviewer),submitted=True,separate_prompt=bool(get_form_prompt(channel.id)),trial=True))
         if notice_id:
@@ -2886,10 +2945,26 @@ class ApplicationCog(commands.Cog):
         for channel_id,report_id in submitted_reports:
             offer=trial_offer(channel_id,report_id)
             channel=guild.get_channel(channel_id)
-            if offer and not offer[5] and isinstance(channel,discord.TextChannel) and channel.category_id==CATEGORY:
+            if offer and isinstance(channel,discord.TextChannel) and channel.category_id==CATEGORY:
                 try:
                     async with self.locks.setdefault(channel_id,asyncio.Lock()):
-                        await self.finish_trial_offer(channel,report_id)
+                        if not offer[5]:
+                            await self.finish_trial_offer(channel,report_id)
+                        elif not final_approval(channel_id,report_id):
+                            row=get_report(channel_id)
+                            if not row or row[2]!=report_id:
+                                continue
+                            trial=await self.trial_context(channel,row[0])
+                            if not trial or not trial.get("pathway"):
+                                continue
+                            report=await channel.fetch_message(report_id)
+                            if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:
+                                continue
+                            card=private_eligibility(report)
+                            desired=active_trial_card(card,trial)
+                            if desired.to_dict()!=card.to_dict():
+                                store_private_eligibility(channel_id,report_id,desired)
+                                logger.info("Active trial staff card updated channel=%s report=%s pathway=%s",channel_id,report_id,trial["pathway"])
                 except Exception:
                     logger.exception("Application trial delivery retry failed channel=%s",channel_id)
         # Retry undelivered staff notices independently of layout migration.
@@ -3313,7 +3388,8 @@ class ApplicationCog(commands.Cog):
             if graduation_ready(trial):
                 return await notice(interaction, True, "Raid Trial graduation review refreshed.", ephemeral=True)
             reviewer = gear_reviewer(channel.id, row[2])
-            await interaction.followup.send(embed=private_eligibility(updated), view=ApplicationView(self,rsn,verified=bool(reviewer),submitted=bool(form_submission(channel.id,row[2])),separate_prompt=True,trial=trial is not None,private_report_id=row[2]), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            view=ApplicationView(self,rsn,verified=bool(reviewer),submitted=bool(form_submission(channel.id,row[2])),separate_prompt=True,trial=trial is not None,private_report_id=row[2])
+            view.review_message=await interaction.followup.send(embed=active_trial_card(private_eligibility(updated),trial),view=view,ephemeral=True,wait=True,allowed_mentions=discord.AllowedMentions.none())
 
 async def setup(bot):
     initialize()
