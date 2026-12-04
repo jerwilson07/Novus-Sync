@@ -16,7 +16,7 @@ from urllib.parse import quote, unquote, urlsplit
 import discord
 from novus_logging import check, notice, LoggedView, STATUS_X, STATUS_WARNING
 from cogs.ticket_access_cog import MEE6_ID, ticket_open_state
-from cogs.ticket_introduction import metadata
+from cogs.ticket_introduction import metadata, slug, ticket_name
 from discord.ext import commands, tasks
 
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
@@ -733,6 +733,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         if logo_url:embed.set_thumbnail(url=logo_url)
         embed.set_footer(text="Novus Sync - Eligibility Review")
         return embed
+    has_payload = bool(payload)
     payload = payload or {}
     values = payload.get("values", {})
     total = sum(values.get(key) or 0 for _, key in RAIDS)
@@ -746,7 +747,10 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     uncertain = not qualified and (incomplete or (total >= ALTERNATE_RAID_KC and special_unknown))
     total_indicator = f"{check()} " if qualified else (f"{STATUS_WARNING} " if uncertain else "❌ ")
     vouch_ready = trial is not None and trial["count"] is not None and trial["count"] >= REQUIRED_VOUCHES
-    if standard or alternative:
+    if not has_payload:
+        result = f"{STATUS_WARNING} **RSN not found**" if note == "WOM profile not found." else f"{STATUS_WARNING} **Raid stats unavailable**"
+        color = discord.Color.gold()
+    elif standard or alternative:
         pathway = "200+ KC" if standard else "100+ KC + Inferno/Colosseum"
         result = f"{check()} **KC requirement met** • {pathway}"
         color = discord.Color.green()
@@ -757,7 +761,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         result = "❌ **KC thresholds not met**"
         color = discord.Color.gold()
 
-    if vouch_ready and not qualified:
+    if vouch_ready and not qualified and has_payload:
         result = f"{check()} **Raid Trial vouch requirement met**"
         color = discord.Color.green()
     elif trial is not None and not qualified:
@@ -804,7 +808,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         if trial["legacy"]:
             graduation += "\n-# Existing vouch records: staff must confirm they apply to this trial."
         embed.add_field(name="Trial Member Graduation", value=graduation, inline=False)
-    if not qualified:
+    if not qualified and has_payload:
         ca_text,guide=applicant_ca_context(values,payload.get("runeprofile"))
         active_pathway=trial.get("pathway") if trial else None
         recommendation=guide.splitlines()[0]
@@ -822,7 +826,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         if active_pathway in PATHWAY_NAMES:
             assessment = f"**Current pathway:** {PATHWAY_NAMES[active_pathway]}\n"+assessment
         embed.add_field(name="Pathway Assessment",value=assessment,inline=False)
-    if not qualified and trial is None:
+    if not qualified and trial is None and has_payload:
         trial_rows = "\n".join(
             f"**{label}:** {fmt(key)} KC"
             for label, key in TRIAL_REFERENCE if type(values.get(key)) is int and values[key]>0
@@ -1190,8 +1194,10 @@ class ApplicationCog(commands.Cog):
                     conn.execute("UPDATE application_kc_cache SET payload=? WHERE guild_id=? AND discord_id=? AND rsn=?", (json.dumps(payload), guild_id, discord_id, rsn))
         except Exception:
             logger.exception("Application KC verification lookup failed")
+        # /rsn explicitly invokes this after verification succeeds, even if the nickname did not change.
+        await self.reconcile_member_applications(discord_id)
 
-    async def resolve_applicant(self, channel, *, return_unverified=False):
+    async def resolve_applicant(self, channel, *, return_unverified=False, allow_auto_verify=True):
         if channel.guild.id!=GUILD or channel.category_id!=CATEGORY or channel.permissions_for(channel.guild.default_role).view_channel:
             return None,None
         candidates = []
@@ -1233,13 +1239,18 @@ class ApplicationCog(commands.Cog):
             return None,None
         if not any(r.id == ROLE_IDS["verified"] for r in member.roles):
             # Never broaden automatic RSN verification to ambiguous invitations.
-            if len(candidates)!=1:
+            if not allow_auto_verify or len(candidates)!=1:
                 return (member.id, None) if return_unverified else (None, None)
             rsn = await self.auto_verify_applicant(channel, member)
             return (member.id, rsn) if rsn or return_unverified else (None, None)
         with closing(db()) as conn:
             saved = conn.execute("SELECT rsn FROM links WHERE guild_id=? AND discord_id=?", (channel.guild.id, member.id)).fetchone()
         rsn = primary_name(saved[0] if saved and saved[0] else member.nick)
+        if rsn and not (saved and saved[0]):
+            with closing(db()) as conn:
+                claimed = conn.execute("SELECT rsn FROM links WHERE guild_id=? AND discord_id!=? UNION ALL SELECT rsn FROM alt_links WHERE guild_id=? AND discord_id!=?", (GUILD,member.id,GUILD,member.id)).fetchall()
+            if any(other[0] and sanitize_rsn(other[0]).casefold() == rsn.casefold() for other in claimed):
+                return (member.id, None) if return_unverified else (None, None)
         return member.id, rsn
 
     async def ensure_verification_prompt(self, channel, applicant_id):
@@ -1536,7 +1547,7 @@ class ApplicationCog(commands.Cog):
                 with closing(db()) as conn, conn:
                     conn.execute("INSERT OR REPLACE INTO application_kc_cache VALUES (?, ?, ?, ?)", (GUILD, applicant_id, rsn, json.dumps(payload)))
             return (await self.application_ca_evidence(rsn,payload,include_qualified=research_baseline) if include_ca else payload), note
-        if applicant_id:
+        if applicant_id and note != "WOM profile not found.":
             with closing(db()) as conn:
                 cached = conn.execute("SELECT rsn, payload FROM application_kc_cache WHERE guild_id=? AND discord_id=?", (GUILD, applicant_id)).fetchone()
             if cached and cached[1] and sanitize_rsn(cached[0]).casefold() == sanitize_rsn(rsn).casefold():
@@ -1797,7 +1808,7 @@ class ApplicationCog(commands.Cog):
             store_private_eligibility(channel.id,message.id,eligibility)
             save_report(channel.id, applicant_id, rsn, message.id)
             await self.remove_verification_prompt(channel)
-            logger.info("Application KC report published channel=%s message=%s rsn=%s total=%s", channel.id, message.id, rsn, sum((payload or {}).get("values", {}).get(k) or 0 for _,k in RAIDS))
+            logger.info("Application KC report published channel=%s message=%s rsn=%s total=%s", channel.id, message.id, rsn, sum(payload["values"].get(k) or 0 for _,k in RAIDS) if payload and any(payload["values"].get(k) is not None for _,k in RAIDS) else "unavailable")
 
     @commands.Cog.listener()
     async def on_ready(self):
@@ -1887,6 +1898,7 @@ class ApplicationCog(commands.Cog):
             return
         if any(r.id == role_id for r in before.roles) and before.nick == after.nick:
             return
+        await self.reconcile_member_applications(after.id)
         for channel in after.guild.text_channels:
             if channel.id == TEST_CHANNEL or channel.category_id != CATEGORY or get_report(channel.id):
                 continue
@@ -2695,6 +2707,7 @@ class ApplicationCog(commands.Cog):
         # Backfill the explicit existing review ticket before other recovery work.
         guild=self.bot.get_guild(GUILD)
         if guild:
+            await self.recover_corrected_applications(guild)
             # Migrate existing ticket cards in place before other recovery work.
             with closing(db()) as conn:
                 privacy_rows=conn.execute("SELECT channel_id,message_id,applicant_id,rsn FROM application_kc_reports").fetchall()
@@ -3111,6 +3124,100 @@ class ApplicationCog(commands.Cog):
                 logger.exception("Application gear review failed for %s", channel.id)
                 await notice(interaction, True, "Unable to update the gear review. Please try again.", ephemeral=True)
 
+    async def refresh_report_identity(self, channel, row, rsn):
+        """Refresh an existing report under its channel lock, preserving evidence and staff decisions."""
+        applicant_id, previous_rsn, report_id = row
+        changed = sanitize_rsn(previous_rsn).casefold() != sanitize_rsn(rsn).casefold()
+        message = await channel.fetch_message(report_id)
+        if message.author.id != self.bot.user.id or not message.embeds or message.embeds[0].title not in REPORT_TITLES:
+            return None, "Application report unavailable."
+        payload, note = await self.get_payload(rsn, applicant_id, update=True)
+        if not changed and not payload and note != "WOM profile not found." and not report_has_no_raid_data(message):
+            return None, note or "WOM unavailable. Existing report retained."
+        # A correction must never inherit the old account's KC or CA data.
+        reviewer = gear_reviewer(channel.id, report_id)
+        trial = await self.trial_context(channel, applicant_id, fresh=changed)
+        graduation = trial["approval_pathway"] if graduation_ready(trial) else False
+        submitted = bool(form_submission(channel.id, report_id))
+        eligibility = report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id)
+        view = ApplicationView(self, rsn, verified=bool(reviewer), submitted=submitted, separate_prompt=bool(get_form_prompt(channel.id)), trial=trial is not None, graduation=graduation)
+        await self.edit_application_report(message, eligibility, content=None if graduation else form_content(channel.id, report_id), view=view)
+        # Keep the original message ID, application answers, gear review and approval history.
+        if changed:
+            save_report(channel.id, applicant_id, rsn, report_id)
+            self.layout_reconciled.discard((channel.id, report_id))
+            logger.info("Application RSN corrected channel=%s report=%s old=%s new=%s stats=%s", channel.id, report_id, previous_rsn, rsn, "available" if payload else (note or "unavailable"))
+            await self.rename_corrected_ticket(channel, applicant_id, rsn)
+        if submitted:
+            await self.reconcile_details_status(channel, report_id)
+        return await channel.fetch_message(report_id), None
+
+    async def rename_corrected_ticket(self, channel, applicant_id, rsn):
+        # Native review tickets have a separate naming convention.
+        info = metadata(channel.topic)
+        if not info or info[2] != applicant_id or not channel.permissions_for(channel.guild.me).manage_channels:
+            return
+        try:
+            member = await channel.guild.fetch_member(applicant_id)
+            number = info[0]
+            display_primary = primary_name(member.display_name)
+            desired = ticket_name(number, member, "application") if display_primary and display_primary.casefold() == rsn.casefold() else f"{number}-{slug(rsn)}-application"
+            if channel.name != desired:
+                updated = await channel.edit(name=desired, reason="Novus application RSN correction")
+                if updated.name != desired:
+                    raise RuntimeError("Corrected ticket name readback mismatch")
+            logger.info("Application corrected ticket name verified channel=%s name=%s", channel.id, desired)
+        except Exception:
+            logger.exception("Application corrected ticket naming failed channel=%s", channel.id)
+
+    async def reconcile_corrected_application(self, channel):
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or channel.id == TEST_CHANNEL:
+            return
+        async with self.locks.setdefault(channel.id, asyncio.Lock()):
+            row = get_report(channel.id)
+            if not row or not row[0] or final_approval(channel.id, row[2]):
+                return
+            channel = await self.bot.fetch_channel(channel.id)
+            applicant_id, rsn = await self.resolve_applicant(channel, allow_auto_verify=False)
+            if applicant_id != row[0] or not rsn or sanitize_rsn(row[1]).casefold() == sanitize_rsn(rsn).casefold():
+                return
+            if not native_review_ticket(channel):
+                opening = await application_ticket_opening(channel)
+                if not opening or not ticket_open_state(opening):
+                    return
+            await self.refresh_report_identity(channel, row, rsn)
+
+    async def reconcile_member_applications(self, applicant_id):
+        guild = self.bot.get_guild(GUILD)
+        if not guild:
+            return
+        with closing(db()) as conn:
+            rows = conn.execute("SELECT r.channel_id FROM application_kc_reports r LEFT JOIN application_final_approvals a ON a.channel_id=r.channel_id AND a.message_id=r.message_id WHERE r.applicant_id=? AND a.message_id IS NULL", (applicant_id,)).fetchall()
+        for (channel_id,) in rows:
+            channel = guild.get_channel(channel_id)
+            if not channel:
+                continue
+            try:
+                await self.reconcile_corrected_application(channel)
+            except Exception:
+                logger.exception("Application RSN correction deferred channel=%s", channel_id)
+
+    async def recover_corrected_applications(self, guild):
+        # Recover corrections missed during reconnects or restarts, without refreshing unchanged reports.
+        with closing(db()) as conn:
+            rows = conn.execute("SELECT r.channel_id,r.applicant_id,r.rsn,l.rsn FROM application_kc_reports r LEFT JOIN application_final_approvals a ON a.channel_id=r.channel_id AND a.message_id=r.message_id LEFT JOIN links l ON l.guild_id=? AND l.discord_id=r.applicant_id WHERE a.message_id IS NULL AND r.applicant_id IS NOT NULL", (GUILD,)).fetchall()
+        for channel_id, applicant_id, old_rsn, linked_rsn in rows:
+            member = guild.get_member(applicant_id)
+            if not member or not any(role.id == ROLE_IDS["verified"] for role in member.roles):
+                continue
+            current = primary_name(linked_rsn or member.nick)
+            if not current or current.casefold() == sanitize_rsn(old_rsn).casefold():
+                continue
+            try:
+                await self.reconcile_corrected_application(guild.get_channel(channel_id))
+            except Exception:
+                logger.exception("Application RSN recovery deferred channel=%s", channel_id)
+
     async def refresh(self, interaction, *, report_id=None):
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY:
@@ -3130,22 +3237,30 @@ class ApplicationCog(commands.Cog):
             if time.monotonic() - self.cooldowns.get(channel.id, -1000) < 60:
                 await notice(interaction, True, "Please wait a minute between refreshes.", ephemeral=True)
                 return
+            row = get_report(channel.id)
+            if not row or row[2] != (report_id or interaction.message.id):
+                return await notice(interaction, True, "This report is no longer active.", ephemeral=True)
             if final_approval(channel.id, row[2]):
-                await notice(interaction, True, "This application has already been approved.", ephemeral=True)
-                return
+                return await notice(interaction, True, "This application has already been approved.", ephemeral=True)
+            applicant_id, rsn, _ = row
+            if channel.id != TEST_CHANNEL:
+                fresh = await self.bot.fetch_channel(channel.id)
+                current_id, current_rsn = await self.resolve_applicant(fresh, allow_auto_verify=False)
+                if current_id != applicant_id or not current_rsn:
+                    return await notice(interaction, True, "Applicant RSN could not be verified. Ask the applicant to use /rsn or review the saved link.", ephemeral=True)
+                if not native_review_ticket(fresh):
+                    opening = await application_ticket_opening(fresh)
+                    if not opening or not ticket_open_state(opening):
+                        return await notice(interaction, True, "This application ticket is not confirmed open.", ephemeral=True)
+                channel, rsn = fresh, current_rsn
             self.cooldowns[channel.id] = time.monotonic()
-            payload, note = await self.get_payload(rsn, applicant_id, update=True)
-            if not payload and not report_has_no_raid_data(await channel.fetch_message(row[2])):
-                await notice(interaction, True, note or "WOM unavailable. Existing report retained.", ephemeral=True)
-                return
-            reviewer = gear_reviewer(channel.id, row[2])
+            updated, error = await self.refresh_report_identity(channel, row, rsn)
+            if not updated:
+                return await notice(interaction, True, error, ephemeral=True)
             trial = await self.trial_context(channel, applicant_id)
             if graduation_ready(trial):
-                await self.edit_application_report(await channel.fetch_message(row[2]),report_embed(rsn,None,trial=trial,logo_url=(channel.guild.icon or self.bot.user.display_avatar).url,applicant_id=applicant_id),content=None,view=ApplicationView(self,rsn,trial=True,graduation=trial["approval_pathway"]))
-                return await notice(interaction,True,"Raid Trial graduation review refreshed.",ephemeral=True)
-            await self.edit_application_report(await channel.fetch_message(row[2]), report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), content=form_content(channel.id, row[2]), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, row[2])), separate_prompt=bool(get_form_prompt(channel.id)), trial=trial is not None))
-            synced = await self.reconcile_details_status(channel, row[2])
-            updated = await channel.fetch_message(row[2])
+                return await notice(interaction, True, "Raid Trial graduation review refreshed.", ephemeral=True)
+            reviewer = gear_reviewer(channel.id, row[2])
             await interaction.followup.send(embed=private_eligibility(updated), view=ApplicationView(self,rsn,verified=bool(reviewer),submitted=bool(form_submission(channel.id,row[2])),separate_prompt=True,trial=trial is not None,private_report_id=row[2]), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 async def setup(bot):
