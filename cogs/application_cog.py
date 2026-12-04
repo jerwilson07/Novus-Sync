@@ -245,7 +245,7 @@ def compact_trial_grant_notice(content):
         "kc":"Visit <#1544747251983843349> for guidance and to track your progress.",
         "raidtrial":"Visit <#1544747251983843349> for guidance and use `/vouches` to track your progress.",
     }[pathway]
-    return f"{lines[0]}\n\n**Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}\n\n-# Gear requirements must be verified before full membership."
+    return f"{lines[0]}\n\n**Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}"
 
 
 def gear_reviewer(channel_id, message_id):
