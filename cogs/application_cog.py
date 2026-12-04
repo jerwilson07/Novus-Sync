@@ -228,6 +228,18 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
     e.set_footer(text=PUBLIC_REPORT_FOOTER)
     return e
 
+def compact_trial_grant_notice(content):
+    """Keep trial deadlines, pathway guidance and gear status, without redundant instructions."""
+    lines=[]
+    for line in content.splitlines():
+        if line == f"Complete RPP within {TRIAL_MONTHS} month, including proof.":
+            continue
+        line=line.replace(" • "+KC_GUIDANCE, "").replace(KC_GUIDANCE+" • ", "").replace(KC_GUIDANCE, "")
+        if line.strip():
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def gear_reviewer(channel_id, message_id):
     with closing(db()) as conn:
         row = conn.execute("SELECT reviewer_id FROM application_gear_reviews WHERE channel_id=? AND message_id=?", (channel_id, message_id)).fetchone()
@@ -1148,6 +1160,7 @@ class ApplicationCog(commands.Cog):
         self.graduation_hub_lock = asyncio.Lock()
         self.graduation_evidence_cache = {}
         self.layout_reconciled = set()
+        self.trial_grant_copy_checked = False
         self.recovery_loop.start()
 
     def cog_unload(self):
@@ -2264,11 +2277,14 @@ class ApplicationCog(commands.Cog):
             return
         deadline=trial_deadline(datetime.datetime.fromisoformat(episode["started_at"]),pathway)
         requirements=TRIAL_REQUIREMENTS
-        text=f"<@{did}>\n**Trial membership granted**\n**Pathway:** {TRIAL_OFFER_PATHWAYS[pathway]}\n**Deadline:** <t:{int(deadline.timestamp())}:D>\n{requirements[pathway]}\nVisit <#1544747251983843349> for trial progress and next steps. Gear requirements still need to be verified before full membership."
+        legacy_text=f"<@{did}>\n**Trial membership granted**\n**Pathway:** {TRIAL_OFFER_PATHWAYS[pathway]}\n**Deadline:** <t:{int(deadline.timestamp())}:D>\n{requirements[pathway]}\nVisit <#1544747251983843349> for trial progress and next steps. Gear requirements still need to be verified before full membership."
+        text=compact_trial_grant_notice(legacy_text)
         sent=None
         async for candidate in channel.history(limit=None,after=report):
-            if candidate.author.id==self.bot.user.id and candidate.content==text:
+            if candidate.author.id==self.bot.user.id and candidate.content in (text, legacy_text):
                 sent=candidate
+                if candidate.content != text:
+                    sent=await candidate.edit(content=text,allowed_mentions=discord.AllowedMentions.none())
                 break
         if not sent:
             sent=await channel.send(text,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False))
@@ -2702,11 +2718,39 @@ class ApplicationCog(commands.Cog):
                 logger.exception("Ivyssa graduation welcome revision failed channel=%s",channel_id)
                 return
 
+    async def revise_trial_grant_copy(self, guild):
+        # In-place revision of the specific staff-requested BrotherMain notice.
+        channel_id, report_id, notice_id = 1578172626596143254, 1578172653016064192, 1578425033229869128
+        offer=trial_offer(channel_id,report_id)
+        if not offer or offer[2]!="rpp" or offer[5]!=notice_id:
+            return
+        channel=guild.get_channel(channel_id)
+        if not isinstance(channel,discord.TextChannel) or channel.category_id!=CATEGORY:
+            return
+        try:
+            message=await channel.fetch_message(notice_id)
+            if message.author.id!=self.bot.user.id or not message.content.startswith(f"<@{offer[0]}>\n**Trial membership granted**\n"):
+                return
+            desired=compact_trial_grant_notice(message.content)
+            if desired!=message.content:
+                await message.edit(content=desired,allowed_mentions=discord.AllowedMentions.none())
+            confirmed=await channel.fetch_message(notice_id)
+            if confirmed.content!=desired:
+                raise RuntimeError("Trial grant copy readback mismatch")
+            self.trial_grant_copy_checked=True
+            logger.info("Trial grant copy verified channel=%s notice=%s",channel_id,notice_id)
+        except discord.NotFound:
+            self.trial_grant_copy_checked=True
+        except Exception:
+            logger.exception("Trial grant copy revision failed channel=%s",channel_id)
+
     @tasks.loop(minutes=5)
     async def recovery_loop(self):
         # Backfill the explicit existing review ticket before other recovery work.
         guild=self.bot.get_guild(GUILD)
         if guild:
+            if not self.trial_grant_copy_checked:
+                await self.revise_trial_grant_copy(guild)
             await self.recover_corrected_applications(guild)
             # Migrate existing ticket cards in place before other recovery work.
             with closing(db()) as conn:
