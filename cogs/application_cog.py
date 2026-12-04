@@ -3081,12 +3081,12 @@ class ApplicationCog(commands.Cog):
             await notice(interaction, False, "This report is only available inside an application ticket.", ephemeral=True)
             return
         row = get_report(channel.id)
-        if not row or interaction.message.id != row[2]:
+        if not row or not interaction.message or (report_id or interaction.message.id) != row[2]:
             await notice(interaction, False, "This report is no longer active.", ephemeral=True)
             return
         applicant_id, rsn, _ = row
-        if interaction.user.id != applicant_id and not is_staff(interaction.user):
-            await notice(interaction, False, "Only the applicant or staff may refresh this report.", ephemeral=True)
+        if not is_staff(interaction.user):
+            await notice(interaction, False, "Only staff may refresh this report.", ephemeral=True)
             return
         lock = self.locks.setdefault(channel.id, asyncio.Lock())
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -3094,21 +3094,21 @@ class ApplicationCog(commands.Cog):
             if time.monotonic() - self.cooldowns.get(channel.id, -1000) < 60:
                 await notice(interaction, True, "Please wait a minute between refreshes.", ephemeral=True)
                 return
-            if final_approval(channel.id, interaction.message.id):
+            if final_approval(channel.id, row[2]):
                 await notice(interaction, True, "This application has already been approved.", ephemeral=True)
                 return
             self.cooldowns[channel.id] = time.monotonic()
             payload, note = await self.get_payload(rsn, applicant_id, update=True)
-            if not payload and not report_has_no_raid_data(interaction.message):
+            if not payload and not report_has_no_raid_data(await channel.fetch_message(row[2])):
                 await notice(interaction, True, note or "WOM unavailable. Existing report retained.", ephemeral=True)
                 return
-            reviewer = gear_reviewer(channel.id, interaction.message.id)
+            reviewer = gear_reviewer(channel.id, row[2])
             trial = await self.trial_context(channel, applicant_id)
             if graduation_ready(trial):
-                await self.edit_application_report(await channel.fetch_message(interaction.message.id),report_embed(rsn,None,trial=trial,logo_url=(channel.guild.icon or self.bot.user.display_avatar).url,applicant_id=applicant_id),content=None,view=ApplicationView(self,rsn,trial=True,graduation=trial["approval_pathway"]))
+                await self.edit_application_report(await channel.fetch_message(row[2]),report_embed(rsn,None,trial=trial,logo_url=(channel.guild.icon or self.bot.user.display_avatar).url,applicant_id=applicant_id),content=None,view=ApplicationView(self,rsn,trial=True,graduation=trial["approval_pathway"]))
                 return await notice(interaction,True,"Raid Trial graduation review refreshed.",ephemeral=True)
-            await self.edit_application_report(await channel.fetch_message(interaction.message.id), report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), content=form_content(channel.id, interaction.message.id), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, interaction.message.id)), separate_prompt=bool(get_form_prompt(channel.id)), trial=trial is not None))
-            synced = await self.reconcile_details_status(channel, interaction.message.id)
+            await self.edit_application_report(await channel.fetch_message(row[2]), report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id), content=form_content(channel.id, row[2]), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, row[2])), separate_prompt=bool(get_form_prompt(channel.id)), trial=trial is not None))
+            synced = await self.reconcile_details_status(channel, row[2])
             updated = await channel.fetch_message(row[2])
             await interaction.followup.send(embed=private_eligibility(updated), view=ApplicationView(self,rsn,verified=bool(reviewer),submitted=bool(form_submission(channel.id,row[2])),separate_prompt=True,trial=trial is not None,private_report_id=row[2]), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
