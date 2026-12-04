@@ -14,7 +14,7 @@ from novus_roles import ROLE_IDS
 from cogs.application_cog import GUILD,EXTRAS,RAIDS
 from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB,rpp_benchmark_icon
 from cogs.vouches_cog import is_trial,get_vouches
-from trial_policy import STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, PATHWAY_NAMES, KC_GUIDANCE, RPP_GUIDANCE, RAID_GUIDANCE
+from trial_policy import STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, PATHWAY_NAMES
 from cogs.tasks_cog import COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID
 from novus_logging import check
 from novus_progress import load_progress_emojis, style_progress
@@ -28,17 +28,28 @@ OLD_REVIEW_LINK=f"[**Apply for Staff Review**]({LINK})"
 VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/1532817291048124466/1544747251983843349/1574465292791320678)"
 
 
+REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
+
+
 def format_trial_report_resources(content):
-    """Normalize known commands, preserving progress data and other markdown."""
-    commands={"!rpp":"!trial","!raidtrial":"!trial","!trial":"!trial","!reqs":"!reqs","/rpp":"/rpp","/vouch":"/vouch","/vouches":"/vouches"}
-    pattern=r"(?<![\w/])`?(!raidtrial|!reqs|!trial|!rpp|/vouches|/vouch|/rpp)`?(?![\w/])"
-    content=re.sub(pattern,lambda m: "`"+commands[m.group(1)]+"`",content)
-    if VOUCH_GUIDE_LINK not in content:
-        lines=content.split("\n")
-        footer=next((i for i in range(len(lines)-1,-1,-1) if lines[i].startswith("-# Last updated:")),len(lines))
-        lines[footer:footer]=["-# "+VOUCH_GUIDE_LINK,""]
-        content="\n".join(lines)
-    return content
+    """Keep report resources concise, preserving member progress and dates."""
+    lines=[]
+    for line in content.split("\n"):
+        stripped=line.strip()
+        if stripped=="Mentor / recorded proof still required.":
+            continue
+        if stripped in (VOUCH_GUIDE_LINK,"-# "+VOUCH_GUIDE_LINK):
+            continue
+        if stripped.startswith("-# ") and re.match(r"^\s*`?(?:!reqs|!trial|!rpp|!raidtrial|/rpp|/vouch(?:es)?)`?(?:\s|$)",stripped[3:]):
+            continue
+        lines.append(line)
+    footer=next((i for i in range(len(lines)-1,-1,-1) if lines[i].startswith("-# Last updated:")),len(lines))
+    while footer>0 and not lines[footer-1].strip():
+        del lines[footer-1]
+        footer-=1
+    lines[footer:footer]=["",REPORT_COMMANDS,""]
+    return "\n".join(lines)
+
 
 def db():
     return sqlite3.connect("wom_multi.db",timeout=5)
@@ -228,7 +239,6 @@ class TrialProgressCog(commands.Cog):
                     if ca:
                         line+=f" • {sum(t['status']=='complete' for t in ca)}/{len(ca)} CAs"
                     detail+="\n"+line
-                detail+="\nMentor / recorded proof still required."
             review=rpp_review_text(progress,payload,now) if pathway=="rpp" else None
             eligibility=review or kc_eligibility_text(pathway,payload,now)
             if eligibility:
@@ -426,9 +436,9 @@ class TrialProgressCog(commands.Cog):
             # Retire old reports only after the current report is verified pinned.
             if existing and not await ensure_report_pin(hub,existing,self.bot.user.id):
                 return False
-            # Refresh only the explicitly requested existing report, without
-            # touching its progress, dates, mentions, attachments or pin.
-            if existing and existing.id==1576674777857396817 and not existing.attachments:
+            # Refresh the current pinned report in place, preserving its
+            # progress, dates, mentions, and pin, without sending new pings.
+            if existing and not existing.attachments:
                 revised=format_trial_report_resources(existing.content)
                 if revised!=existing.content and len(revised)<=2000:
                     await existing.edit(content=revised,allowed_mentions=discord.AllowedMentions.none())
@@ -510,9 +520,6 @@ class TrialProgressCog(commands.Cog):
             for key,entries in sections.items():
                 if entries:
                     content+=f"\n### {headings[key]}\n"+"\n\n".join(entries)+"\n"
-            guidance=[g for key,g in (("kc",KC_GUIDANCE),("rpp",RPP_GUIDANCE),("raidtrial",RAID_GUIDANCE)) if sections.get(key)]
-            if guidance:
-                content+="\n-# "+" • ".join(guidance)+"\n"
             content+=f"\n{footer}"
             content=format_trial_report_resources(content)
             content=style_progress(content,self.progress_emojis)
@@ -521,7 +528,7 @@ class TrialProgressCog(commands.Cog):
             if len(content)>2000:
                 import io
                 mentions=" ".join(m.mention for m in verified_members)
-                header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"+mentions+f"\n{footer} • Full progress attached"
+                header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"+mentions+f"\n\n{REPORT_COMMANDS}\n\n{footer} • Full progress attached"
                 if review_members:
                     review_header="\n**Ready for staff review:**\n"+"\n".join(f"{m.mention} • {REVIEW_LINK}" for m in review_members)
                     header+=review_header if len(header+review_header)<=2000 else "\n-# Individual review links in attached report"
