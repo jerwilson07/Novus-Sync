@@ -46,7 +46,7 @@ def parse_rsn(value):
 
 class VerifyModal(discord.ui.Modal, title="✦ Novus Account Verification"):
     username = discord.ui.TextInput(
-        label="Clan RSN(s) or guest RSN - primary first",
+        label="RSN - primary first",
         placeholder="Clan accounts only (Main | Alt), or your guest RSN",
         min_length=1,
         max_length=32,
