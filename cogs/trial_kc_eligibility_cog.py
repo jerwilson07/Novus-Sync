@@ -176,8 +176,7 @@ class TrialKCEligibilityCog(commands.Cog):
                 snapshot_label=f"<t:{int(snapshot_time.timestamp())}:R>"
             except (ValueError,TypeError,AttributeError):
                 snapshot_label="Timestamp unavailable"
-            embed.add_field(name="Data & Next Steps",value=f"WOM snapshot: {snapshot_label}. Update WOM and sync RuneProfile after completing tasks.\n"+
-                (f"{check()} Automated benchmarks met. Submit proof for staff review." if all_kc and all_ca else "Manual proof and staff approval required.")+"\n"+pathway_guidance("rpp",active=True),inline=False)
+            embed.add_field(name="Data & Next Steps",value=f"WOM snapshot: {snapshot_label}. Update WOM and sync RuneProfile after completing tasks."+(f"\n{check()} Automated benchmarks met." if all_kc and all_ca else ""),inline=False)
             embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
             embed.set_footer(text="Novus Sync - Raid Prep Program")
             from cogs.trial_progress_cog import LINK
