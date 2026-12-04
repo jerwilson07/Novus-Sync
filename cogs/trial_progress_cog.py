@@ -36,6 +36,8 @@ def format_trial_report_resources(content):
     lines=[]
     for line in content.split("\n"):
         stripped=line.strip()
+        if re.fullmatch(r"-#\s+\d+ active trials?\s+•\s+\d+ ready for staff review",stripped):
+            continue
         if stripped=="Mentor / recorded proof still required.":
             continue
         if stripped in (VOUCH_GUIDE_LINK,"-# "+VOUCH_GUIDE_LINK):
@@ -514,7 +516,7 @@ class TrialProgressCog(commands.Cog):
                 logger.warning("Trial progress report withheld: %s member checks failed; will retry",failures)
                 return
             headings={**PATHWAY_NAMES,"unknown":"Pending Classification"}
-            content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"
+            content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+"\n"
             if not verified_members:
                 content+="\nNo active trials.\n"
             for key,entries in sections.items():
@@ -528,7 +530,7 @@ class TrialProgressCog(commands.Cog):
             if len(content)>2000:
                 import io
                 mentions=" ".join(m.mention for m in verified_members)
-                header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+f"\n-# {len(verified_members)} active trials • {len(review_members)} ready for staff review\n"+mentions+f"\n\n{REPORT_COMMANDS}\n\n{footer} • Full progress attached"
+                header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+"\n"+mentions+f"\n\n{REPORT_COMMANDS}\n\n{footer} • Full progress attached"
                 if review_members:
                     review_header="\n**Ready for staff review:**\n"+"\n".join(f"{m.mention} • {REVIEW_LINK}" for m in review_members)
                     header+=review_header if len(header+review_header)<=2000 else "\n-# Individual review links in attached report"
