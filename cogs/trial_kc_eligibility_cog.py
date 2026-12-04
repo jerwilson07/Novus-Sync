@@ -168,9 +168,8 @@ class TrialKCEligibilityCog(commands.Cog):
                 color=discord.Color.green() if all_kc and all_ca else discord.Color.blurple(),timestamp=dt.datetime.now(dt.timezone.utc))
             from cogs.runeprofile_cog import parse_tasks
             add_rpp_display_fields(embed,values,progress,parse_tasks(task_data),show_ca_total=False)
-            embed.add_field(name="Data & Next Steps",value="Update WOM and RuneProfile after completing tasks.",inline=False)
             embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
-            embed.set_footer(text="Novus Sync - Raid Prep Program")
+            embed.set_footer(text="Update WOM and RuneProfile after completing tasks.\nNovus Sync - Raid Prep Program")
             from cogs.trial_progress_cog import LINK
             view=discord.ui.View(timeout=None)
             view.add_item(discord.ui.Button(label="Trial Member Hub",url=TRIAL_HUB_URL))
