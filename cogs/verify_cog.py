@@ -46,8 +46,8 @@ def parse_rsn(value):
 
 class VerifyModal(discord.ui.Modal, title="✦ Novus Account Verification"):
     username = discord.ui.TextInput(
-        label="OSRS username(s) - primary first",
-        placeholder="Minor Mohi | Echo Mohi",
+        label="Clan RSN(s) or guest RSN - primary first",
+        placeholder="Clan accounts only (Main | Alt), or your guest RSN",
         min_length=1,
         max_length=32,
         required=True,
@@ -128,7 +128,7 @@ class VerifyCog(commands.Cog):
             return False
 
     @app_commands.command(name="rsn", description="Set your server RSN and receive the Verified role.")
-    @app_commands.describe(username="Your exact OSRS username; separate additional accounts with | or /")
+    @app_commands.describe(username="Clan accounts only, primary first (separate with | or /); guests enter their main RSN.")
     @app_commands.guild_only()
     async def rsn(self, interaction: discord.Interaction, username: str):
         await self.verify_rsn(interaction, username)
