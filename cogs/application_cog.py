@@ -151,6 +151,31 @@ def save_report(channel_id, applicant_id, rsn, message_id):
     with closing(db()) as conn, conn:
         conn.execute("INSERT OR REPLACE INTO application_kc_reports VALUES (?, ?, ?, ?)", (channel_id, applicant_id, rsn, message_id))
 
+def compact_eligibility(embed):
+    """Display-only cleanup, consistently applied to saved and fresh reviews."""
+    embed = embed.copy()
+    for i in reversed(range(len(embed.fields))):
+        field = embed.fields[i]
+        if field.name == "Useful Commands":
+            embed.remove_field(i)
+        elif field.name in ("Combat Achievements", "Combat Achievements & RPP"):
+            lines = [line for line in field.value.splitlines()
+                     if not re.match(r"^\*\*(?:CA Tier:|CA tier not reached\b|.+? Tier CA\b)", line.strip(), re.I)]
+            lines = [line for line in lines if not line.strip().startswith("-# RuneProfile:")]
+            if any(line.strip() for line in lines):
+                embed.set_field_at(i,name=field.name,value="\n".join(lines).strip(),inline=field.inline)
+            else:
+                embed.remove_field(i)
+        elif field.name == "Pathway Assessment":
+            lines = [line for line in field.value.splitlines()
+                     if not line.strip().startswith(("**RPP:**", "**Trial duration:**", "-# Suggestions require staff confirmation.", "Suggestions require staff confirmation."))]
+            lines = [re.sub(r"(\*\*Raid Trial:\*\* \d+ vouches) / \d+ weeks",r"\1",line) for line in lines]
+            if any(line.strip() for line in lines):
+                embed.set_field_at(i,name=field.name,value="\n".join(lines).strip(),inline=field.inline)
+            else:
+                embed.remove_field(i)
+    return embed
+
 def public_report(embed):
     return embed.title == PUBLIC_REPORT_TITLE or (embed.footer.text or "") == PUBLIC_REPORT_FOOTER
 
@@ -158,15 +183,15 @@ def store_private_eligibility(channel_id, report_id, embed):
     if public_report(embed):
         return
     with closing(db()) as conn, conn:
-        conn.execute("INSERT OR REPLACE INTO application_private_eligibility VALUES (?,?,?)", (channel_id, report_id, json.dumps(embed.to_dict())))
+        conn.execute("INSERT OR REPLACE INTO application_private_eligibility VALUES (?,?,?)", (channel_id, report_id, json.dumps(compact_eligibility(embed).to_dict())))
 
 def private_eligibility(message):
     if not public_report(message.embeds[0]):
-        return message.embeds[0].copy()
+        return compact_eligibility(message.embeds[0])
     with closing(db()) as conn:
         row = conn.execute("SELECT embed_json FROM application_private_eligibility WHERE channel_id=? AND report_id=?", (message.channel.id, message.id)).fetchone()
     if row:
-        return discord.Embed.from_dict(json.loads(row[0]))
+        return compact_eligibility(discord.Embed.from_dict(json.loads(row[0])))
     return message.embeds[0].copy()
 
 def applicant_status_embed(eligibility, *, submitted=False, approved=False):
@@ -299,8 +324,6 @@ def space_application_embeds(eligibility, details):
             if "**Suggested:** RPP (no raid KC)" in field.value:
                 lines=[line for line in lines if not line.startswith(("**Direct Entry:**","**KC:**","**KC / RPP Trial:**","**Raid Trial:**"))]
                 lines=[line.replace("**Suggested:** RPP (no raid KC)","**Recommended:** Raid Prep Program (no recorded raid KC)") for line in lines]
-                if not any(line.startswith("**Trial duration:**") for line in lines):
-                    lines.append("**Trial duration:** "+str(TRIAL_MONTHS)+" month")
             assigned=[line for line in lines if line.startswith("**Current pathway:**")]
             rec=[line for line in lines if line.startswith(("**Recommended:**","**Suggested:**","**Consider:**","**Recommendation:**"))]
             lines=assigned+rec+[line for line in lines if line not in assigned and line not in rec]
@@ -336,7 +359,7 @@ def space_application_embeds(eligibility, details):
             base=field.value.removesuffix(spacer).removesuffix("\n\u2800")
             if base!=field.value:
                 detail.set_field_at(i,name=field.name,value=base,inline=field.inline)
-    return [eligibility,*details]
+    return [compact_eligibility(eligibility),*details]
 
 
 def combined_application_embeds(eligibility, details, submission_line=None):
@@ -782,18 +805,11 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
             ca_summary="\n".join(line for line in ca_text.splitlines() if not line.startswith(("**RPP CAs:**","**RPP KC:**")))
             embed.add_field(name="Combat Achievements",value=ca_summary,inline=False)
         assessment=guide
-        if trial is None:
-            if rpp_relevant or "KC pathway" in recommendation:
-                assessment+=f"\n**Trial duration:** {TRIAL_MONTHS} month"
-            if raid_trial_relevant:
-                assessment+=f"\n**Raid Trial:** {REQUIRED_VOUCHES} vouches / {RAID_TRIAL_DAYS//7} weeks"
+        if trial is None and raid_trial_relevant:
+            assessment+=f"\n**Raid Trial:** {REQUIRED_VOUCHES} vouches"
         if active_pathway in PATHWAY_NAMES:
             assessment = f"**Current pathway:** {PATHWAY_NAMES[active_pathway]}\n"+assessment
-        assessment += "\n-# Suggestions require staff confirmation."
         embed.add_field(name="Pathway Assessment",value=assessment,inline=False)
-        # Commands follow the recommendation/assigned pathway, not incidental comparisons.
-        command_hint=recommendation.replace("Raid Prep Program","RPP")
-        embed.add_field(name="Useful Commands",value=applicant_guidance(command_hint,active_pathway=active_pathway),inline=False)
     if not qualified and trial is None:
         trial_rows = "\n".join(
             f"**{label}:** {fmt(key)} KC"
