@@ -154,6 +154,8 @@ def save_report(channel_id, applicant_id, rsn, message_id):
 def compact_eligibility(embed):
     """Display-only cleanup, consistently applied to saved and fresh reviews."""
     embed = embed.copy()
+    if embed.description and any(line.startswith("**Applicant:** <@") for line in embed.description.splitlines()):
+        embed.description = "\n".join(line for line in embed.description.splitlines() if not line.startswith("**RSN:** ")).strip()
     for i in reversed(range(len(embed.fields))):
         field = embed.fields[i]
         if field.name == "Useful Commands":
@@ -170,6 +172,7 @@ def compact_eligibility(embed):
             lines = [line for line in field.value.splitlines()
                      if not line.strip().startswith(("**RPP:**", "**Trial duration:**", "-# Suggestions require staff confirmation.", "Suggestions require staff confirmation."))]
             lines = [re.sub(r"(\*\*Raid Trial:\*\* \d+ vouches) / \d+ weeks",r"\1",line) for line in lines]
+            lines = [line.replace(" (no recorded raid KC)", "").replace(" (no recorded raid KC; review other experience)", "") for line in lines]
             if any(line.strip() for line in lines):
                 embed.set_field_at(i,name=field.name,value="\n".join(lines).strip(),inline=field.inline)
             else:
@@ -198,7 +201,7 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
     # Allowlist only applicant identity and neutral status; never expose scores,
     # recommendations, vouches, staff assessments, or internal timestamps.
     lines = (eligibility.description or "").splitlines()
-    identity = [line for line in lines[:2] if line.startswith(("**Applicant:** ", "**RSN:** "))]
+    identity = [line for line in lines[:2] if line.startswith("**Applicant:** ")]
     status = next((f.value for f in eligibility.fields if f.name == "Application Status"), "")
     graduated = any(f.name == "Trial Member Graduation" for f in eligibility.fields) and "**Current role:** Trial Member" in (eligibility.description or "") and "**Total Raid KC:**" not in (eligibility.description or "")
     if approved or "approval** complete" in status or "approval complete**" in status:
@@ -1750,7 +1753,9 @@ class ApplicationCog(commands.Cog):
                     continue
                 description = msg.embeds[0].description or ""
                 expected = "**Applicant:** " + discord.utils.escape_markdown(rsn)
-                if description.split("\n", 1)[0].casefold() != expected.casefold() and not (applicant_id and description.split("\n")[:2] == [f"**Applicant:** <@{applicant_id}>", "**RSN:** " + discord.utils.escape_markdown(rsn)]):
+                identity_lines=description.splitlines()
+                exact_owner=bool(applicant_id and identity_lines and identity_lines[0]==f"**Applicant:** <@{applicant_id}>" and all(line.casefold()==("**RSN:** "+discord.utils.escape_markdown(rsn)).casefold() for line in identity_lines if line.startswith("**RSN:** ")))
+                if description.split("\n", 1)[0].casefold() != expected.casefold() and not exact_owner:
                     logger.warning("Unmapped application report has mismatched RSN in %s; manual review needed", channel.id)
                     return
                 save_report(channel.id, applicant_id, rsn, msg.id)
@@ -2691,7 +2696,13 @@ class ApplicationCog(commands.Cog):
                 try:
                     async with self.locks.setdefault(cid,asyncio.Lock()):
                         report=await channel.fetch_message(rid)
-                        if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES or public_report(report.embeds[0]):
+                        if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:
+                            continue
+                        if public_report(report.embeds[0]):
+                            current=report.embeds[0]
+                            clean=compact_eligibility(current)
+                            if clean.to_dict()!=current.to_dict():
+                                await report.edit(embeds=[clean,*report.embeds[1:]],allowed_mentions=discord.AllowedMentions.none())
                             continue
                         full=private_eligibility(report)
                         store_private_eligibility(cid,rid,full)
