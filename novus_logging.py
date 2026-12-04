@@ -73,31 +73,8 @@ def report_interaction_error(interaction, error, action):
 
 
 async def alert_staff(action, error):
-    """Throttled, non-sensitive alerts to the verified private Novus mod channel."""
-    client = _UI_CLIENT
-    if client is None or not client.is_ready():
-        return
-    guild = client.get_guild(_NOVUS_GUILD)
-    channel = guild.get_channel(1532835276567613531) if guild else None
-    if not isinstance(channel, discord.TextChannel) or channel.name != "mod-chat":
-        return
-    if channel.permissions_for(guild.default_role).view_channel or not guild.me:
-        return
-    if not channel.permissions_for(guild.me).send_messages:
-        return
-    kind=type(getattr(error,"original",error)).__name__
-    key=(action,kind)
-    now=time.monotonic()
-    if now-_ALERT_COOLDOWN.get(key,-_ALERT_WINDOW) < _ALERT_WINDOW:
-        return
-    _ALERT_COOLDOWN[key]=now
-    try:
-        await channel.send(
-            f"⚠️ **{client.user.name} · Runtime error**\n`{action}` · `{kind}`\nCheck Railway logs for details.",
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-    except discord.HTTPException:
-        logging.getLogger("novus.interactions").warning("Staff error alert could not be delivered")
+    """Runtime errors are recorded in Railway logs, not Discord mod-chat."""
+    return
 
 async def handle_interaction_error(interaction,error,action):
     report_interaction_error(interaction,error,action)
@@ -115,7 +92,6 @@ async def handle_interaction_error(interaction,error,action):
             await interaction.followup.send(message,ephemeral=True)
     except (discord.HTTPException,TypeError):
         logging.getLogger("novus.interactions").warning("Could not deliver interaction error response")
-    start_logged_task(alert_staff(action,error),name="novus-staff-error-alert")
 
 class LoggedCommandTree(app_commands.CommandTree):
     async def on_error(self, interaction, error):
@@ -151,8 +127,6 @@ def start_logged_task(coro, *, name):
                 "Background task failed | task=%s", completed.get_name(),
                 exc_info=(type(error), error, error.__traceback__),
             )
-            if name != "novus-staff-error-alert":
-                start_logged_task(alert_staff(name,error),name="novus-staff-error-alert")
 
     task.add_done_callback(done)
     return task
