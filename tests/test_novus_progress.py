@@ -1,5 +1,5 @@
 import unittest
-from novus_progress import NAMES, segment_png, style_progress
+from novus_progress import NAMES, GOLD_NAMES, segment_png, style_progress, style_trial_kc
 
 class NovusProgressTests(unittest.TestCase):
     def setUp(self):
@@ -28,3 +28,14 @@ class NovusProgressTests(unittest.TestCase):
             self.assertEqual(image.mode,"RGBA")
             self.assertEqual(image.getpixel((64,0))[3],0)
             self.assertEqual(image.getpixel((64,64))[3],255)
+
+    def test_gold_kc_bar_and_legacy_restyle(self):
+        emojis={name:f"<:{name}:1234567890123456789>" for name in GOLD_NAMES}
+        source="⬛⬛⬛⬛⬛⬛⬛⬛⬛⬛ **10/200 raid KC** • 190 remaining"
+        styled=style_trial_kc(source,emojis)
+        self.assertTrue(styled.startswith(emojis["nvg_1l"]))
+        self.assertTrue(styled.endswith(" **10/200 KC**"))
+        self.assertEqual(style_trial_kc(styled,emojis),styled)
+        self.assertIn(emojis["nvg_cl"],style_trial_kc("🟩🟩 **200/200 raid KC**",emojis))
+        self.assertNotIn(emojis["nvg_cl"],style_trial_kc("🟩⬛ **199/200 raid KC**",emojis))
+        self.assertEqual(style_trial_kc(source,{}),source)

@@ -17,7 +17,7 @@ from cogs.vouches_cog import is_trial,get_vouches
 from trial_policy import STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, PATHWAY_NAMES
 from cogs.tasks_cog import COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID
 from novus_logging import check, STATUS_WARNING
-from novus_progress import load_progress_emojis, style_progress
+from novus_progress import load_progress_emojis, style_progress, style_trial_kc
 
 ET=ZoneInfo("America/New_York")
 logger=logging.getLogger("WOMBot")
@@ -247,8 +247,6 @@ class TrialProgressCog(commands.Cog):
                 target=ALTERNATE_RAID_KC if cape else STANDARD_RAID_KC
                 known=any(type(vals.get(key)) is int for _,key in RAIDS)
                 detail=f"{bar(total,target)} **{total:,}/{target} raid KC**" if known else "▫️ Raid KC unverified"
-                if known and total<target:
-                    detail+=f" • {target-total} remaining"
                 if cape:
                     detail+=f"\n{check()} Inferno / Colosseum requirement met"
             if pathway=="rpp":
@@ -475,7 +473,7 @@ class TrialProgressCog(commands.Cog):
             # Refresh the current pinned report in place, preserving its
             # progress, dates, mentions, and pin, without sending new pings.
             if existing and not existing.attachments:
-                revised=format_trial_report_resources(existing.content)
+                revised=style_trial_kc(format_trial_report_resources(existing.content),self.progress_emojis)
                 if revised!=existing.content and len(revised)<=2000:
                     await existing.edit(content=revised,allowed_mentions=discord.AllowedMentions.none())
                     confirmed=await hub.fetch_message(existing.id)
@@ -558,6 +556,7 @@ class TrialProgressCog(commands.Cog):
                     content+=f"\n### {headings[key]}\n"+"\n\n".join(entries)+"\n"
             content+=f"\n{footer}"
             content=format_trial_report_resources(content)
+            content=style_trial_kc(content,self.progress_emojis)
             content=style_progress(content,self.progress_emojis)
             # Don't truncate member mentions or progress. Rare larger reports
             # use a single message with text attachment rather than losing rows.

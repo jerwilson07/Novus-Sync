@@ -11,6 +11,8 @@ PALETTES={
 }
 POSITIONS=("l","m","r")
 NAMES={f"nvp_{color}{pos}" for color in PALETTES for pos in POSITIONS}
+GOLD_NAMES={f"nvg_{color}{pos}" for color in ("g","c","e","1","2","3") for pos in POSITIONS}
+KC_PATTERN=re.compile(r"(?m)^(?:(?:🟩|⬛|🟨|▰|▱)|<a?:[A-Za-z0-9_]+:\d+>)+\s+\*\*([\d,]+)/(\d+) (?:raid )?KC\*\*(?: • \d+ remaining)?")
 BAR_PATTERN=re.compile(r"(?m)^(🟩*⬛+|🟩+)(?= \*\*)")
 
 def segment_png(color,pos):
@@ -36,15 +38,38 @@ def segment_png(color,pos):
     pixels.save(out,format="PNG",optimize=True)
     return out.getvalue()
 
+def gold_segment_png(color,pos):
+    """Thin rounded gold bar, with quarter-tile fill for partial progress."""
+    from PIL import Image, ImageDraw
+    size=128
+    top,bottom=43,85
+    mask=Image.new("L",(size,size))
+    left=0 if pos=="l" else -24
+    right=127 if pos=="r" else 151
+    ImageDraw.Draw(mask).rounded_rectangle((left,top,right,bottom),radius=21,fill=255)
+    pixels=Image.new("RGBA",(size,size))
+    draw=ImageDraw.Draw(pixels)
+    portion=int(color)/4 if color in ("1","2","3") else 1
+    for y in range(top,bottom+1):
+        t=(y-top)/(bottom-top)
+        for x in range(size):
+            palette=PALETTES[("g" if x<size*portion else "e") if color in ("1","2","3") else color]
+            a,b,f=(palette[0],palette[1],t*2) if t<.5 else (palette[1],palette[2],(t-.5)*2)
+            draw.point((x,y),fill=tuple(round(a[i]+(b[i]-a[i])*f) for i in range(3))+(255,))
+    pixels.putalpha(mask)
+    out=io.BytesIO()
+    pixels.save(out,format="PNG",optimize=True)
+    return out.getvalue()
+
 async def load_progress_emojis(bot):
     """Reuse names after a restart. Never modify or delete other emoji assets."""
     try:
         existing={e.name:e for e in await bot.fetch_application_emojis()}
-        for name in sorted(NAMES):
+        for name in sorted(NAMES | GOLD_NAMES):
             if name not in existing:
                 color,pos=name[-2:]
-                existing[name]=await bot.create_application_emoji(name=name,image=segment_png(color,pos))
-        result={name:str(existing[name]) for name in NAMES}
+                existing[name]=await bot.create_application_emoji(name=name,image=gold_segment_png(color,pos) if name.startswith("nvg_") else segment_png(color,pos))
+        result={name:str(existing[name]) for name in NAMES | GOLD_NAMES}
         logger.info("Novus progress emojis ready count=%s",len(result))
         return result
     except Exception:
@@ -70,4 +95,25 @@ def style_progress(content,emojis,limit=2000):
     styled=BAR_PATTERN.sub(replace,content)
     # Discord custom emoji markup is longer than Unicode. Never force a
     # previously inline report into an attachment merely for decoration.
+    return styled if len(styled)<=limit else content
+
+
+def style_trial_kc(content,emojis,limit=2000):
+    """Five connected tiles, 5% resolution. Preserve exact KC beside the bar."""
+    if not GOLD_NAMES.issubset(emojis):
+        return content
+    def replace(match):
+        n=int(match.group(1).replace(",",""))
+        d=int(match.group(2))
+        if d<=0:
+            return match.group(0)
+        units=min(20,max(0,n*20//d))
+        parts=[]
+        for i in range(5):
+            pos="l" if i==0 else "r" if i==4 else "m"
+            fill=max(0,min(4,units-i*4))
+            color=("c" if n>=d else "g") if fill==4 else str(fill) if fill else "e"
+            parts.append(emojis[f"nvg_{color}{pos}"])
+        return "".join(parts)+f" **{n:,}/{d} KC**"
+    styled=KC_PATTERN.sub(replace,content)
     return styled if len(styled)<=limit else content
