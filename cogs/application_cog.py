@@ -243,8 +243,8 @@ def is_trial_grant_notice(content, applicant_id):
     return bool(lines and lines[0] in (f"<@{applicant_id}>",f"<@!{applicant_id}>") and "**trial membership granted**" in content.casefold())
 
 
-def compact_trial_grant_notice(content):
-    """Standard short trial grant notice, retaining the original member and deadline."""
+def compact_trial_grant_notice(content, guild=None):
+    """Trial welcome with the current pathway, deadline, setup and shared resources."""
     lines=content.splitlines()
     if not lines or not re.fullmatch(r"<@!?\d+>",lines[0]):
         return content
@@ -260,7 +260,10 @@ def compact_trial_grant_notice(content):
         "kc":"Visit <#1544747251983843349> for guidance and to track your progress.",
         "raidtrial":"Visit <#1544747251983843349> for guidance and use `/vouches` to track your progress.",
     }[pathway]
-    return f"{lines[0]}\n\n{check()} **Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}\n\n{PLUGIN_GUIDANCE}"
+    base=f"{lines[0]}\n\n{check()} **Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}\n\n{PLUGIN_GUIDANCE}"
+    if guild is None:
+        return base
+    return base+"\n\n"+welcome_text(guild,trial=True)
 
 
 def gear_reviewer(channel_id, message_id):
@@ -504,6 +507,25 @@ Any FFA arrangement, including for Ironmen, must be agreed to by **every team me
 Don’t be shy about asking questions or jumping into a group. See you on 346!"""
 
 
+TRIAL_WELCOME_RESOURCES = """## Welcome to Novus!
+
+**🌍 Home World:** 346
+
+**Looking for a Group:** Select PvM pings in {assign_roles} or create a group in {create_lfg}.
+
+**{raid_elder}Raid Academy:** Learn raids and improve your mechanics in {raid_academy}.
+
+**{paragon}PvM Diary:** Use `/diary` to track Challenger, Vanguard and Paragon requirements. View requirements in {join_novus}.
+
+**{pb1}PB Leaderboard:** View clan records and submit your PBs in {pb_leaderboard}. Qualifying approved PBs count toward the PvM Diary.
+
+**Raid Guides:** {tob_guide} • {toa_guide} • {tfa_guide}
+
+**PvM is split by default.** FFA requires every teammate's agreement before starting. The requester must keep proof.
+
+See you on 346!"""
+
+
 def graduation_welcome(applicant_id,pathway):
     completed="your Raid Trial" if pathway=="raidtrial" else "your trial membership requirements"
     return (f"## Congratulations, <@{applicant_id}>!\n\n"
@@ -517,7 +539,7 @@ def is_recorded_graduation(channel_id,report_id,applicant_id,pathway):
         recorded=conn.execute("SELECT 1 FROM application_trial_graduations WHERE channel_id=? AND report_id=? AND applicant_id=?",(channel_id,report_id,applicant_id)).fetchone()
     return bool(recorded or pathway=="raidtrial")
 
-def welcome_text(guild):
+def welcome_text(guild,*,trial=False):
     channel_names = (
         "assign-roles", "create-lfg", "raid-academy", "join-novus",
         "support-hub", "pb-leaderboard", "tob-guide", "toa-guide", "tfa-guide",
@@ -542,7 +564,7 @@ def welcome_text(guild):
         exact = [emoji for emoji in matches if emoji.name.casefold() == key]
         chosen = exact[0] if len(exact) == 1 else (matches[0] if len(matches) == 1 else None)
         tokens[key] = f"{chosen} " if chosen else ""
-    return WELCOME_TEXT.format(**tokens)
+    return (TRIAL_WELCOME_RESOURCES if trial else WELCOME_TEXT).format(**tokens)
 
 
 def is_staff(member):
@@ -2455,7 +2477,9 @@ class ApplicationCog(commands.Cog):
         verified_id,rsn=await self.resolve_applicant(channel,allow_auto_verify=False)
         if verified_id!=did or not rsn or sanitize_rsn(rsn).casefold()!=sanitize_rsn(row[1]).casefold():
             return
-        text=compact_trial_grant_notice(f"<@{did}>\n**Trial Membership Granted**\n**Pathway:** {PATHWAY_NAMES[pathway]}\n**Deadline:** <t:{int(deadline.timestamp())}:D>")
+        text=compact_trial_grant_notice(f"<@{did}>\n**Trial Membership Granted**\n**Pathway:** {PATHWAY_NAMES[pathway]}\n**Deadline:** <t:{int(deadline.timestamp())}:D>",channel.guild)
+        if len(text)>2000:
+            raise RuntimeError("Trial welcome exceeds Discord message limit")
         sent=None
         if notice_id:
             try:
@@ -2975,7 +2999,9 @@ class ApplicationCog(commands.Cog):
             message=await channel.fetch_message(notice_id)
             if message.author.id!=self.bot.user.id or not message.content.startswith(f"<@{offer[0]}>\n") or "**trial membership granted**" not in message.content.casefold():
                 return
-            desired=compact_trial_grant_notice(message.content)
+            desired=compact_trial_grant_notice(message.content,guild)
+            if len(desired)>2000:
+                raise RuntimeError("Trial welcome exceeds Discord message limit")
             if desired!=message.content:
                 await message.edit(content=desired,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(notice_id)
