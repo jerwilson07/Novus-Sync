@@ -49,6 +49,7 @@ Click **Complete Application** to provide your account type, membership option, 
 
 -# Your raid KC is retrieved automatically through Wise Old Man."""
 APPLICATION_SUBMITTED = "**Reviewing application…**\n-# Your details and gear screenshots have been submitted for staff review."
+PLUGIN_GUIDANCE = "**RuneLite setup:** Install `Wise Old Man` and `RuneProfile` from the Plugin Hub to keep your KC and Combat Achievements up to date."
 
 
 def db():
@@ -114,7 +115,7 @@ def save_form_prompt(channel_id, message_id):
 def form_content(channel_id, report_id):
     if get_form_prompt(channel_id):
         return None
-    return APPLICATION_SUBMITTED if form_submission(channel_id, report_id) else APPLICATION_INTRO
+    return None if form_submission(channel_id, report_id) else APPLICATION_INTRO
 
 def choose_application_owner(candidate_ids, saved_id=None, topic_id=None, trusted_opening=False):
     """Never infer the applicant from the identity of an invited participant."""
@@ -188,6 +189,12 @@ def compact_eligibility(embed):
             embed.set_field_at(index,name=field.name,value="\n".join(lines),inline=field.inline)
     return embed
 
+def public_status_key(embed):
+    """Compare authored content, not Discord-generated CDN/proxy metadata."""
+    return (embed.title, embed.description or "", tuple((f.name,f.value,f.inline) for f in embed.fields),
+            embed.footer.text or "", embed.color.value if embed.color else None)
+
+
 def public_report(embed):
     return embed.title == PUBLIC_REPORT_TITLE or (embed.footer.text or "") == PUBLIC_REPORT_FOOTER
 
@@ -215,8 +222,8 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
     graduated = any(f.name == "Trial Member Graduation" for f in eligibility.fields) and "**Current role:** Trial Member" in (eligibility.description or "") and "**Total Raid KC:**" not in (eligibility.description or "")
     if approved or "approval** complete" in status or "approval complete**" in status:
         text = "Application approved. Welcome to Novus!"
-    elif "**Trial membership granted**" in status:
-        public_trial_lines = [line for line in lines if line in {f"**Pathway:** {label}" for label in PATHWAY_NAMES.values()} or re.fullmatch(r"\*\*Deadline:\*\* <t:\d+:D>",line)]
+    elif "**Trial membership granted**" in status or "**Current role:** Trial Member" in lines:
+        public_trial_lines = [line for line in lines if line in {f"**Pathway:** {label}" for label in PATHWAY_NAMES.values()} or re.fullmatch(r"\*\*Deadline:\*\* (?:<t:\d+:D>|Unavailable)",line)]
         text = "\n".join([f"{check()} **Trial membership granted**", *public_trial_lines])
     elif submitted or graduated or "**Application submitted**" in status or "**Application resubmitted**" in status:
         text = "Thanks! Your application is ready for staff review."
@@ -226,7 +233,6 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
     e.add_field(name="Application Status", value=text, inline=False)
     if eligibility.thumbnail.url:
         e.set_thumbnail(url=eligibility.thumbnail.url)
-    e.set_footer(text=PUBLIC_REPORT_FOOTER)
     return e
 
 def compact_trial_grant_notice(content):
@@ -242,11 +248,11 @@ def compact_trial_grant_notice(content):
     if pathway not in ("rpp","kc","raidtrial"):
         return content
     guidance={
-        "rpp":"Visit <#1544747251983843349> for guidance and use `/rpp` to track your progress.\n\n-# Install Wise Old Man and RuneProfile from RuneLite’s Plugin Hub to track your KC and Combat Achievements.",
+        "rpp":"Visit <#1544747251983843349> for guidance and use `/rpp` to track your progress.",
         "kc":"Visit <#1544747251983843349> for guidance and to track your progress.",
         "raidtrial":"Visit <#1544747251983843349> for guidance and use `/vouches` to track your progress.",
     }[pathway]
-    return f"{lines[0]}\n\n{check()} **Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}"
+    return f"{lines[0]}\n\n{check()} **Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}\n\n{PLUGIN_GUIDANCE}"
 
 
 def gear_reviewer(channel_id, message_id):
@@ -387,7 +393,7 @@ def space_application_embeds(eligibility, details):
         lines=description.splitlines()
         if lines and lines[0].startswith("**Applicant:**"):
             detail.description="\n".join(lines[1:]).strip() or None
-        detail.set_footer(text="Novus Sync - Application")
+        detail.remove_footer()
         for i, field in enumerate(detail.fields):
             base=field.value.removesuffix(spacer).removesuffix("\n\u2800")
             if base!=field.value:
@@ -1676,6 +1682,60 @@ class ApplicationCog(commands.Cog):
             conn.execute("DELETE FROM application_form_prompts WHERE channel_id=? AND message_id=?",(channel.id,prompt_id))
         logger.info("Redundant completed application prompt removed channel=%s prompt=%s",channel.id,prompt_id)
 
+    async def clean_submitted_ticket(self,channel,report_id):
+        """Remove only our redundant submission prompts; retain evidence and live controls."""
+        if not form_submission(channel.id,report_id):
+            return
+        report=await channel.fetch_message(report_id)
+        if report.author.id!=self.bot.user.id or len(report.embeds)<2 or report.embeds[0].title not in REPORT_TITLES:
+            return
+        offer=trial_offer(channel.id,report_id)
+        approved=bool(final_approval(channel.id,report_id))
+        resolved=approved or bool(offer and offer[4] is not None)
+        cards=[e.copy() for e in report.embeds]
+        changed=False
+        for card in cards:
+            if card.footer.text in (PUBLIC_REPORT_FOOTER,"Novus Sync - Application","Novus Membership"):
+                card.remove_footer();changed=True
+        kwargs={}
+        if changed:kwargs["embeds"]=cards
+        if report.content==APPLICATION_SUBMITTED:kwargs["content"]=None
+        if kwargs:
+            await report.edit(**kwargs,allowed_mentions=discord.AllowedMentions.none())
+        prompt_id=get_form_prompt(channel.id)
+        if prompt_id and prompt_id!=report_id:
+            try:
+                prompt=await channel.fetch_message(prompt_id)
+            except discord.NotFound:
+                prompt=None
+            if prompt is None or (prompt.author.id==self.bot.user.id and not prompt.embeds and not prompt.attachments and not prompt.components and prompt.content==APPLICATION_SUBMITTED):
+                if prompt:await prompt.delete()
+                with closing(db()) as conn,conn:
+                    conn.execute("DELETE FROM application_form_prompts WHERE channel_id=? AND message_id=?",(channel.id,prompt_id))
+        if not resolved:return
+        roles=[channel.guild.get_role(ROLE_IDS[n]) for n in ("moderator","trial moderator")]
+        if all(roles):
+            mentions=f"{roles[0].mention} {roles[1].mention}"
+            exact={f"{mentions}\n**Reviewing application…**\n-# Application and gear screenshots are ready for review.",
+                   f"**Reviewing application…**\n{mentions}\n-# Application and gear screenshots are ready for review."}
+            with closing(db()) as conn:
+                notice_row=conn.execute("SELECT message_id FROM application_staff_notices WHERE channel_id=? AND report_id=?",(channel.id,report_id)).fetchone()
+            if notice_row:
+                try:
+                    old=await channel.fetch_message(notice_row[0])
+                    if old.author.id==self.bot.user.id and old.content in exact and not old.embeds and not old.attachments and not old.components:
+                        await old.delete()
+                except discord.NotFound:pass
+        if offer and offer[5]:
+            try:
+                grant=await channel.fetch_message(offer[5])
+                if grant.author.id==self.bot.user.id and grant.content.startswith(f"<@{offer[0]}>\n") and "**trial membership granted**" in grant.content.casefold():
+                    desired=compact_trial_grant_notice(grant.content)
+                    if desired!=grant.content:
+                        await grant.edit(content=desired,allowed_mentions=discord.AllowedMentions.none())
+            except discord.NotFound:pass
+        logger.info("Submitted application cleanup reconciled channel=%s report=%s",channel.id,report_id)
+
     async def update_form_prompt(self, channel, content):
         prompt_id = get_form_prompt(channel.id)
         if prompt_id:
@@ -2217,7 +2277,7 @@ class ApplicationCog(commands.Cog):
                     extra.set_image(url=f"attachment://{file.filename}")
                     embeds.append(extra)
                 prompt_id = get_form_prompt(channel.id)
-                await self.edit_application_report(report, private_eligibility(report), details=embeds, attachments=files, submission_line=f"{check()} **Application submitted**", content=None if prompt_id else APPLICATION_SUBMITTED, view=ApplicationView(self, rsn, submitted=True, separate_prompt=bool(prompt_id), trial=any(f.name == "Trial Member Graduation" for f in private_eligibility(report).fields)))
+                await self.edit_application_report(report, private_eligibility(report), details=embeds, attachments=files, submission_line=f"{check()} **Application submitted**", content=None, view=ApplicationView(self, rsn, submitted=True, separate_prompt=bool(prompt_id), trial=any(f.name == "Trial Member Graduation" for f in private_eligibility(report).fields)))
                 await self.confirm_combined_application(channel, report_id, [a.filename for a in files])
                 save_form_submission(channel.id, report_id, interaction.user.id, report_id)
                 if prompt_id:
@@ -2340,7 +2400,8 @@ class ApplicationCog(commands.Cog):
         trial=await self.trial_context(channel,did)
         card=active_trial_card(private_eligibility(report),trial)
         reviewer=gear_reviewer(channel.id,report_id)
-        await self.edit_application_report(report,card,view=ApplicationView(self,row[1],verified=bool(reviewer),submitted=True,separate_prompt=bool(get_form_prompt(channel.id)),trial=True))
+        await self.edit_application_report(report,card,content=None,view=ApplicationView(self,row[1],verified=bool(reviewer),submitted=True,separate_prompt=bool(get_form_prompt(channel.id)),trial=True))
+        await self.clean_submitted_ticket(channel,report_id)
         if notice_id:
             return
         deadline=trial_deadline(datetime.datetime.fromisoformat(episode["started_at"]),pathway)
@@ -2589,7 +2650,7 @@ class ApplicationCog(commands.Cog):
                 mark_welcome_delivered(channel.id, report_id, candidate.id)
                 return
         prefix = "**Staff test - welcome preview (no roles changed)**\n" if test else f"<@{applicant_id}>\n"
-        body=graduation_welcome(applicant_id,pathway) if graduating else prefix + welcome_text(channel.guild)
+        body=graduation_welcome(applicant_id,pathway) if graduating else prefix + welcome_text(channel.guild) + "\n\n" + PLUGIN_GUIDANCE
         welcome = await channel.send(body, reference=report.to_reference(fail_if_not_exists=False), mention_author=False, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
         mark_welcome_delivered(channel.id, report_id, welcome.id)
         logger.info("Application welcome delivered channel=%s report=%s welcome=%s", channel.id, report_id, welcome.id)
@@ -2832,6 +2893,8 @@ class ApplicationCog(commands.Cog):
                         report=await channel.fetch_message(rid)
                         if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:
                             continue
+                        await self.clean_submitted_ticket(channel,rid)
+                        report=await channel.fetch_message(rid)
                         if public_report(report.embeds[0]):
                             current=report.embeds[0]
                             clean=compact_eligibility(current)
@@ -2964,10 +3027,10 @@ class ApplicationCog(commands.Cog):
                             card=private_eligibility(report)
                             desired=active_trial_card(card,trial)
                             public=applicant_status_embed(desired,submitted=True)
-                            if public_report(report.embeds[0]) and report.embeds[0].to_dict()!=public.to_dict():
+                            if public_report(report.embeds[0]) and public_status_key(report.embeds[0])!=public_status_key(public):
                                 await self.edit_application_report(report,desired)
                                 confirmed=await channel.fetch_message(report_id)
-                                if confirmed.embeds[0].to_dict()!=public.to_dict():
+                                if public_status_key(confirmed.embeds[0])!=public_status_key(public):
                                     raise RuntimeError("Applicant trial status readback mismatch")
                                 logger.info("Applicant trial status verified channel=%s report=%s",channel_id,report_id)
                             elif desired.to_dict()!=card.to_dict():
@@ -3002,7 +3065,7 @@ class ApplicationCog(commands.Cog):
                         # Use the existing evidence-preserving edit path.
                         await self.edit_application_report(message,desired[0])
                         confirmed=await channel.fetch_message(report_id)
-                        if len(confirmed.embeds)!=len(message.embeds) or confirmed.embeds[1].footer.text not in ("Novus Membership","Novus Sync - Application") or not confirmed.embeds[1].image.url or (confirmed.embeds[1].description or "").startswith("**Applicant:**"):
+                        if len(confirmed.embeds)!=len(message.embeds) or confirmed.embeds[1].footer.text not in (None,"Novus Membership","Novus Sync - Application") or not confirmed.embeds[1].image.url or (confirmed.embeds[1].description or "").startswith("**Applicant:**"):
                             raise RuntimeError("Application layout readback mismatch")
                         logger.info("Application layout revised in place channel=%s report=%s",channel_id,report_id)
                     approved=bool(final_approval(channel_id,report_id))
@@ -3079,7 +3142,7 @@ class ApplicationCog(commands.Cog):
     async def notify_application_staff(self,channel,report_id):
         """One notice per new application, after gear evidence and submission are saved."""
         try:
-            if channel.id==TEST_CHANNEL or final_approval(channel.id,report_id):
+            if channel.id==TEST_CHANNEL or final_approval(channel.id,report_id) or trial_offer(channel.id,report_id):
                 return
             row=get_report(channel.id)
             if not row or row[2]!=report_id or not row[0]:
@@ -3127,7 +3190,7 @@ class ApplicationCog(commands.Cog):
                 if not dest:
                     logger.warning("Application staff notice deferred: cannot ping both staff roles channel=%s",channel.id)
                     return
-                if final_approval(channel.id,report_id):
+                if final_approval(channel.id,report_id) or trial_offer(channel.id,report_id):
                     return
                 message=await dest.send(local_text if dest.id==channel.id else fallback_text,allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False,replied_user=False))
             with closing(db()) as conn,conn:
