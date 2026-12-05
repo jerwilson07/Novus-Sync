@@ -484,32 +484,6 @@ def mark_welcome_delivered(channel_id, report_id, message_id):
 
 WELCOME_TEXT = """## Welcome to Novus!
 
-**🌍 Home World** • 346
-⠀
-**Looking for a Group**
-Grab PvM roles and pings in {assign_roles}, or start your own group in {create_lfg}.
-⠀
-**{raid_elder}Novus Raid Academy**
-Learn a raid, sharpen your mechanics, or apply to become a Raid Elder in {raid_academy}.
-⠀
-**{paragon}PvM Diary**
-Use \x60/diary\x60 to track your progress toward Challenger, Vanguard and Paragon. View requirements in {join_novus} and request your diary rank in {support_hub}.
-⠀
-**{pb1}PB Leaderboard**
-View clan records in {pb_leaderboard} and use the **Submit PB** button to submit your times. Approved qualifying PBs automatically count toward your PvM Diary, so there’s no need to submit proof twice.
-⠀
-**Raid Resources**
-{tob_guide} • {toa_guide} • {tfa_guide}
-⠀
-### PvM is split by default
-Any FFA arrangement, including for Ironmen, must be agreed to by **every team member before the activity starts**.
--# The player requesting FFA is responsible for keeping proof of the agreement.
-⠀
-Don’t be shy about asking questions or jumping into a group. See you on 346!"""
-
-
-TRIAL_WELCOME_RESOURCES = """## Welcome to Novus!
-
 **🌍 Home World:** 346
 
 **Looking for PvM?** Select pings in {assign_roles} or find teammates in {create_lfg}.
@@ -525,6 +499,13 @@ TRIAL_WELCOME_RESOURCES = """## Welcome to Novus!
 -# PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.
 
 See you on 346!"""
+
+
+def full_member_welcome(guild,applicant_id,*,test=False):
+    prefix="**Staff test - welcome preview (no roles changed)**" if test else f"<@{applicant_id}>"
+    setup="**RuneLite Setup:** Install `Wise Old Man` and `RuneProfile` from the Plugin Hub to track your KC and Combat Achievements."
+    return (f"{prefix}\n\n{check()} **Full Membership Granted**\n\n"
+            f"**Rank:** Squire\n\n{setup}\n\n"+welcome_text(guild))
 
 
 def graduation_welcome(applicant_id,pathway):
@@ -565,7 +546,7 @@ def welcome_text(guild,*,trial=False):
         exact = [emoji for emoji in matches if emoji.name.casefold() == key]
         chosen = exact[0] if len(exact) == 1 else (matches[0] if len(matches) == 1 else None)
         tokens[key] = f"{chosen} " if chosen else ""
-    return (TRIAL_WELCOME_RESOURCES if trial else WELCOME_TEXT).format(**tokens)
+    return WELCOME_TEXT.format(**tokens)
 
 
 def is_staff(member):
@@ -2789,8 +2770,7 @@ class ApplicationCog(commands.Cog):
             if candidate.author.id == self.bot.user.id and candidate.reference and candidate.reference.message_id == report_id and ("## Welcome to Novus!" in candidate.content or (graduating and candidate.content.startswith(f"## Congratulations, <@{applicant_id}>!"))):
                 mark_welcome_delivered(channel.id, report_id, candidate.id)
                 return
-        prefix = "**Staff test - welcome preview (no roles changed)**\n" if test else f"<@{applicant_id}>\n"
-        body=graduation_welcome(applicant_id,pathway) if graduating else prefix + welcome_text(channel.guild) + "\n\n" + PLUGIN_GUIDANCE
+        body=graduation_welcome(applicant_id,pathway) if graduating else full_member_welcome(channel.guild,applicant_id,test=test)
         welcome = await channel.send(body, reference=report.to_reference(fail_if_not_exists=False), mention_author=False, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
         mark_welcome_delivered(channel.id, report_id, welcome.id)
         logger.info("Application welcome delivered channel=%s report=%s welcome=%s", channel.id, report_id, welcome.id)
@@ -2813,7 +2793,7 @@ class ApplicationCog(commands.Cog):
                 return
             if "## Welcome to Novus!" not in message.content or not message.content.startswith(f"<@{row[0]}>"):
                 return
-            desired = f"<@{row[0]}>\n" + welcome_text(channel.guild)
+            desired = full_member_welcome(channel.guild,row[0])
             if message.content != desired:
                 await message.edit(content=desired, allowed_mentions=discord.AllowedMentions.none())
                 logger.info("Application existing welcome updated channel=%s welcome=%s", channel_id, welcome_id)
