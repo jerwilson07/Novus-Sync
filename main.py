@@ -428,7 +428,7 @@ class WOMBot(
         """One-time presentation migration; never alter controls, content or roles."""
         guild=self.get_guild(1532817291048124466)
         if not guild or not guild.me:return
-        key="report_footer_standard_20261130_v1"
+        key="report_footer_clean_20261205_v2"
         with sqlite3.connect(DB_PATH) as conn:
             if conn.execute("SELECT 1 FROM bot_stats WHERE key=?",(key,)).fetchone():return
         edited=verified=failed=0
@@ -473,7 +473,15 @@ class WOMBot(
                         elif ft.startswith("Missing history ≠ zero • Roster tracking began") and title=="Key context":
                             if len(e.fields)<25 and len(e)+len(ft)<5900:
                                 e.add_field(name="Data coverage",value=ft,inline=False);target="Novus Sync - Council Report"
-                        if target and target!=ft:
+                        # Remove cosmetic labels only; leave recovery markers and useful evidence intact.
+                        cosmetic = {"Novus Sync - Membership Approval", "Novus Sync - Verification",
+                                    "Novus Sync - Trial Membership", "Novus Sync - Announcement",
+                                    "Novus Sync - Personal Bests"}
+                        if ft in cosmetic or target in cosmetic:
+                            e.remove_footer();changed=True
+                        elif ft=="Update WOM and RuneProfile after completing tasks.\nNovus Sync - Raid Prep Program":
+                            e.set_footer(text="Update WOM and RuneProfile after completing tasks.");changed=True
+                        elif target and target!=ft:
                             e.set_footer(text=target);changed=True
                         revised.append(e)
                     if not changed or sum(map(len,revised))>6000:continue

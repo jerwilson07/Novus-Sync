@@ -13,13 +13,12 @@ RPP_CA = (
     (606, "Fire Fighter", "Yama"),
     (605, "Shadow Dancer", "Yama"),
 )
-# The published CG baseline says 5-10 minimum. Report both ends,
-# never silently choose one as the definitive graduation threshold.
+# Council-confirmed minimum: five Corrupted Gauntlet completions.
 RPP_KC = (
     ("Mad Angel", "mad_angel", 25, 25),
     ("Whisperer", "the_whisperer", 10, 10),
     ("Leviathan", "the_leviathan", 20, 20),
-    ("Corrupted Gauntlet", "the_corrupted_gauntlet", 5, 10),
+    ("Corrupted Gauntlet", "the_corrupted_gauntlet", 5, 5),
     ("Yama", "yama", 10, 10),
     ("CoX", "chambers_of_xeric", 5, 5),
     ("ToB", "theatre_of_blood", 5, 5),

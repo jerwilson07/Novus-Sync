@@ -190,7 +190,7 @@ class TrialKCEligibilityCog(commands.Cog):
             from cogs.runeprofile_cog import parse_tasks
             add_rpp_display_fields(embed,values,progress,parse_tasks(task_data),show_ca_total=False)
             embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
-            embed.set_footer(text="Update WOM and RuneProfile after completing tasks.\nNovus Sync - Raid Prep Program")
+            embed.set_footer(text="Update WOM and RuneProfile after completing tasks.")
             from cogs.trial_progress_cog import LINK
             view=discord.ui.View(timeout=None)
             view.add_item(discord.ui.Button(label="Trial Member Hub",url=TRIAL_HUB_URL))
@@ -230,7 +230,7 @@ class TrialKCEligibilityCog(commands.Cog):
             elif previous_pathway and previous_pathway != pathway:
                 lines.append(f"Previous pathway: {PATHWAY_NAMES.get(previous_pathway, previous_pathway)}")
             embed.description = "\n\n".join(lines)
-            embed.set_footer(text="Novus Sync - Trial Membership")
+            embed.remove_footer()
             logo = guild.icon or self.bot.user.display_avatar
             embed.set_thumbnail(url=logo.url)
             await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())

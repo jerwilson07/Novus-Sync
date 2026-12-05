@@ -26,7 +26,9 @@ class RPPTests(unittest.TestCase):
         self.assertEqual(result["ca_completed"],0)
         self.assertTrue(all(t["status"]=="unverified" for t in result["ca"]))
         self.assertEqual(result["kc"][0]["status"],"unverified")
-        self.assertEqual(result["kc"][3]["status"],"baseline_range_review")
+        self.assertEqual(result["kc"][3]["status"],"baseline_met")
+        self.assertEqual(rpp_progress({"the_corrupted_gauntlet":5},None)["kc"][3]["status"],"baseline_met")
+        self.assertEqual(rpp_progress({"the_corrupted_gauntlet":4},None)["kc"][3]["status"],"below_baseline")
         self.assertEqual(rpp_progress({"the_corrupted_gauntlet":10},None)["kc"][3]["status"],"baseline_met")
 
 if __name__=="__main__":

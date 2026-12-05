@@ -41,7 +41,7 @@ class TrialKCEligibilityTests(unittest.TestCase):
         self.assertIn("Required CAs: **0/8**",fields[2][1])
         self.assertIn(check()+" Expert ToA: 36/10",fields[1][1])
         self.assertIn(STATUS_X+" Yama: 1/10",fields[1][1])
-        self.assertIn(STATUS_WARNING+" Corrupted Gauntlet: 7/5",fields[1][1])
+        self.assertIn(check()+" Corrupted Gauntlet: 7/5",fields[1][1])
         partial=rpp_display_fields({"theatre_of_blood":0},rpp_progress({},None),None)
         self.assertEqual(partial[0][0],"Raid KC - 0 confirmed (partial)")
         self.assertIn(STATUS_WARNING,partial[2][1])
