@@ -505,9 +505,8 @@ See you on 346!"""
 
 def full_member_welcome(guild,applicant_id,*,test=False):
     prefix="**Staff test - welcome preview (no roles changed)**" if test else f"<@{applicant_id}>"
-    setup="**RuneLite Setup:** Install `Wise Old Man` and `RuneProfile` from the Plugin Hub to track your KC and Combat Achievements."
     return (f"{prefix}\n\n{check()} **Full Membership Granted**\n\n"
-            f"**Rank:** Squire\n\n{setup}\n\n"+welcome_text(guild))
+            "**Rank:** Squire\n\n"+welcome_text(guild))
 
 
 def graduation_welcome(applicant_id,pathway):
