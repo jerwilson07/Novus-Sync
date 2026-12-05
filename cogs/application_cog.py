@@ -449,6 +449,8 @@ PATHWAYS = {
     "alternative": "100+ raid KC + Inferno/Colosseum",
     "rpp": "Raid Prep Program completed",
     "raidtrial": "Raid Trial completed (3 member vouches)",
+    "manual": "Manual staff approval (`/approve`)",
+    "manual_trial": "Manual staff approval (`/approve`)",
 }
 
 TRIAL_OFFER_PATHWAYS = PATHWAY_NAMES
@@ -510,8 +512,10 @@ def full_member_welcome(guild,applicant_id,*,test=False):
 
 def graduation_welcome(applicant_id,pathway):
     completed="your Raid Trial" if pathway=="raidtrial" else "your trial membership requirements"
+    message=("You've been approved for full Novus membership." if pathway=="manual_trial"
+             else f"You've successfully completed {completed} and are now a full Novus member.")
     return (f"## Congratulations, <@{applicant_id}>!\n\n"
-            f"You've successfully completed {completed} and are now a full Novus member.\n\n"
+            f"{message}\n\n"
             "**Membership granted:** Squire\n\n"
             "Welcome officially to Novus. See you on 346!")
 
@@ -519,7 +523,7 @@ def is_recorded_graduation(channel_id,report_id,applicant_id,pathway):
     if not applicant_id:return False
     with closing(db()) as conn:
         recorded=conn.execute("SELECT 1 FROM application_trial_graduations WHERE channel_id=? AND report_id=? AND applicant_id=?",(channel_id,report_id,applicant_id)).fetchone()
-    return bool(recorded or pathway=="raidtrial")
+    return bool(recorded or pathway in ("raidtrial","manual_trial"))
 
 def welcome_text(guild,*,trial=False):
     channel_names = (
@@ -2540,6 +2544,56 @@ class ApplicationCog(commands.Cog):
         await self.clean_submitted_ticket(channel,report_id)
         await self.ensure_trial_welcome(channel,report_id)
 
+    async def approve_from_command(self, interaction, member):
+        """Link a manual full-member /approve to the selected applicant's ticket.
+        Do not claim a completed KC/CA/vouch pathway without evidence.
+        Return None for a command outside a matching private application.
+        """
+        channel=interaction.channel
+        if (not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD
+                or channel.category_id!=CATEGORY or channel.id==TEST_CHANNEL
+                or not is_staff(interaction.user)):
+            return None
+        async with self.locks.setdefault(channel.id,asyncio.Lock()):
+            channel=await self.bot.fetch_channel(channel.id)
+            row=get_report(channel.id)
+            if (not row or row[0]!=member.id or member.id==interaction.user.id
+                    or channel.category_id!=CATEGORY
+                    or channel.permissions_for(channel.guild.default_role).view_channel):
+                return None
+            report=await channel.fetch_message(row[2])
+            if (report.author.id!=self.bot.user.id or not report.embeds
+                    or report.embeds[0].title not in REPORT_TITLES):
+                return None
+            applicant_id,rsn=await self.resolve_applicant(channel,allow_auto_verify=False)
+            if applicant_id!=member.id or not rsn or sanitize_rsn(rsn).casefold()!=sanitize_rsn(row[1]).casefold():
+                return None
+            verify=self.bot.get_cog("VerifyCog")
+            if not verify:
+                raise ValueError("Approval service unavailable.")
+            member=await channel.guild.fetch_member(member.id)
+            was_trial=is_trial(member)
+            from cogs.trial_analytics_cog import active
+            ep=active(member.id) if was_trial else None
+            pathway="manual_trial" if was_trial else "manual"
+            existing=final_approval(channel.id,row[2])
+            member,already,logged=await verify.approve_member(channel.guild,interaction.user,member)
+            confirmed=await channel.guild.fetch_member(member.id)
+            names=canonical_role_names(confirmed)
+            if "member" not in names or "trial member" in names:
+                raise ValueError("Could not confirm full membership after /approve. Check roles and retry.")
+            if not existing:
+                save_final_approval(channel.id,row[2],interaction.user.id,pathway,
+                                    trial_episode_id=ep["episode_id"] if ep else None,applicant_id=member.id)
+            try:
+                await self.finish_approved_application(channel,row[2])
+                delivery=" Application marked approved; welcome recorded." if delivered_welcome(channel.id,row[2]) else " Application approved; welcome delivery pending."
+            except Exception:
+                logger.exception("Slash approval recorded; application welcome delivery pending channel=%s report=%s",channel.id,row[2])
+                delivery=" Application approval recorded; welcome delivery will retry."
+            logger.info("Slash approval linked to application channel=%s report=%s member=%s already=%s",channel.id,row[2],member.id,already)
+            return confirmed,already,logged,delivery
+
     async def confirm_approval(self, interaction, *, report_id=None):
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user):
@@ -2567,7 +2621,7 @@ class ApplicationCog(commands.Cog):
 
     async def complete_approval(self, interaction, message_id, pathway):
         channel = interaction.channel
-        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user) or pathway not in PATHWAYS:
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user) or pathway not in ("standard","alternative","rpp","raidtrial"):
             await notice(interaction, False, "Only authorized staff may approve applications.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)

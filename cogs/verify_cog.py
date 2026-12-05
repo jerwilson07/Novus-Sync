@@ -420,8 +420,14 @@ class VerifyCog(commands.Cog):
             await notice(interaction, False, "Only Founder, Council, Moderators and Trial Moderators can approve members.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
+        delivery=""
         try:
-            member, already, logged = await self.approve_member(guild, interaction.user, member)
+            application=self.bot.get_cog("ApplicationCog")
+            linked=await application.approve_from_command(interaction,member) if application else None
+            if linked is None:
+                member, already, logged = await self.approve_member(guild, interaction.user, member)
+            else:
+                member, already, logged, delivery=linked
         except ValueError as exc:
             await notice(interaction, True, str(exc), ephemeral=True)
             return
@@ -432,6 +438,7 @@ class VerifyCog(commands.Cog):
         message = f"{member.mention} is approved. Existing ranks and Verified are preserved. WOM linking and tenure are handled by the existing sync."
         if not logged:
             message += " Staff log could not be sent."
+        message += delivery
         await notice(interaction, True, message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     async def approve_member(self, guild, actor, member, *, pathway=None):
