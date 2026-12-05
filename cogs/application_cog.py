@@ -256,11 +256,12 @@ def compact_trial_grant_notice(content, guild=None):
     if pathway not in ("rpp","kc","raidtrial"):
         return content
     guidance={
-        "rpp":"Visit <#1544747251983843349> for guidance and use `/rpp` to track your progress.",
-        "kc":"Visit <#1544747251983843349> for guidance and to track your progress.",
-        "raidtrial":"Visit <#1544747251983843349> for guidance and use `/vouches` to track your progress.",
+        "rpp":"Track your progress in <#1544747251983843349> or use `/rpp`.",
+        "kc":"Track your progress in <#1544747251983843349>.",
+        "raidtrial":"Track your progress in <#1544747251983843349> or use `/vouches`.",
     }[pathway]
-    base=f"{lines[0]}\n\n{check()} **Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}\n\n{PLUGIN_GUIDANCE}"
+    setup="**RuneLite Setup:** Install `Wise Old Man` and `RuneProfile` from the Plugin Hub to track your KC and Combat Achievements."
+    base=f"{lines[0]}\n\n{check()} **Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}\n\n{setup}"
     if guild is None:
         return base
     return base+"\n\n"+welcome_text(guild,trial=True)
@@ -511,17 +512,17 @@ TRIAL_WELCOME_RESOURCES = """## Welcome to Novus!
 
 **🌍 Home World:** 346
 
-**Looking for a Group:** Select PvM pings in {assign_roles} or create a group in {create_lfg}.
+**Looking for PvM?** Select pings in {assign_roles} or find teammates in {create_lfg}.
 
 **{raid_elder}Raid Academy:** Learn raids and improve your mechanics in {raid_academy}.
 
-**{paragon}PvM Diary:** Use `/diary` to track Challenger, Vanguard and Paragon requirements. View requirements in {join_novus}.
+**{paragon}PvM Diary:** Use `/diary` to track your PvM rank progress.
 
-**{pb1}PB Leaderboard:** View clan records and submit your PBs in {pb_leaderboard}. Qualifying approved PBs count toward the PvM Diary.
+**{pb1}PB Leaderboard:** View records and submit PBs in {pb_leaderboard}.
 
 **Raid Guides:** {tob_guide} • {toa_guide} • {tfa_guide}
 
-**PvM is split by default.** FFA requires every teammate's agreement before starting. The requester must keep proof.
+-# PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.
 
 See you on 346!"""
 
