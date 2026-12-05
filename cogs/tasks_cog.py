@@ -61,6 +61,59 @@ def mobile_staff_promotion_embed(embed, guild):
     return embed.copy()
 
 
+def is_daily_audit_embed(embed, day, *, complete=False):
+    """Recognize both the historical and new layouts for recovery/readback."""
+    title = embed.title or ""
+    footer = embed.footer.text or ""
+    if title == "Daily Audit" or (not complete and title == "Daily Audit (Incomplete)"):
+        return footer == day
+    legacy_title = title.startswith("Sync Complete") or (not complete and title.startswith("Sync Incomplete"))
+    return legacy_title and f"Daily audit • {day}" in (embed.description or "") and footer in ("Novus Sync", "Novus Sync - Staff Sync")
+
+
+def restore_daily_promotion_mentions(embed, guild, promotion_audit=None):
+    """Restore historical plain-text labels only when they identify one member."""
+    result = embed.copy()
+    by_name = {}
+    for member in guild.members:
+        by_name.setdefault(report_member_label(guild, member.id).casefold(), []).append(member)
+    audit = promotion_audit or {}
+    for index, field in enumerate(result.fields):
+        if not field.name.startswith(("Automatic Discord Tenure Promotions", "In-Game Promotions Due Today",
+                                      "Overdue In-Game Promotions", "Automatic Discord CA Promotions")):
+            continue
+        lines = field.value.splitlines()
+        converted = []
+        for line in lines:
+            # Historical format: "- Display name: rank → rank" (CA uses an arrow).
+            match = re.match(r"^(- )?(.+?)(: | → )(.+)$", line)
+            if match and not match.group(2).startswith("<@"):
+                members = by_name.get(match.group(2).casefold(), [])
+                if len(members) == 1:
+                    line = (match.group(1) or "") + members[0].mention + match.group(3) + match.group(4)
+            converted.append(line)
+        if field.name.startswith(("In-Game Promotions Due Today", "Overdue In-Game Promotions")):
+            # Distinguish primary and alt rows only if current verified account
+            # evidence reproduces the historical member/rank rows exactly.
+            rows = audit.get("due_today" if field.name.startswith("In-Game Promotions Due Today") else "overdue", [])
+            candidates = {}
+            for entry in rows:
+                key = f"- {entry['member'].mention}: {entry['current_rank']} → {entry['target_rank']}"
+                if field.name.startswith("Overdue"):
+                    key += f" ({entry['overdue_days']}d overdue)"
+                candidates.setdefault(key, []).append(entry["rsn"])
+            for line in dict.fromkeys(converted):
+                rsns = candidates.get(line, [])
+                positions = [i for i, value in enumerate(converted) if value == line]
+                if rsns and len(rsns) == len(positions) and len(set(rsns)) == len(rsns):
+                    for pos, rsn in zip(positions, rsns):
+                        converted[pos] = line.replace(": ", f" (`{rsn}`): ", 1)
+        value = "\n".join(converted)
+        if len(value) <= 1024:
+            result.set_field_at(index, name=field.name, value=value, inline=field.inline)
+    return result
+
+
 
 # ============================================================
 # NOVUS CONFIGURATION
@@ -6229,7 +6282,7 @@ class TasksCog(commands.Cog):
         # or automatic changes, it explicitly reports that no action is needed.
         if log_channel:
             embed = discord.Embed(
-                title=f"Sync {'Incomplete' if scheduled_day and failed_members else 'Complete'} for {guild.name}",
+                title=("Daily Audit (Incomplete)" if failed_members else "Daily Audit") if scheduled_day else f"Sync Complete for {guild.name}",
                 color=discord.Color.blue(),
                 timestamp=datetime.datetime.now()
             )
@@ -6241,7 +6294,8 @@ class TasksCog(commands.Cog):
 
             embed.set_footer(text="Novus Sync - Staff Sync")
             if scheduled_day:
-                embed.description += f"\n-# Daily audit • {scheduled_day}"
+                embed.set_footer(text=scheduled_day)
+                embed.timestamp = None
                 if failed_members:
                     embed.description += "\n-# Incomplete: retrying failed checks; this report will be updated."
 
@@ -6488,7 +6542,8 @@ class TasksCog(commands.Cog):
                     if existing.author.id != self.bot.user.id or not existing.embeds:
                         logger.warning("Novus report replacement target could not be verified")
                         return
-                    embed.timestamp = existing.embeds[0].timestamp or existing.created_at
+                    if not scheduled_day:
+                        embed.timestamp = existing.embeds[0].timestamp or existing.created_at
                     if scheduled_day:
                         # Preserve confirmed changes from earlier attempts, not stale failures.
                         prefixes = ("Account Link and Name Updates (", "Inactive Members Cleaned (",
@@ -6963,6 +7018,55 @@ class TasksCog(commands.Cog):
         logger.info("Requested primary RSN audit verified message=%s unmatched=%s excluded_friends=%s protected=%s entries=%s",
                     message.id, len(unmatched), len(excluded_friends), len(protected), entries)
 
+    async def _revise_dec5_daily_audit(self, guild, group_id, day, message_id):
+        """One-time edit of the already delivered report; no role sync or repost."""
+        if guild.id != NOVUS_GUILD_ID or group_id != 25802 or day != "2026-12-05" or not message_id:
+            return
+        key = f"daily_audit_layout_revision:{guild.id}:{day}"
+        with closing(sqlite3.connect("wom_multi.db")) as conn:
+            if self._one_time_delivery_sent(conn.cursor(), key):
+                return
+        channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            return
+        message = await channel.fetch_message(int(message_id))
+        if message.author.id != self.bot.user.id or len(message.embeds) != 1 or not is_daily_audit_embed(message.embeds[0], day, complete=True):
+            logger.warning("Daily audit revision: original message identity unverified")
+            return
+        if not guild.chunked:
+            await guild.chunk(cache=True)
+        if not guild.chunked:
+            return
+        audit = None
+        group, status = await self.get_wom_group(group_id)
+        if status == 200 and group:
+            # Read current account evidence only. Roll back any incidental
+            # bookkeeping from the audit helper; never change Discord roles.
+            with closing(sqlite3.connect("wom_multi.db")) as conn:
+                try:
+                    audit = self.get_promotion_audit_entries(conn.cursor(), guild, group, upcoming_days=0)
+                finally:
+                    conn.rollback()
+        original = message.embeds[0]
+        revised = restore_daily_promotion_mentions(original, guild, audit)
+        revised.title = "Daily Audit"
+        revised.description = (original.description or "").replace(f"\n-# Daily audit • {day}", "")
+        revised.set_footer(text=day)
+        revised.timestamp = None
+        if len(revised) > 6000:
+            return
+        if revised.to_dict() != original.to_dict():
+            await message.edit(embed=revised, allowed_mentions=discord.AllowedMentions.none())
+        confirmed = await channel.fetch_message(message.id)
+        if confirmed.author.id != self.bot.user.id or len(confirmed.embeds) != 1 or not is_daily_audit_embed(confirmed.embeds[0], day, complete=True):
+            raise RuntimeError("Daily audit revision readback failed")
+        expected = [(f.name, f.value) for f in revised.fields]
+        actual = [(f.name, f.value) for f in confirmed.embeds[0].fields]
+        if expected != actual:
+            raise RuntimeError("Daily audit promotion field readback failed")
+        self._mark_one_time_delivery(key, message.id)
+        logger.info("Daily audit layout and promotion mentions revised and verified message=%s fields=%s", message.id, actual)
+
     @tasks.loop(minutes=15)
     async def sync_roles_loop(self):
         """Daily noon report, retried until confirmed; never duplicate a report."""
@@ -6986,6 +7090,8 @@ class TasksCog(commands.Cog):
                     completed = self._one_time_delivery_sent(conn.cursor(), key)
                     row = conn.execute("SELECT value FROM bot_stats WHERE key=?", (msg_key,)).fetchone()
                 if completed:
+                    if guild_id == NOVUS_GUILD_ID and day == "2026-12-05" and row:
+                        await self._revise_dec5_daily_audit(guild, group_id, day, row[0])
                     if guild_id == NOVUS_GUILD_ID and day == "2026-11-30":
                         await self._append_requested_primary_rsn_audit(guild, group_id, day)
                     continue
@@ -6996,7 +7102,7 @@ class TasksCog(commands.Cog):
                 if message_id is None:
                     async for message in channel.history(limit=100):
                         if message.author.id == self.bot.user.id and any(
-                            f"Daily audit • {day}" in (e.description or "") and e.footer.text in ("Novus Sync","Novus Sync - Staff Sync")
+                            is_daily_audit_embed(e, day)
                             for e in message.embeds):
                             message_id = message.id
                             break
@@ -7013,8 +7119,7 @@ class TasksCog(commands.Cog):
                     continue
                 confirmed = await channel.fetch_message(confirmed_id)
                 if (confirmed.author.id != self.bot.user.id or not confirmed.embeds
-                        or not confirmed.embeds[0].title.startswith("Sync Complete")
-                        or f"Daily audit • {day}" not in (confirmed.embeds[0].description or "")):
+                        or not is_daily_audit_embed(confirmed.embeds[0], day, complete=True)):
                     raise RuntimeError("Daily staff report readback mismatch")
                 with closing(sqlite3.connect("wom_multi.db")) as conn, conn:
                     conn.execute("INSERT OR REPLACE INTO bot_stats VALUES (?,?)", (key, str(confirmed_id)))
