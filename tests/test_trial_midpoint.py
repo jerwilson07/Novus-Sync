@@ -1,6 +1,6 @@
 import datetime as dt
 import unittest
-from cogs.trial_lifecycle_cog import midpoint_due, trial_notice_embed
+from cogs.trial_lifecycle_cog import midpoint_due, final_week_due, trial_notice_embed
 from trial_policy import trial_deadline
 
 class TrialMidpointTests(unittest.TestCase):
@@ -26,3 +26,16 @@ class TrialMidpointTests(unittest.TestCase):
             self.assertIn("Midpoint Check",card.title)
             self.assertIn(command,fields["Useful Commands"])
             self.assertIn("Remaining requirements",fields["Progress"])
+
+    def test_final_week_window_and_card(self):
+        end=dt.datetime(2027,1,1,tzinfo=dt.timezone.utc)
+        self.assertFalse(final_week_due(end,end-dt.timedelta(days=7,seconds=1)))
+        self.assertTrue(final_week_due(end,end-dt.timedelta(days=7)))
+        self.assertTrue(final_week_due(end,end-dt.timedelta(days=6,hours=12)))
+        self.assertFalse(final_week_due(end,end-dt.timedelta(hours=24)))
+        self.assertFalse(final_week_due(end,end))
+        self.assertFalse(final_week_due(None,end))
+        for pathway in ("kc","rpp","raidtrial"):
+            card=trial_notice_embed("week",pathway,end,"Remaining requirements")
+            self.assertIn("Final Week",card.title)
+            self.assertIn("Progress",{f.name for f in card.fields})

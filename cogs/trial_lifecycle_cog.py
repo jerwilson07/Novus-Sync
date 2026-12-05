@@ -88,9 +88,15 @@ def midpoint_due(pathway,start,deadline,now):
     return midpoint<=now<midpoint+dt.timedelta(hours=48) and deadline-now>dt.timedelta(hours=48)
 
 
+def final_week_due(deadline,now):
+    """Catch up within the final week, but defer to the 24-hour reminder."""
+    return bool(deadline and dt.timedelta(hours=24)<deadline-now<=dt.timedelta(days=7))
+
+
 def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None,marker=None):
     """Consistent member-facing card with contextual resources and next actions."""
     titles={"midpoint":"✦ Novus Trial • Midpoint Check",
+            "week":"✦ Novus Trial • Final Week",
             "soon":f"{STATUS_WARNING} Novus Trial • Ending Soon",
             "expired":f"{STATUS_WARNING} Novus Trial • Deadline Passed",
             "status":"✦ Novus Trial • Status Update",
@@ -99,6 +105,7 @@ def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None
             "approved":f"{check()} Novus Membership • Approved"}
     descriptions={
         "midpoint":"Here’s where you stand halfway through your trial. Need help? Reach out to staff or a mentor.",
+        "week":"You are in the final week of your trial. Here is your current progress.",
         "soon":"Your trial deadline is approaching.",
         "expired":"Trial access remains active while staff review your progress.",
         "status":"Are you still interested in completing your trial? Staff will review your response.",
@@ -106,7 +113,7 @@ def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None
         "concluded":"Trial Member access removed. Verified status is unchanged.",
         "approved":"Welcome to full membership!",
     }
-    color=discord.Color.gold() if kind in ("soon","expired") else discord.Color.green() if kind in ("extended","approved") else discord.Color.blurple()
+    color=discord.Color.gold() if kind in ("week","soon","expired") else discord.Color.green() if kind in ("extended","approved") else discord.Color.blurple()
     embed=discord.Embed(title=titles[kind],description=descriptions[kind],color=color)
     if pathway in PATHS and kind!="approved":
         embed.add_field(name="Pathway",value=PATHS[pathway],inline=True)
@@ -116,7 +123,7 @@ def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None
         # Guidance is displayed once, separately from the progress summary.
         summary=re.sub(r" Use `/rpp` for your progress and `!trial` for requirements\.| Use `!reqs` to review alternate requirements\.| `!trial` Guide • `/vouch` Member vouches\.| `/rpp` My progress • `!trial` Requirements\.","",progress.strip())
         embed.add_field(name="Progress",value=summary[:1024],inline=False)
-    if kind in ("midpoint","soon","expired","status","extended"):
+    if kind in ("midpoint","week","soon","expired","status","extended"):
         if not progress:
             embed.add_field(name="Next Step",value="Review your current progress in the trial hub. Complete any remaining requirements before the deadline.",inline=False)
         embed.add_field(name="Useful Commands",value=pathway_guidance(pathway,active=True),inline=False)
@@ -622,16 +629,29 @@ class TrialLifecycleCog(commands.Cog):
         left=deadline-now
         due=left<=dt.timedelta(0)
         soon=left<=dt.timedelta(hours=24)
-        # Raid Trial vouch checks are local. WOM/RPP eligibility is checked
-        # hourly; deadline events always get a fresh report entry.
+        # Check progress with the twice-daily deadline scan. Each notice
+        # uses current evidence, with a persistent per-deadline delivery key.
         midpoint_pending=False
         if midpoint_due(pathway,start,deadline,now):
             with closing(store.db()) as c:
                 midpoint_pending=not c.execute(
                     "SELECT 1 FROM trial_personal_reminders WHERE episode_id=? AND reminder_key=?",
                     (eid,"midpoint-v1")).fetchone()
+        week_key=f"final-week-v1:{store.stamp(deadline)}"
+        week_pending=False
+        if final_week_due(deadline,now):
+            with closing(store.db()) as c:
+                week_record=c.execute("SELECT status FROM trial_personal_reminders WHERE episode_id=? AND reminder_key=?",(eid,week_key)).fetchone()
+                midpoint_record=c.execute("SELECT status FROM trial_personal_reminders WHERE episode_id=? AND reminder_key='midpoint-v1'",(eid,)).fetchone()
+            # A 14-day Raid Trial's original midpoint is its seven-day
+            # checkpoint. Do not deliver two reminders for that same event.
+            overlap=pathway=="raidtrial" and start and trial_deadline(start,pathway)==deadline
+            covered=overlap and midpoint_record and midpoint_record[0] in ("sent","blocked")
+            week_pending=not week_record and not covered
+            if overlap:
+                midpoint_pending=False
         previous=self.last_eligibility.get(eid)
-        need_progress=midpoint_pending or pathway=="raidtrial" or previous is None or now-previous>=dt.timedelta(hours=1) or (soon and not due and not row["reminder"]) or (due and (not row["expired_dm"] or not row["staff_message"]))
+        need_progress=week_pending or midpoint_pending or pathway=="raidtrial" or previous is None or now-previous>=dt.timedelta(hours=12) or (soon and not due and not row["reminder"]) or (due and (not row["expired_dm"] or not row["staff_message"]))
         line=None
         if need_progress:
             try:
@@ -648,6 +668,26 @@ class TrialLifecycleCog(commands.Cog):
         ready=bool(row["eligible"])
         count=vouch_count(guild.id,member.id,start,deadline,now) if pathway=="raidtrial" else None
         instruction,ready=personalized_instruction(pathway,line,ready,due,count)
+        if week_pending:
+            live=await guild.fetch_member(member.id)
+            active=episode(member.id)
+            live_path,live_start,live_deadline=await tc.trial_timing(guild,live)
+            if (is_trial(live) and active and active["episode_id"]==eid
+                    and live_path==pathway and live_start==start and live_deadline==deadline
+                    and final_week_due(deadline,utcnow())):
+                card=trial_notice_embed("week",pathway,deadline,instruction,ready,
+                    logo=(guild.icon or self.bot.user.display_avatar).url,
+                    marker=f"{FOOTER} • final week {eid} {int(deadline.timestamp())}")
+                status=await self.dm(live,f"Novus Trial Final Week {eid} {store.stamp(deadline)}",
+                    application=True,embed=card,since=deadline-dt.timedelta(days=7,minutes=1))
+                if status:
+                    with closing(store.db()) as c,c:
+                        c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",
+                            (eid,week_key,status))
+                        if overlap:
+                            c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",
+                                (eid,"midpoint-v1",status))
+                    logger.info("Trial final-week check episode=%s status=%s",eid,status)
         if midpoint_pending and (line is not None or count is not None):
             status="not_needed" if ready else None
             if not ready:
@@ -766,7 +806,7 @@ class TrialLifecycleCog(commands.Cog):
             except Exception:
                 logger.exception("Trial review reconciliation failed episode=%s",row["episode_id"])
 
-    @tasks.loop(minutes=10)
+    @tasks.loop(hours=12)
     async def scan(self):
         async with self.lock:
             guild=self.bot.get_guild(GUILD_ID)
