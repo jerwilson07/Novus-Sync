@@ -4,7 +4,7 @@ import datetime as dt
 import sqlite3
 import unittest
 
-from common import wom_display_rsn
+from common import wom_display_rsn, nickname_rsn_parts
 from cogs.tasks_cog import (
     TasksCog,
     build_wom_server_nickname,
@@ -12,6 +12,7 @@ from cogs.tasks_cog import (
     nickname_change_confirmed,
     is_case_only_nickname_change,
     nickname_removal_needs_confirmation,
+    nickname_rsn_key,
 )
 
 
@@ -52,6 +53,38 @@ class NicknameSyncTests(unittest.TestCase):
         return nickname_change_confirmed(
             self.cursor, 1, 2, old, proposed, now=at
         )
+
+    def test_parenthetical_aliases_never_become_rsn_candidates(self):
+        self.assertEqual(nickname_rsn_parts("Fred V (jzz)"), ["Fred V"])
+        self.assertEqual(
+            nickname_rsn_parts("Fred V (jzz | other / alt) | RealAlt (old)"),
+            ["Fred V", "RealAlt"],
+        )
+        self.assertEqual(nickname_rsn_parts("Fred V (jzz (old))"), ["Fred V"])
+        self.assertEqual(nickname_rsn_parts("(jzz)"), [])
+        self.assertEqual(nickname_rsn_parts("Fred V (jzz"), [])
+
+    def test_nickname_keeps_annotations_on_verified_rsns(self):
+        self.assertEqual(
+            build_wom_server_nickname("Fred V", [], "Fred V (jzz)"),
+            "Fred V (jzz)",
+        )
+        self.assertEqual(
+            build_wom_server_nickname("Fred V", ["RealAlt"], "fred v (jzz) | RealAlt (old)"),
+            "Fred V (jzz) | RealAlt (old)",
+        )
+        self.assertEqual(nickname_rsn_key("Fred V (jzz)"), nickname_rsn_key("Fred V"))
+        self.assertEqual(
+            build_wom_server_nickname("Fred V", [], "OldName (jzz)"),
+            "Fred V",
+        )
+        self.assertEqual(
+            build_wom_server_nickname("Fred V", ["VeryLongAlt"], "Fred V (long annotation)"),
+            "Fred V | VeryLongAlt",
+        )
+        self.assertTrue(nickname_removal_needs_confirmation(
+            "Fred V | RealAlt (old)", "Fred V", ["RealAlt"],
+        ))
 
     def test_manually_added_unlinked_alt_not_kept_in_wom_candidate(self):
         visible = self.nickname_alts("Vecs | NotInClan")

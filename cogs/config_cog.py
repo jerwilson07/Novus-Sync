@@ -15,7 +15,7 @@ from common import (
     sanitize_rsn, WOM_API_KEY, has_non_clan_role,
     clan_sync_link_rows,
     has_novus_member_role, is_active_novus_member_link,
-    find_primary_wom_membership, wom_display_rsn,
+    find_primary_wom_membership, wom_display_rsn, nickname_rsn_parts,
 )
 from tenure_history import cumulative_effective_join
 from rsn_spelling import resolve as resolve_rsn_spelling
@@ -994,10 +994,7 @@ class ConfigCog(commands.Cog):
                 )
             ):
                 continue
-            parts = [
-                part.strip() for part in re.split(r"[|/]", member.display_name)
-                if part.strip()
-            ]
+            parts = nickname_rsn_parts(member.display_name)
             if member.id in unmatched_ids:
                 if parts:
                     add_target(parts[0], member.id, "primary")
@@ -1628,14 +1625,7 @@ class ConfigCog(commands.Cog):
                 ):
                     continue
 
-                display_parts = [
-                    part.strip()
-                    for part in re.split(
-                        r"[|/]",
-                        member.display_name
-                    )
-                    if part.strip()
-                ]
+                display_parts = nickname_rsn_parts(member.display_name)
 
                 existing_primary = (
                     primary_rows.get(
@@ -2085,7 +2075,7 @@ class ConfigCog(commands.Cog):
             stored_primaries = {discord_id: (rsn, wom_id) for discord_id, rsn, wom_id in all_primary_rows}
             for member in unmatched_members:
                 stored_rsn, stored_id = stored_primaries.get(member.id, (None, None))
-                candidates = [part.strip() for part in re.split(r"[|/]", member.display_name) if part.strip()][:1]
+                candidates = nickname_rsn_parts(member.display_name)[:1]
                 candidates.extend([getattr(member, "global_name", None), member.name])
                 keys = {sanitize_rsn(name).casefold() for name in candidates if name}
                 if stored_rsn:

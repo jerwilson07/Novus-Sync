@@ -10,6 +10,54 @@ def sanitize_rsn(rsn: str) -> str:
     )
 
 
+def nickname_rsn_segments(value):
+    """Return (RSN, parenthetical annotation) pairs from a Discord display name.
+
+    Parenthetical text is display-only: even embedded separators or nested
+    parentheses never supply account candidates. Malformed parentheses fail closed.
+    """
+    if not isinstance(value, str):
+        return []
+    parts, base, annotations, annotation = [], [], [], []
+    depth = 0
+
+    def finish():
+        rsn = " ".join("".join(base).split())
+        if rsn:
+            parts.append((rsn, " ".join(annotations)))
+        base.clear()
+        annotations.clear()
+
+    for char in value:
+        if depth:
+            annotation.append(char)
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if not depth:
+                    annotations.append("".join(annotation))
+                    annotation.clear()
+        elif char == "(":
+            depth = 1
+            annotation.append(char)
+        elif char == ")":
+            return []
+        elif char in "|/":
+            finish()
+        else:
+            base.append(char)
+    if depth:
+        return []
+    finish()
+    return parts
+
+
+def nickname_rsn_parts(value):
+    """Names outside parentheses, in primary/alt order."""
+    return [rsn for rsn, _annotation in nickname_rsn_segments(value)]
+
+
 def wom_display_rsn(player: dict, fallback: str | None = None) -> str:
     """Return WOM's capitalization-preserving RSN, not its lowercase username.
 

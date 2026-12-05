@@ -17,6 +17,7 @@ from common import (
     WOM_API_KEY, sanitize_rsn, has_non_clan_role, clan_sync_link_rows,
     has_novus_member_role, is_active_novus_member_link,
     find_primary_wom_membership, wom_display_rsn,
+    nickname_rsn_parts, nickname_rsn_segments,
 )
 from rsn_spelling import resolve as resolve_rsn_spelling, save_chat_spelling
 from novus_roles import ROLE_IDS as CANONICAL_ROLE_IDS, TENURE_IDS
@@ -359,9 +360,23 @@ def build_wom_server_nickname(
             key
         )
 
-    return separator.join(
-        parts
-    )
+    # Parentheses are display annotations, not extra linked accounts.
+    # Preserve them for the matching verified RSN, even on case correction,
+    # but never sacrifice a complete verified RSN for an annotation.
+    annotations = {
+        sanitize_rsn(rsn).casefold(): annotation
+        for rsn, annotation in nickname_rsn_segments(current_nickname)
+        if annotation
+    }
+    for index, rsn in enumerate(parts):
+        annotation = annotations.get(sanitize_rsn(rsn).casefold())
+        if annotation:
+            candidate = parts.copy()
+            candidate[index] = f"{rsn} {annotation}"
+            if len(separator.join(candidate)) <= 32:
+                parts = candidate
+
+    return separator.join(parts)
 
 
 
@@ -431,12 +446,12 @@ def nickname_removal_needs_confirmation(
 
     current_alts = {
         normalized(part.strip())
-        for part in re.split(r"\s*[|/]\s*", current_nickname)[1:]
+        for part in nickname_rsn_parts(current_nickname)[1:]
         if part.strip()
     }
     proposed_alts = {
         normalized(part.strip())
-        for part in re.split(r"\s*[|/]\s*", proposed_nickname or "")[1:]
+        for part in nickname_rsn_parts(proposed_nickname)[1:]
         if part.strip()
     }
     missing_keys = {
@@ -458,7 +473,7 @@ def is_case_only_nickname_change(current_name: str | None, proposed_name: str | 
 def nickname_rsn_key(value):
     return "|".join(
         sanitize_rsn(part).casefold()
-        for part in re.split(r"[|/]", value or "")
+        for part in nickname_rsn_parts(value)
         if part.strip()
     )
 
