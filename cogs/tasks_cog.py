@@ -57,16 +57,8 @@ def render_promotion_names(value, guild):
 
 
 def mobile_staff_promotion_embed(embed, guild):
-    rendered = embed.copy()
-    for index, field in enumerate(rendered.fields):
-        if field.name.startswith(("Automatic Discord Tenure Promotions",
-                                  "In-Game Promotions Due Today",
-                                  "Overdue In-Game Promotions",
-                                  "Automatic Discord CA Promotions")):
-            rendered.set_field_at(index, name=field.name,
-                                  value=render_promotion_names(field.value, guild),
-                                  inline=field.inline)
-    return rendered
+    # Keep clickable Discord mentions. The send/edit call disables notifications.
+    return embed.copy()
 
 
 
@@ -4560,7 +4552,7 @@ class TasksCog(commands.Cog):
                     "**Due Today**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention}: "
+                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
                             f"{entry['current_rank']} → "
                             f"{entry['target_rank']}"
                         )
@@ -4574,7 +4566,7 @@ class TasksCog(commands.Cog):
                     "**Overdue Promotions**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention}: "
+                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
                             f"{entry['current_rank']} → "
                             f"{entry['target_rank']} "
                             f"({entry['overdue_days']}d overdue)"
@@ -5042,7 +5034,7 @@ class TasksCog(commands.Cog):
                 "**In-Game Promotions Due Today**\n"
                 + "\n".join(
                     (
-                        f"- {entry['member'].mention}: "
+                        f"- {entry['member'].mention} (`{entry['rsn']}`): "
                         f"{entry['current_rank']} → "
                         f"{entry['target_rank']}"
                     )
@@ -5056,7 +5048,7 @@ class TasksCog(commands.Cog):
                 "**Overdue In-Game Promotions**\n"
                 + "\n".join(
                     (
-                        f"- {entry['member'].mention}: "
+                        f"- {entry['member'].mention} (`{entry['rsn']}`): "
                         f"{entry['current_rank']} → "
                         f"{entry['target_rank']} "
                         f"({entry['overdue_days']}d overdue)"
@@ -5070,8 +5062,7 @@ class TasksCog(commands.Cog):
             sections.append(
                 "**Upcoming In-Game Promotions**\n"
                 + "\n".join(
-                    f"- {entry['member'].mention}: "
-                    + (f"`{entry['rsn']}`: " if entry.get("rsn") else "")
+                    f"- {entry['member'].mention} (`{entry['rsn']}`): "
                     + f"{entry['current_rank']} → {entry['target_rank']}"
                     for entry in upcoming_promotions
                 )
@@ -5258,7 +5249,7 @@ class TasksCog(commands.Cog):
                     "**Due Today**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention}: "
+                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
                             f"{entry['current_rank']} → "
                             f"{entry['target_rank']} today"
                         )
@@ -5272,7 +5263,7 @@ class TasksCog(commands.Cog):
                     "**Overdue**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention}: "
+                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
                             f"{entry['current_rank']} → "
                             f"{entry['target_rank']} "
                             f"({entry['overdue_days']}d overdue)"
@@ -5287,7 +5278,7 @@ class TasksCog(commands.Cog):
                     "**Coming Up (Next 14 Days)**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention}: "
+                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
                             f"{entry['current_rank']} → "
                             f"{entry['target_rank']} on "
                             f"{entry['eligible_at'].date()} "
@@ -6320,7 +6311,7 @@ class TasksCog(commands.Cog):
                     ),
                     value="\n".join(
                         (
-                            f"- {entry['member'].mention}: "
+                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
                             f"{entry['current_rank']} → "
                             f"{entry['target_rank']}"
                         )
@@ -6338,7 +6329,7 @@ class TasksCog(commands.Cog):
                     ),
                     value="\n".join(
                         (
-                            f"- {entry['member'].mention}: "
+                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
                             f"{entry['current_rank']} → "
                             f"{entry['target_rank']} "
                             f"({entry['overdue_days']}d overdue)"
@@ -6513,10 +6504,13 @@ class TasksCog(commands.Cog):
                                 embed.add_field(name=field.name,value=field.value,inline=False)
                             else:
                                 old_value, new_value = field.value, embed.fields[index].value
-                                if prefix == "Automatic Discord Tenure Promotions (":
-                                    old_value = render_promotion_names(old_value, guild)
-                                    new_value = render_promotion_names(new_value, guild)
+                                # For legacy plain-name reports, deduplicate against the
+                                # corresponding new mention without stripping the mention itself.
                                 lines = list(dict.fromkeys(old_value.splitlines()+new_value.splitlines()))
+                                if prefix in ("Automatic Discord Tenure Promotions (", "Automatic Discord CA Promotions ("):
+                                    fresh_lines = new_value.splitlines()
+                                    fresh_labels = {render_promotion_names(line, guild) for line in fresh_lines}
+                                    lines = [line for line in lines if line in fresh_lines or line not in fresh_labels]
                                 embed.set_field_at(index,name=f"{prefix}{len(lines)})",value="\n".join(lines)[:1024],inline=False)
                         if any(f.name != "No Action Needed" for f in embed.fields):
                             for i in reversed(range(len(embed.fields))):
