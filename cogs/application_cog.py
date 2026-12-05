@@ -3049,11 +3049,72 @@ class ApplicationCog(commands.Cog):
         except Exception:
             logger.exception("Trial grant copy revision failed channel=%s",channel_id)
 
+    async def backfill_at_attin_welcome(self,guild):
+        """One requested welcome in At-Attin's existing application; never grant roles."""
+        cid,rid=1578881845234245732,1578881874301034658
+        if getattr(self,"at_attin_welcome_done",False):
+            return
+        channel=guild.get_channel(cid)
+        if (not isinstance(channel,discord.TextChannel) or channel.category_id!=CATEGORY
+                or channel.permissions_for(guild.default_role).view_channel):
+            return
+        async with self.locks.setdefault(cid,asyncio.Lock()):
+            row=get_report(cid)
+            if not row or row[2]!=rid or not row[0] or sanitize_rsn(row[1]).casefold()!="at attin":
+                return
+            report=await channel.fetch_message(rid)
+            if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:
+                return
+            member=await guild.fetch_member(row[0])
+            roles=canonical_role_names(member)
+            if "member" not in roles or "trial member" in roles:
+                logger.info("At-Attin welcome backfill skipped: full membership not confirmed channel=%s",cid)
+                self.at_attin_welcome_done=True
+                return
+            if not channel.permissions_for(member).view_channel:
+                return
+            approval=final_approval(cid,rid)
+            if approval and is_recorded_graduation(cid,rid,row[0],approval[1]):
+                desired=graduation_welcome(row[0],approval[1])
+            else:
+                desired=full_member_welcome(guild,row[0])
+            sent=None
+            if approval and delivered_welcome(cid,rid):
+                try:
+                    candidate=await channel.fetch_message(delivered_welcome(cid,rid))
+                    if candidate.author.id==self.bot.user.id and (candidate.content.startswith(f"<@{row[0]}>") or candidate.content.startswith(f"## Congratulations, <@{row[0]}>!")) and not is_trial_grant_notice(candidate.content,row[0]):
+                        sent=candidate
+                except discord.NotFound:
+                    pass
+            if not sent:
+                async for candidate in channel.history(limit=None,after=report):
+                    if candidate.author.id!=self.bot.user.id or is_trial_grant_notice(candidate.content,row[0]):
+                        continue
+                    if (candidate.content.startswith(f"<@{row[0]}>") and "## Welcome to Novus!" in candidate.content) or candidate.content.startswith(f"## Congratulations, <@{row[0]}>!"):
+                        sent=candidate
+                        break
+            if sent:
+                if sent.content!=desired:
+                    sent=await sent.edit(content=desired,allowed_mentions=discord.AllowedMentions.none())
+            else:
+                sent=await channel.send(desired,reference=report.to_reference(fail_if_not_exists=False),mention_author=False,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
+            confirmed=await channel.fetch_message(sent.id)
+            if confirmed.author.id!=self.bot.user.id or confirmed.content!=desired:
+                raise RuntimeError("At-Attin welcome readback mismatch")
+            if approval:
+                mark_welcome_delivered(cid,rid,confirmed.id)
+            self.at_attin_welcome_done=True
+            logger.info("At-Attin welcome verified channel=%s message=%s",cid,confirmed.id)
+
     @tasks.loop(minutes=5)
     async def recovery_loop(self):
         # Backfill the explicit existing review ticket before other recovery work.
         guild=self.bot.get_guild(GUILD)
         if guild:
+            try:
+                await self.backfill_at_attin_welcome(guild)
+            except Exception:
+                logger.exception("At-Attin welcome backfill failed")
             if not self.trial_grant_copy_checked:
                 await self.revise_trial_grant_copy(guild)
             await self.recover_corrected_applications(guild)
