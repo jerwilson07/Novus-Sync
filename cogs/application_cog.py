@@ -238,6 +238,11 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
         e.set_thumbnail(url=eligibility.thumbnail.url)
     return e
 
+def is_trial_grant_notice(content, applicant_id):
+    lines=content.splitlines()
+    return bool(lines and lines[0] in (f"<@{applicant_id}>",f"<@!{applicant_id}>") and "**trial membership granted**" in content.casefold())
+
+
 def compact_trial_grant_notice(content):
     """Standard short trial grant notice, retaining the original member and deadline."""
     lines=content.splitlines()
@@ -1238,6 +1243,7 @@ class ApplicationCog(commands.Cog):
         self.layout_reconciled = set()
         self.trial_grant_copy_checked = False
         self.gear_display_reconciled = set()
+        self.trial_welcome_verified = set()
         self.recovery_loop.start()
 
     def cog_unload(self):
@@ -1782,14 +1788,6 @@ class ApplicationCog(commands.Cog):
                     if old.author.id==self.bot.user.id and old.content in exact and not old.embeds and not old.attachments and not old.components:
                         await old.delete()
                 except discord.NotFound:pass
-        if offer and offer[5]:
-            try:
-                grant=await channel.fetch_message(offer[5])
-                if grant.author.id==self.bot.user.id and grant.content.startswith(f"<@{offer[0]}>\n") and "**trial membership granted**" in grant.content.casefold():
-                    desired=compact_trial_grant_notice(grant.content)
-                    if desired!=grant.content:
-                        await grant.edit(content=desired,allowed_mentions=discord.AllowedMentions.none())
-            except discord.NotFound:pass
         logger.info("Submitted application cleanup reconciled channel=%s report=%s",channel.id,report_id)
 
     async def update_form_prompt(self, channel, content):
@@ -2418,6 +2416,82 @@ class ApplicationCog(commands.Cog):
                 await notice(interaction,True,"Unable to finish the trial offer. Check the ticket and member role before retrying; confirmed grants will be reconciled.",ephemeral=True)
             return False
 
+    async def ensure_trial_welcome(self,channel,report_id):
+        """Reconcile one applicant-facing welcome against the current authorized trial.
+        This is delivery only: no role, pathway, episode or deadline writes.
+        Caller holds the application channel lock.
+        """
+        from cogs.trial_kc_eligibility_cog import episode
+        row=get_report(channel.id)
+        offer=trial_offer(channel.id,report_id)
+        if (not row or row[2]!=report_id or not offer or offer[0]!=row[0]
+                or offer[4] is None or final_approval(channel.id,report_id)
+                or channel.id==TEST_CHANNEL or channel.guild.id!=GUILD
+                or channel.category_id!=CATEGORY
+                or channel.permissions_for(channel.guild.default_role).view_channel):
+            return
+        did,_,_,_,eid,notice_id=offer
+        member=await channel.guild.fetch_member(did)
+        active=episode(did)
+        if (not is_trial(member) or "member" in canonical_role_names(member)
+                or not active or active["episode_id"]!=eid):
+            return
+        perms=channel.permissions_for(member)
+        if not (perms.view_channel and perms.send_messages):
+            return
+        tc=self.bot.get_cog("TrialKCEligibilityCog")
+        if not tc:return
+        pathway,start,deadline=await tc.trial_timing(channel.guild,member)
+        if pathway not in PATHWAY_NAMES or not start or not deadline or deadline<=datetime.datetime.now(datetime.timezone.utc):
+            return
+        key=(channel.id,report_id,eid,pathway,deadline.isoformat())
+        if key in self.trial_welcome_verified:
+            return
+        report=await channel.fetch_message(report_id)
+        if (report.author.id!=self.bot.user.id or not report.embeds
+                or report.embeds[0].title not in REPORT_TITLES
+                or not form_submission(channel.id,report_id)):
+            return
+        verified_id,rsn=await self.resolve_applicant(channel,allow_auto_verify=False)
+        if verified_id!=did or not rsn or sanitize_rsn(rsn).casefold()!=sanitize_rsn(row[1]).casefold():
+            return
+        text=compact_trial_grant_notice(f"<@{did}>\n**Trial Membership Granted**\n**Pathway:** {PATHWAY_NAMES[pathway]}\n**Deadline:** <t:{int(deadline.timestamp())}:D>")
+        sent=None
+        if notice_id:
+            try:
+                candidate=await channel.fetch_message(notice_id)
+                if candidate.author.id==self.bot.user.id and is_trial_grant_notice(candidate.content,did):
+                    sent=candidate
+            except discord.NotFound:
+                pass
+        if not sent:
+            # Recover an earlier delivery even when its wording, pathway or
+            # deadline differs. Do not send a duplicate on restart.
+            async for candidate in channel.history(limit=None,after=report):
+                if candidate.author.id==self.bot.user.id and is_trial_grant_notice(candidate.content,did):
+                    sent=candidate
+                    break
+        if sent:
+            if sent.content!=text:
+                sent=await sent.edit(content=text,allowed_mentions=discord.AllowedMentions.none())
+        else:
+            # Recheck membership before a missing welcome is delivered.
+            live=await channel.guild.fetch_member(did)
+            current=episode(did)
+            if (not is_trial(live) or "member" in canonical_role_names(live)
+                    or not current or current["episode_id"]!=eid
+                    or final_approval(channel.id,report_id)):
+                return
+            sent=await channel.send(text,allowed_mentions=discord.AllowedMentions(users=[live],roles=False,everyone=False,replied_user=False))
+        confirmed=await channel.fetch_message(sent.id)
+        if confirmed.author.id!=self.bot.user.id or confirmed.content!=text:
+            raise RuntimeError("Trial welcome readback mismatch")
+        with closing(db()) as conn,conn:
+            conn.execute("UPDATE application_trial_offers SET notice_id=? WHERE channel_id=? AND report_id=? AND episode_id=?",
+                         (confirmed.id,channel.id,report_id,eid))
+        self.trial_welcome_verified.add(key)
+        logger.info("Trial welcome verified channel=%s report=%s applicant=%s episode=%s pathway=%s notice=%s",channel.id,report_id,did,eid,pathway,confirmed.id)
+
     async def finish_trial_offer(self,channel,report_id):
         # Recovery never grants a role. Only reconcile a staff-authorized,
         # read-back confirmed role, and never restart an old trial.
@@ -2458,24 +2532,7 @@ class ApplicationCog(commands.Cog):
         reviewer=gear_reviewer(channel.id,report_id)
         await self.edit_application_report(report,card,content=None,view=ApplicationView(self,row[1],verified=bool(reviewer),submitted=True,separate_prompt=bool(get_form_prompt(channel.id)),trial=True))
         await self.clean_submitted_ticket(channel,report_id)
-        if notice_id:
-            return
-        deadline=trial_deadline(datetime.datetime.fromisoformat(episode["started_at"]),pathway)
-        requirements=TRIAL_REQUIREMENTS
-        legacy_text=f"<@{did}>\n**Trial membership granted**\n**Pathway:** {TRIAL_OFFER_PATHWAYS[pathway]}\n**Deadline:** <t:{int(deadline.timestamp())}:D>\n{requirements[pathway]}\nVisit <#1544747251983843349> for trial progress and next steps. Gear requirements still need to be verified before full membership."
-        text=compact_trial_grant_notice(legacy_text)
-        sent=None
-        async for candidate in channel.history(limit=None,after=report):
-            if candidate.author.id==self.bot.user.id and compact_trial_grant_notice(candidate.content)==text:
-                sent=candidate
-                if candidate.content != text:
-                    sent=await candidate.edit(content=text,allowed_mentions=discord.AllowedMentions.none())
-                break
-        if not sent:
-            sent=await channel.send(text,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False))
-        with closing(db()) as conn,conn:
-            conn.execute("UPDATE application_trial_offers SET notice_id=? WHERE channel_id=? AND report_id=?",(sent.id,channel.id,report_id))
-        logger.info("Application trial granted channel=%s report=%s applicant=%s episode=%s pathway=%s notice=%s",channel.id,report_id,did,episode_id,pathway,sent.id)
+        await self.ensure_trial_welcome(channel,report_id)
 
     async def confirm_approval(self, interaction, *, report_id=None):
         channel = interaction.channel
@@ -2951,6 +3008,7 @@ class ApplicationCog(commands.Cog):
                         report=await channel.fetch_message(rid)
                         if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:
                             continue
+                        await self.ensure_trial_welcome(channel,rid)
                         await self.clean_submitted_ticket(channel,rid)
                         report=await channel.fetch_message(rid)
                         if public_report(report.embeds[0]):
