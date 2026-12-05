@@ -32,48 +32,34 @@ REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
 
 
 def compact_rpp_report(content):
-    """Compact only RPP member blocks, preserving original KC, dates and eligibility links."""
-    lines=content.split("\n")
+    """Keep each RPP boss row, omit redundant totals and apply the 5 KC CG rule."""
+    lines=[]
     in_rpp=False
-    i=0
-    while i<len(lines):
-        line=lines[i]
+    ca_counts={"Mad Angel":3,"Whisperer":1,"Corrupted Gauntlet":2,"Yama":2}
+    for line in content.split("\n"):
         if line.startswith("### "):
             in_rpp=line.strip()=="### Raid Prep Program"
-        if not in_rpp or not re.match(r"^\*\*<@!?\d+>\*\*",line):
-            i+=1
+        elif line.startswith("## "):
+            in_rpp=False
+        if not in_rpp:
+            lines.append(line)
             continue
-        end=i+1
-        while end<len(lines) and lines[end].strip() and not lines[end].startswith(("## ","### ")):
-            end+=1
-        block=lines[i+1:end]
-        summary=next((x for x in block if "RuneProfile CA data unverified" in x or re.search(r"\*\*\d+/\d+ required CAs(?: \(partial\))?\*\*",x)),None)
-        if not summary:
-            i=end
+        if (line.startswith("**KC benchmarks:**") or
+            re.fullmatch(r"\*\*\d+/\d+ required CAs(?: \(partial\))?\*\*",line)
+            or "RuneProfile CA data unverified" in line):
             continue
-        ca_match=re.search(r"\*\*(\d+/\d+) required CAs( \(partial\))?\*\*",summary)
-        ca_label=(ca_match.group(1)+(" confirmed" if ca_match.group(2) else "")) if ca_match else "Unverified"
-        boss_rows=[]
-        kc_met=0
-        for value in block:
-            match=re.fullmatch(r"(\S+) (.+?): (\d+|\?)/(\d+)(?:-(\d+))? KC(?: • (\d+|\?)/(\d+) CAs)?",value)
-            if match:
-                icon,name,kc,low,high,ca_done,ca_total=match.groups()
-                target=low+("-"+high if high else "")
-                if kc.isdigit() and int(kc)>=int(high or low):
-                    kc_met+=1
-                tail=f" • {ca_done}/{ca_total} CAs" if ca_done is not None and ca_match else ""
-                boss_rows.append((value,f"{icon} {name}: {kc}/{target}{tail}"))
-        if len(boss_rows)!=8:
-            i=end
-            continue
-        # Do not claim the benchmark count if all KC is missing.
-        kc_label=f"{kc_met}/8" if any(re.search(r": \d+/",row[0]) for row in boss_rows) else "Unverified"
-        if any(re.search(r": \?/",row[0]) for row in boss_rows) and kc_label!="Unverified":
-            kc_label+=" confirmed"
-        replacements=dict(boss_rows)
-        lines[i+1:end]=[f"**KC benchmarks:** {kc_label} • **CAs:** {ca_label}" if x==summary else replacements.get(x,x) for x in block]
-        i=end
+        match=re.fullmatch(r"(\S+) (.+?): (\d+|\?)/(\d+)(?:[-–](\d+))?(?: KC)?(?: • (\d+|\?)/(\d+) CAs)?",line)
+        if match:
+            icon,name,kc,low,high,ca_done,ca_total=match.groups()
+            if name=="Corrupted Gauntlet" and low=="5" and high=="10":
+                high=None
+                icon=rpp_benchmark_icon(int(kc) if kc.isdigit() else None,5,5)
+            target=low+("-"+high if high else "")
+            tail=f" • {ca_done}/{ca_total} CAs" if ca_done is not None else ""
+            if not tail and name in ca_counts:
+                tail=f" • ?/{ca_counts[name]} CAs"
+            line=f"{icon} {name}: {kc}/{target}{tail}"
+        lines.append(line)
     return "\n".join(lines)
 
 
