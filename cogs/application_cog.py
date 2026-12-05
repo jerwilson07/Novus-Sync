@@ -155,6 +155,11 @@ def save_report(channel_id, applicant_id, rsn, message_id):
 def compact_eligibility(embed):
     """Display-only cleanup, consistently applied to saved and fresh reviews."""
     embed = embed.copy()
+    footer = embed.footer.text or ""
+    if footer == "Novus Sync - Eligibility Review":
+        embed.remove_footer()
+    elif footer.startswith("Novus Sync - Eligibility Review | WOM: "):
+        embed.set_footer(text=footer.removeprefix("Novus Sync - Eligibility Review | "))
     if embed.description and any(line.startswith("**Applicant:** <@") for line in embed.description.splitlines()):
         embed.description = "\n".join(line for line in embed.description.splitlines() if not line.startswith("**RSN:** ")).strip()
     rpp_progress_lines = []
@@ -339,8 +344,7 @@ def space_application_embeds(eligibility, details):
             lines=[line for line in field.value.splitlines() if line.strip() and line.strip()!="Saved WOM snapshot • update unconfirmed."]
             dated=[line for line in lines if line.startswith("WOM: ")]
             if dated and dated[0] not in ("WOM: Unavailable","WOM: Unknown"):
-                base=(eligibility.footer.text or "Novus Sync - Eligibility Review").split(" | WOM:",1)[0]
-                eligibility.set_footer(text=base+" | "+dated[0],icon_url=eligibility.footer.icon_url)
+                eligibility.set_footer(text=dated[0])
                 lines=[line for line in lines if line not in dated]
             if lines:
                 eligibility.set_field_at(i,name=field.name,value="\n".join(lines),inline=False)
@@ -786,7 +790,6 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
             embed.add_field(name="Mentor / Proof Review",value="Staff must confirm the required proof and mentor review before approving.",inline=False)
         embed.add_field(name="Application Status",value="▫️ Staff approval pending",inline=False)
         if logo_url:embed.set_thumbnail(url=logo_url)
-        embed.set_footer(text="Novus Sync - Eligibility Review")
         return active_trial_card(embed, trial)
     has_payload = bool(payload)
     payload = payload or {}
@@ -897,7 +900,6 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
             timestamp = "Unknown"
     else:
         timestamp = "Unavailable"
-    footer = "Novus Sync - Eligibility Review"
     data_status = [f"WOM: {timestamp}"]
     if test:
         data_status.append("Staff test")
@@ -907,7 +909,6 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         data_status.append("N/A = unranked or unavailable.")
     if data_status:
         embed.add_field(name="Data Status", value="\n".join(data_status), inline=False)
-    embed.set_footer(text=footer)
     return active_trial_card(space_application_embeds(embed, [])[0], trial)
 
 def report_has_no_raid_data(message):
