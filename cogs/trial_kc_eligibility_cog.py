@@ -42,7 +42,7 @@ def trial_pathway_advice(payload):
     raid_text = (f"{total:,}" if len(observed) == len(RAIDS) else f"At least {total:,}") if observed else "Unverified"
     ca, guide = applicant_ca_context(values, payload.get("runeprofile"))
     ca_line = ca.splitlines()[0]
-    summary = f"**Raid KC:** {raid_text}\\n{ca_line}"
+    summary = f"**Raid KC:** {raid_text}\n{ca_line}"
     if qualified:
         return summary, f"{check()} Direct-entry KC requirements met ({qualified}). Review full membership eligibility."
     return summary, guide.splitlines()[0]
@@ -297,14 +297,14 @@ class TrialKCEligibilityCog(commands.Cog):
         # The selected pathway is already saved. External lookup failures or
         # recommendations never change it, grant full membership, or block it.
         embed = discord.Embed(title="✦ Novus | Trial Pathway Assigned",
-            description=f"{check()} {member.mention}\\n**Pathway:** {pathway.name}",
+            description=f"{check()} {member.mention}\n**Pathway:** {pathway.name}",
             color=discord.Color.green())
         if converted:
-            embed.description += "\\nFull membership roles replaced with Trial Member."
+            embed.description += "\nFull membership roles replaced with Trial Member."
         try:
             _, _, deadline = await self.trial_timing(guild,member)
             if deadline:
-                embed.description += f"\\n**Deadline:** <t:{int(deadline.timestamp())}:D>"
+                embed.description += f"\n**Deadline:** <t:{int(deadline.timestamp())}:D>"
         except Exception:
             logger.exception("Trial deadline readback unavailable member=%s",member.id)
         try:
