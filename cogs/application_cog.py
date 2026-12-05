@@ -15,7 +15,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 import discord
 from novus_logging import check, notice, LoggedView, STATUS_X, STATUS_WARNING
-from cogs.ticket_access_cog import MEE6_ID, ticket_open_state, ticket_controls
+from cogs.ticket_access_cog import MEE6_ID, ticket_open_state, ticket_controls, ticket_control_label
 from cogs.ticket_introduction import metadata, slug, ticket_name
 from discord.ext import commands, tasks
 
@@ -3473,10 +3473,41 @@ class ApplicationCog(commands.Cog):
                     return await notice(interaction, True, "Applicant RSN could not be verified. Ask the applicant to use /rsn or review the saved link.", ephemeral=True)
                 if not native_review_ticket(fresh):
                     opening = await application_ticket_opening(fresh)
-                    if not opening or not ticket_open_state(opening):
-                        logger.warning("Application refresh ticket gate channel=%s opening=%s controls=%s",fresh.id,getattr(opening,"id",None),
-                                       {name:getattr(item,"disabled",None) for name,item in ticket_controls(opening).items()} if opening else {})
-                        return await notice(interaction, True, "This application ticket is not confirmed open.", ephemeral=True)
+                    if opening and not ticket_open_state(opening):
+                        return await notice(interaction, True, "This application ticket is closed or its controls are inconsistent.", ephemeral=True)
+                    if not opening:
+                        # Stats-only refresh of an already approved, active trial.
+                        # Do not rely on historical ticket-bot controls if the
+                        # saved report, applicant, current link and access agree.
+                        # Never use this fallback for role grants or RSN changes.
+                        offer=trial_offer(fresh.id,row[2])
+                        member=await fresh.guild.fetch_member(applicant_id)
+                        report=await fresh.fetch_message(row[2])
+                        perms=fresh.permissions_for(member)
+                        same_rsn=sanitize_rsn(current_rsn).casefold()==sanitize_rsn(row[1]).casefold()
+                        allowed=(fresh.category_id==CATEGORY and fresh.guild.id==GUILD
+                                 and not fresh.permissions_for(fresh.guild.default_role).view_channel
+                                 and perms.view_channel and perms.send_messages
+                                 and same_rsn and is_trial(member)
+                                 and "member" not in canonical_role_names(member)
+                                 and offer and offer[0]==applicant_id and offer[4] is not None
+                                 and form_submission(fresh.id,row[2])
+                                 and report.author.id==self.bot.user.id
+                                 and report.embeds and report.embeds[0].title in REPORT_TITLES)
+                        if not allowed:
+                            logger.warning("Application refresh ticket gate channel=%s opening unavailable; active trial fallback not verified",fresh.id)
+                            return await notice(interaction, True, "This application ticket is not confirmed open.", ephemeral=True)
+                        # Even when the opening card belongs to a customized
+                        # ticket bot, an explicit enabled Reopen is a veto.
+                        async for candidate in fresh.history(limit=30,oldest_first=True):
+                            if (candidate.created_at-fresh.created_at).total_seconds()>600:
+                                break
+                            if not candidate.author.bot:
+                                continue
+                            controls={ticket_control_label(item):item for action in candidate.components for item in action.children}
+                            if {"close","delete","reopen"}<=controls.keys() and (getattr(controls["close"],"disabled",True) or not getattr(controls["reopen"],"disabled",False)):
+                                return await notice(interaction, True, "This application ticket appears closed.", ephemeral=True)
+                        logger.info("Application refresh verified active trial fallback channel=%s report=%s",fresh.id,row[2])
                 channel, rsn = fresh, current_rsn
             self.cooldowns[channel.id] = time.monotonic()
             updated, error = await self.refresh_report_identity(channel, row, rsn)
