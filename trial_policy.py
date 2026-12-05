@@ -42,7 +42,7 @@ def trial_deadline(started,pathway):
 
 TRIAL_REQUIREMENTS = {
     "kc": f"Meet direct-entry KC requirements within {TRIAL_MONTHS} month.\n{KC_GUIDANCE}",
-    "rpp": f"Complete RPP within {TRIAL_MONTHS} month, including proof.\n{RPP_GUIDANCE} • {KC_GUIDANCE}",
+    "rpp": f"Complete RPP within {TRIAL_MONTHS} month by meeting the required KC and Combat Achievements.\n{RPP_GUIDANCE} • {KC_GUIDANCE}",
     "raidtrial": f"Obtain {REQUIRED_VOUCHES} unique member vouches within {RAID_TRIAL_DAYS//7} weeks.\n{RAID_GUIDANCE}",
 }
 

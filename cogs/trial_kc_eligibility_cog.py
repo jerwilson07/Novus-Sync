@@ -80,7 +80,7 @@ def initialize():
             week TEXT PRIMARY KEY, checked_at TEXT NOT NULL)""")
 
 def rpp_benchmark_icon(kc, minimum, upper):
-    """Status of KC benchmark only; mentor and CA evidence remain separate."""
+    """Status of KC benchmark only; CA evidence remains separate."""
     if type(kc) is not int or kc < 0:
         return STATUS_WARNING
     if kc >= upper:
@@ -946,10 +946,10 @@ class TrialKCEligibilityCog(commands.Cog):
                     lines=[f"{check()} {name}" for _,name in new]
                     if deadline:
                         lines.append(f"Trial deadline: <t:{int(deadline.timestamp())}:D>")
-                    lines.append("Submit remaining proof in your Raid Prep Word document. Mentor/staff review required.\n"+RPP_GUIDANCE)
+                    lines.append("Complete the remaining KC and CA requirements.\n"+RPP_GUIDANCE)
                     title="✦ Novus RPP • Progress Update"
                     if any(k=="review" for k,_ in new):
-                        title="✦ Novus RPP • Ready for Mentor Review"
+                        title="✦ Novus RPP • Ready for Staff Review"
                     embed=discord.Embed(title=title,description=f"{live.mention} • **{len(completed)}/{progress['ca_total']} required CAs**\n\n"+"\n".join(lines),color=discord.Color.green())
                     embed.set_footer(text=prefix+",".join(k for k,_ in new))
                     msg=await hub.send(content=live.mention,embed=embed,allowed_mentions=discord.AllowedMentions(users=[live],roles=False,everyone=False,replied_user=False))

@@ -21,7 +21,7 @@ from discord.ext import commands, tasks
 
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
-from rpp_progress import RPP_KC, rpp_progress
+from rpp_progress import RPP_KC, rpp_progress, rpp_complete
 from cogs.vouches_cog import get_vouches, add_vouch_feedback, is_trial, active_vouch_window
 from trial_policy import kc_qualification, RAIDS, EXTRAS, STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, RAID_TRIAL_DAYS, TRIAL_MONTHS, PATHWAY_NAMES, TRIAL_REQUIREMENTS, KC_GUIDANCE, RPP_GUIDANCE, STAFF_RAID_GUIDANCE, applicant_guidance, pathway_guidance
 
@@ -704,7 +704,7 @@ def applicant_ca_context(values, evidence):
     elif observed_raid and remaining<=20:
         guide="**Suggested:** KC pathway" if raid_known and cape_known else "**Consider:** KC pathway (verify missing KC)"
     elif rpp_complete:
-        guide="**Suggested:** RPP (automated benchmarks met; proof and staff approval required)"
+        guide="**Suggested:** RPP (KC and CAs met)"
     elif rpp_progressed and known==len(progress["kc"]) and observed_raid and kc_remaining<remaining and (not advanced_ca or not (raid_total or trial_bosses or cape)):
         guide="**Consider:** RPP (existing progress)"
     elif (advanced_ca and (raid_total>0 or trial_bosses or cape)) or (raid_total>0 and trial_bosses) or repeated_capes:
@@ -750,7 +750,39 @@ def active_trial_card(card, trial):
     card.description="\n".join(lines)
     for i in reversed(range(len(card.fields))):
         field=card.fields[i]
-        if field.name=="Pathway Assessment":
+        if field.name=="Mentor / Proof Review":
+            card.remove_field(i)
+        elif field.name=="Trial Member Graduation":
+            pathway=trial["pathway"]
+            if trial.get("summary"):
+                value=trial["summary"]
+            elif pathway=="kc":
+                thresholds=[line for line in field.value.splitlines()
+                            if line.startswith(("**200+ total raid KC:**","**100+ KC + Inferno/Colosseum:**"))]
+                value=f"{check()} **KC Progression assigned**"
+                if thresholds:
+                    value+="\n"+"\n".join(thresholds)
+                else:
+                    value+="\nKC eligibility not yet verified."
+            elif pathway=="raidtrial":
+                count=trial.get("count")
+                value=f"{check()} **Raid Trial assigned**\n"+(f"{count}/{REQUIRED_VOUCHES} unique vouches" if count is not None else "Vouch progress unverified")
+            else:
+                progress=trial.get("rpp_progress")
+                value=f"{check()} **Raid Prep Program assigned**"
+                if progress:
+                    ca=progress["ca"]
+                    kc=progress["kc"]
+                    ca_done=sum(t["status"]=="complete" for t in ca)
+                    kc_done=sum(t["status"]=="baseline_met" for t in kc)
+                    ca_unknown=sum(t["status"] not in ("complete","incomplete") for t in ca)
+                    kc_unknown=sum(t["status"]=="unverified" for t in kc)
+                    value+=f"\n**KC:** {kc_done}/{len(kc)} benchmarks met"+(f" • {kc_unknown} unverified" if kc_unknown else "")
+                    value+=f"\n**CAs:** {ca_done}/{len(ca)} complete"+(f" • {ca_unknown} unverified" if ca_unknown else "")
+                else:
+                    value+="\nKC and CA progress unverified."
+            card.set_field_at(i,name=field.name,value=value,inline=False)
+        elif field.name=="Pathway Assessment":
             progress=[line for line in field.value.splitlines() if line.startswith(("**RPP CAs:**","**RPP KC:**"))] if trial["pathway"]=="rpp" else []
             if progress:
                 card.set_field_at(i,name="RPP Progress",value="\n".join(progress),inline=False)
@@ -784,8 +816,6 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     if not test and graduation_ready(trial):
         embed=discord.Embed(title=REPORT_TITLE,description=f"**Applicant:** <@{applicant_id}>\n**Current role:** Trial Member",color=discord.Color.green())
         embed.add_field(name="Trial Member Graduation",value=trial["summary"],inline=False)
-        if trial["approval_pathway"]=="rpp":
-            embed.add_field(name="Mentor / Proof Review",value="Staff must confirm the required proof and mentor review before approving.",inline=False)
         embed.add_field(name="Application Status",value="▫️ Staff approval pending",inline=False)
         if logo_url:embed.set_thumbnail(url=logo_url)
         return active_trial_card(embed, trial)
@@ -859,7 +889,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
             f"**Raid Trial:** {vouches}\n"
             f"**200+ total raid KC:** {pathway_status(standard, incomplete)}\n"
             f"**100+ KC + Inferno/Colosseum:** {pathway_status(alternative, incomplete or special_unknown)}\n"
-            "**Raid Prep Program:** Staff confirmation required"
+            "**Raid Prep Program:** KC and CA requirements"
         )
         if trial["legacy"]:
             graduation += "\n-# Existing vouch records: staff must confirm they apply to this trial."
@@ -1166,7 +1196,7 @@ class ApprovalChoice(discord.ui.View):
         self.origin = origin
         if graduation:
             self.choose.options=[o for o in self.choose.options if o.value==graduation]
-            if graduation=="rpp":self.choose.options[0].label="RPP proof and mentor review confirmed"
+            if graduation=="rpp":self.choose.options[0].label="RPP KC and CAs completed"
 
     async def dismiss_prompt(self):
         try:
@@ -1434,7 +1464,7 @@ class ApplicationCog(commands.Cog):
             return None
 
     async def graduation_evidence(self,guild,member,*,fresh=False):
-        """Current assigned episode, positive evidence only; RPP proof remains manual."""
+        """Current assigned episode; RPP uses KC and CA evidence."""
         tc=self.bot.get_cog("TrialKCEligibilityCog")
         if not tc or not is_trial(member):return None
         from cogs.trial_kc_eligibility_cog import episode
@@ -1468,7 +1498,8 @@ class ApplicationCog(commands.Cog):
                     progress=await tc.rpp_member_progress(payload)
                     ca=progress.get("ca") or []
                     kc=progress.get("kc") or []
-                    if ca and kc and len(ca)==progress.get("ca_total") and all(t["status"]=="complete" for t in ca) and all(t["status"]=="baseline_met" for t in kc):
+                    result["rpp_progress"]=progress
+                    if rpp_complete(progress):
                         result.update(approval_pathway="rpp",summary=f"{check()} **RPP benchmarks met**\n{len(ca)}/{len(ca)} required CAs • {len(kc)}/{len(kc)} KC benchmarks")
             current=episode(member.id)
             if not current or current["episode_id"]!=eid:return None
@@ -2519,6 +2550,8 @@ class ApplicationCog(commands.Cog):
                     if current_id != applicant_id or not current_rsn or sanitize_rsn(current_rsn).casefold() != sanitize_rsn(rsn).casefold():
                         await notice(interaction, True, "Applicant or RSN no longer matches this report. Use manual staff review.", ephemeral=True)
                         return
+                    if pathway == "rpp" and not graduating:
+                        return await notice(interaction, True, "The assigned RPP must have all required KC and CAs verified before approval.", ephemeral=True)
                     if pathway == "raidtrial":
                         if not is_trial(member):
                             await notice(interaction, True, "The Raid Trial pathway requires a current Trial Member. Choose another completed pathway.", ephemeral=True)
@@ -3359,7 +3392,7 @@ class ApplicationCog(commands.Cog):
             return None, note or "WOM unavailable. Existing report retained."
         # A correction must never inherit the old account's KC or CA data.
         reviewer = gear_reviewer(channel.id, report_id)
-        trial = await self.trial_context(channel, applicant_id, fresh=changed)
+        trial = await self.trial_context(channel, applicant_id, fresh=True)
         graduation = trial["approval_pathway"] if graduation_ready(trial) else False
         submitted = bool(form_submission(channel.id, report_id))
         eligibility = report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=(channel.guild.icon or self.bot.user.display_avatar).url, applicant_id=applicant_id)

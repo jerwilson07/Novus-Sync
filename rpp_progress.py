@@ -1,7 +1,6 @@
 """RPP progress evidence from the published Novus requirements.
-Final raid stage is KC-based; clan teams and voice chat are encouraged,
-not mandatory proof. Other boss objectives still require mentor/recorded
-proof and staff approval.
+All RPP benchmarks are KC and Combat Achievements based.
+Final membership approval remains with staff.
 """
 RPP_CA = (
     (651, "Dancing Queen", "The Mad Angel"),
@@ -24,14 +23,7 @@ RPP_KC = (
     ("ToB", "theatre_of_blood", 5, 5),
     ("Expert ToA", "tombs_of_amascut_expert", 10, 10),
 )
-MANUAL_PROOF = (
-    "Whisperer: block volleys and avoid tentacles outside enrage",
-    "Whisperer: no volley or tentacle damage during enrage in separate KC",
-    "Leviathan: no shadow barrage until after first melee attack cycle",
-    "Leviathan: five stacked boulders and no final explosion damage",
-    "Leviathan: full lightning phase skip",
-    "Corrupted Gauntlet: demonstrate 5:1 method",
-)
+MANUAL_PROOF = ()
 
 def ca_progress(payload):
     rows = payload.get("data",[]) if isinstance(payload,dict) else []
@@ -67,3 +59,11 @@ def rpp_progress(values, payload):
             "ca_total":len(ca),"ca":ca,"kc":kc,
             "manual_proof_required":list(MANUAL_PROOF),
             "staff_approval_required":True}
+
+
+def rpp_complete(progress):
+    ca=progress.get("ca",[])
+    kc=progress.get("kc",[])
+    return (len(ca)==len(RPP_CA) and len(kc)==len(RPP_KC)
+            and all(t["status"]=="complete" for t in ca)
+            and all(t["status"]=="baseline_met" for t in kc))

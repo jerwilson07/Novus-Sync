@@ -1,5 +1,5 @@
 import unittest
-from rpp_progress import RPP_CA, ca_progress, rpp_progress
+from rpp_progress import RPP_CA, RPP_KC, ca_progress, rpp_progress, rpp_complete
 
 class RPPTests(unittest.TestCase):
     def test_exact_task_ids_and_identity(self):
@@ -7,7 +7,7 @@ class RPPTests(unittest.TestCase):
         result=rpp_progress({},{"data":tasks})
         self.assertEqual(result["ca_completed"],8)
         self.assertTrue(result["staff_approval_required"])
-        self.assertTrue(result["manual_proof_required"])
+        self.assertFalse(result["manual_proof_required"])
         tasks[0]["monster"]="Wrong"
         self.assertEqual(ca_progress({"data":tasks})[0]["status"],"unverified")
         tasks[1]["exempt"]=True
@@ -19,7 +19,7 @@ class RPPTests(unittest.TestCase):
             self.assertEqual(stage["status"],"baseline_met")
         self.assertFalse(any(item.startswith("Raids:") for item in result["manual_proof_required"]))
         self.assertTrue(result["staff_approval_required"])
-        self.assertEqual(len(result["manual_proof_required"]),6)
+        self.assertEqual(len(result["manual_proof_required"]),0)
 
     def test_missing_and_range_are_not_automatic_passes(self):
         result=rpp_progress({"the_corrupted_gauntlet":7},None)
@@ -30,6 +30,14 @@ class RPPTests(unittest.TestCase):
         self.assertEqual(rpp_progress({"the_corrupted_gauntlet":5},None)["kc"][3]["status"],"baseline_met")
         self.assertEqual(rpp_progress({"the_corrupted_gauntlet":4},None)["kc"][3]["status"],"below_baseline")
         self.assertEqual(rpp_progress({"the_corrupted_gauntlet":10},None)["kc"][3]["status"],"baseline_met")
+
+    def test_rpp_completion_requires_all_kc_and_cas_not_video_proof(self):
+        tasks=[{"index":i,"name":n,"monster":m,"completed":True,"exempt":False} for i,n,m in RPP_CA]
+        values={key:low for _,key,low,_ in RPP_KC}
+        self.assertTrue(rpp_complete(rpp_progress(values,{"data":tasks})))
+        self.assertFalse(rpp_complete(rpp_progress(values,None)))
+        values["the_corrupted_gauntlet"]=4
+        self.assertFalse(rpp_complete(rpp_progress(values,{"data":tasks})))
 
 if __name__=="__main__":
     unittest.main()

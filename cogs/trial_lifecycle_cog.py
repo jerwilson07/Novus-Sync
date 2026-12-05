@@ -48,9 +48,9 @@ def personalized_instruction(pathway,line,ready,due,count=None):
         return (f"\n**{count}/{REQUIRED_VOUCHES} required vouches received.** You need **{remaining} more {word}** to fulfill your Raid Trial requirements."+action+"\nOnce complete, apply for staff review. `!trial` Guide • `/vouch` Member vouches.",False)
     if pathway=="rpp" and ready:
         if line and "Automated RPP benchmarks met" in line:
-            return ("\n"+check()+" Automated RPP benchmarks met. Submit mentor/recorded proof for staff review. `/rpp` My progress • `!trial` Requirements.",True)
+            return ("\n"+check()+" RPP KC and CA requirements met. Use your application for final staff approval. `/rpp` My progress • `!trial` Requirements.",True)
         if line and "Standard KC requirements met" in line:
-            return ("\n"+check()+" Standard KC requirements are met. You may apply for alternate-pathway consideration; RPP itself still requires mentor/recorded proof.",True)
+            return ("\n"+check()+" Standard KC requirements are met. You may apply for alternate-pathway consideration; RPP remains a separate KC and CA pathway.",True)
     if ready:
         return ("\n"+check()+" Your progress is ready for staff review. Use the existing application to continue.",True)
     if pathway=="kc" and line:
@@ -73,8 +73,8 @@ def personalized_instruction(pathway,line,ready,due,count=None):
             elif int(kc)<int(low):
                 details.append(f"{boss}: {int(low)-int(kc)} more KC to minimum")
             elif high and int(kc)<int(high):
-                details.append(f"{boss}: {kc}/{low}-{high} KC (mentor review)")
-        return ("\n"+"\n".join(details)+"\nMentor/recorded proof is still required. Use `/rpp` for your progress and `!trial` for requirements."+(" Contact staff about an extension." if due else ""),False)
+                details.append(f"{boss}: {kc}/{low}-{high} KC")
+        return ("\n"+"\n".join(details)+"\nUse `/rpp` for your progress and `!trial` for requirements."+(" Contact staff about an extension." if due else ""),False)
     return ("\n"+STATUS_WARNING+" Current progress could not be verified. Staff will review your progress and contact you about next steps.",False)
 
 def midpoint_due(pathway,start,deadline,now):

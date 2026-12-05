@@ -70,7 +70,7 @@ def format_trial_report_resources(content):
         stripped=line.strip()
         if re.fullmatch(r"-#\s+\d+ active trials?\s+•\s+\d+ ready for staff review",stripped):
             continue
-        if stripped=="Mentor / recorded proof still required.":
+        if stripped in ("Mentor / recorded proof still required.","Mentor/recorded proof required for staff review."):
             continue
         if stripped in (VOUCH_GUIDE_LINK,"-# "+VOUCH_GUIDE_LINK):
             continue
@@ -156,7 +156,7 @@ def kc_eligibility_text(pathway,payload,now):
     return f"**KC requirements met** ({qualification})\n{REVIEW_LINK}"
 
 def rpp_review_text(progress,payload,now):
-    """Automated benchmarks only; mentor evidence must still be reviewed."""
+    """Verified KC and CA benchmarks; final approval remains with staff."""
     ca=progress.get("ca",[])
     kc=progress.get("kc",[])
     if not fresh(payload,now) or not ca or not kc:
@@ -165,7 +165,7 @@ def rpp_review_text(progress,payload,now):
         return None
     if not all(t["status"]=="baseline_met" for t in kc):
         return None
-    return f"**Automated RPP benchmarks met**\n{REVIEW_LINK} with mentor/recorded proof."
+    return f"**Automated RPP benchmarks met**\n{REVIEW_LINK}"
 
 def raidtrial_review_text(vouch_count):
     if vouch_count>=REQUIRED_VOUCHES:
@@ -196,7 +196,7 @@ def place_membership_links(content):
                 if line.startswith(link):
                     line=line[len(link):].strip()
                     if line=="with mentor/recorded proof.":
-                        line="Mentor/recorded proof required for staff review."
+                        line=""
                     elif line=="for alternate pathway consideration.":
                         line="Staff review for alternate pathway consideration."
                 elif link in line:
