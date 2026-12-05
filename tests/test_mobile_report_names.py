@@ -7,15 +7,15 @@ from cogs.council_analytics_cog import monthly_pvm_card
 
 
 class MobileReportNamesTests(unittest.TestCase):
-    def test_staff_copy_keeps_raw_mentions_for_tracking(self):
+    def test_staff_copy_preserves_clickable_mentions(self):
         guild = Mock()
         guild.get_member.return_value = SimpleNamespace(display_name="Vecs")
         embed = discord.Embed()
         embed.add_field(name="Automatic Discord CA Promotions (1)",
                         value="<@123456789012345678> → **Master CA** (awarded)")
         shown = mobile_staff_promotion_embed(embed, guild)
-        self.assertIn("Vecs", shown.fields[0].value)
-        self.assertNotIn("<@", shown.fields[0].value)
+        self.assertIn("<@123456789012345678>", shown.fields[0].value)
+        self.assertEqual(shown.fields[0].value, embed.fields[0].value)
         self.assertIn("<@123456789012345678>", embed.fields[0].value)
 
     def test_leaderboard_uses_nickname_and_fallback(self):
