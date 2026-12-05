@@ -14,17 +14,38 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from novus_roles import ROLE_IDS, TRIAL_HUB_ID
+from novus_roles import ROLE_IDS, TRIAL_HUB_ID, canonical_role_names
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress
 from novus_logging import check, notice, STATUS_X, STATUS_WARNING
-from cogs.application_cog import GUILD, CATEGORY, TEST_CHANNEL, RAIDS, EXTRAS, APPLICATION_OPTIONS, DETAILS_TITLES, extract, primary_name, is_staff, trial_vouch_records
+from cogs.application_cog import GUILD, CATEGORY, TEST_CHANNEL, RAIDS, EXTRAS, APPLICATION_OPTIONS, DETAILS_TITLES, extract, primary_name, is_staff, trial_vouch_records, applicant_ca_context
 from cogs.vouches_cog import is_trial, get_vouches
 from trial_policy import kc_qualification, trial_deadline, RPP_GUIDANCE, KC_GUIDANCE, RAID_TRIAL_DAYS, PATHWAY_NAMES, REQUIRED_VOUCHES, TRIAL_HUB_URL, pathway_guidance
 
 logger = logging.getLogger("WOMBot")
 HUB = TRIAL_HUB_ID
 ET = ZoneInfo("America/New_York")
+
+# Only the known full-membership roles are removed, never staff or unrelated roles.
+FULL_MEMBERSHIP_ROLE_IDS = frozenset(ROLE_IDS[name] for name in (
+    "member", "squire", "duellist", "inquisitor", "expert", "knight", "paladin",
+    "challenger", "vanguard", "paragon", "master", "grandmaster", "infernal", "raid elder", "clan friend",
+))
+
+def trial_pathway_advice(payload):
+    """Reuse applicant heuristics without modifying the staff-selected pathway."""
+    if not payload:
+        return "WOM snapshot unavailable.", f"{STATUS_WARNING} Insufficient data for a recommendation."
+    values = payload.get("values", {})
+    total, qualified = kc_qualification(values)
+    observed = [values.get(k) for _, k in RAIDS if type(values.get(k)) is int and values[k] >= 0]
+    raid_text = (f"{total:,}" if len(observed) == len(RAIDS) else f"At least {total:,}") if observed else "Unverified"
+    ca, guide = applicant_ca_context(values, payload.get("runeprofile"))
+    ca_line = ca.splitlines()[0]
+    summary = f"**Raid KC:** {raid_text}\\n{ca_line}"
+    if qualified:
+        return summary, f"{check()} Direct-entry KC requirements met ({qualified}). Review full membership eligibility."
+    return summary, guide.splitlines()[0]
 
 def rpp_pathway_notice(member_id,deadline):
     return (f"<@{member_id}> {check()} **Trial Pathway Updated**\n"
@@ -188,39 +209,117 @@ class TrialKCEligibilityCog(commands.Cog):
             if not interaction.response.is_done():
                 await interaction.response.send_message("The RPP check could not be completed.",ephemeral=True)
 
-    @app_commands.command(name="trialpathway", description="Classify a current Trial Member for progress reports")
+    @app_commands.command(name="trialpathway", description="Assign a trial pathway or correct an incorrectly approved member")
     @app_commands.choices(pathway=[
         app_commands.Choice(name="KC Progression", value="kc"),
         app_commands.Choice(name="Raid Prep Program", value="rpp"),
         app_commands.Choice(name=f"{PATHWAY_NAMES['raidtrial']} ({REQUIRED_VOUCHES} vouches)", value="raidtrial"),
     ])
-    @app_commands.describe(start_date="Optional verified Trial Member role assignment date (YYYY-MM-DD, Eastern)")
-    async def trialpathway(self, interaction: discord.Interaction, member: discord.Member, pathway: app_commands.Choice[str], start_date: str = ""):
-        if interaction.guild_id != GUILD or not is_staff(interaction.user) or not is_trial(member):
-            await notice(interaction, False, "Staff only: select a current Trial Member.", ephemeral=True)
-            return
-        row = episode(member.id)
-        if row is None:
-            await notice(interaction, False, "Trial tracking has not initialized for this member yet. Try again shortly.", ephemeral=True)
-            return
-        started = None
-        if start_date:
-            try:
-                started = dt.datetime.combine(dt.date.fromisoformat(start_date), dt.time(), tzinfo=ET)
-                if started > dt.datetime.now(ET) or started < member.joined_at.astimezone(ET).replace(hour=0,minute=0,second=0,microsecond=0):
-                    raise ValueError
-            except (TypeError, ValueError, AttributeError):
-                await notice(interaction, False, "Use a verified role assignment date (YYYY-MM-DD) within this member's server membership.", ephemeral=True)
-                return
-        with closing(db()) as conn, conn:
-            if started:
-                conn.execute("INSERT OR REPLACE INTO trial_kc_start_dates VALUES (?,?,?)",
-                             (row["episode_id"], started.isoformat(), interaction.user.id))
-            conn.execute("INSERT OR REPLACE INTO trial_kc_pathways VALUES (?,?,?)",
-                         (row["episode_id"], pathway.value, interaction.user.id))
-        from trial_lifecycle import mark_dirty
-        mark_dirty()
-        await notice(interaction, False, f"{check()} {member.display_name}: {pathway.name}. No roles changed.", ephemeral=True)
+    @app_commands.describe(start_date="Optional verified Trial Member role assignment date (YYYY-MM-DD, Eastern)",
+                           confirm_conversion="True to replace full membership roles with Trial Member")
+    async def trialpathway(self, interaction: discord.Interaction, member: discord.Member, pathway: app_commands.Choice[str], start_date: str = "", confirm_conversion: bool = False):
+        if interaction.guild_id != GUILD or not is_staff(interaction.user):
+            return await notice(interaction, False, "Only Novus staff may assign trial pathways.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild
+        verify = self.bot.get_cog("VerifyCog")
+        analytics = self.bot.get_cog("TrialAnalyticsCog")
+        if not verify or not analytics:
+            return await notice(interaction, True, "Trial tracking is unavailable; no roles changed.", ephemeral=True)
+        converted = False
+        changed_roles = False
+        try:
+            async with verify.lock(member):
+                actor = await guild.fetch_member(interaction.user.id)
+                member = await guild.fetch_member(member.id)
+                names = canonical_role_names(member)
+                if not is_staff(actor) or member.bot or is_staff(member) or member.id == guild.owner_id:
+                    raise ValueError("Select a non-staff Novus member or Trial Member.")
+                converted = "member" in names
+                if not converted and not is_trial(member):
+                    raise ValueError("Select a full Member or current Trial Member.")
+                if converted and not confirm_conversion:
+                    raise ValueError("This is a full Member. Set confirm_conversion to True to confirm the membership correction.")
+                if converted and "verified" not in names:
+                    raise ValueError("The member must be Verified before conversion. No roles changed.")
+                started = None
+                if start_date:
+                    try:
+                        started = dt.datetime.combine(dt.date.fromisoformat(start_date), dt.time(), tzinfo=ET)
+                        if started > dt.datetime.now(ET) or started < member.joined_at.astimezone(ET).replace(hour=0,minute=0,second=0,microsecond=0):
+                            raise ValueError
+                    except (TypeError, ValueError, AttributeError):
+                        raise ValueError("Use a verified role assignment date (YYYY-MM-DD) within this member's server membership.")
+                from cogs.trial_analytics_cog import begin
+                async with analytics.lock(member.id):
+                    row = episode(member.id)
+                    if converted:
+                        if row and not is_trial(member):
+                            raise ValueError("An earlier trial is still being reconciled. No roles changed; retry once tracking is current.")
+                        trial_role = guild.get_role(ROLE_IDS["trial member"])
+                        removed = [r for r in member.roles if r.id in FULL_MEMBERSHIP_ROLE_IDS]
+                        if (not trial_role or not guild.me or not guild.me.guild_permissions.manage_roles
+                                or member.top_role >= guild.me.top_role or trial_role.managed
+                                or trial_role >= guild.me.top_role
+                                or any(r.managed or r >= guild.me.top_role for r in removed)):
+                            raise ValueError("The bot cannot safely change this member's roles. No roles changed.")
+                        # One role update, retaining unrelated roles, verification and RSN/tenure records.
+                        retained = [r for r in member.roles if not r.is_default() and r.id not in FULL_MEMBERSHIP_ROLE_IDS]
+                        if trial_role not in retained:
+                            retained.append(trial_role)
+                        await member.edit(roles=retained, reason=f"Novus trial membership correction by {actor.id}: {pathway.value}")
+                        changed_roles = True
+                        member = await guild.fetch_member(member.id)
+                        if not is_trial(member) or any(r.id in FULL_MEMBERSHIP_ROLE_IDS for r in member.roles) or ROLE_IDS["verified"] not in {r.id for r in member.roles}:
+                            raise RuntimeError("Trial role correction could not be confirmed")
+                        if not row:
+                            rsn, wid = analytics.account(member)
+                            row = begin(member.id, rsn, wid, "role_event")
+                    if row is None:
+                        raise ValueError("Trial tracking has not initialized for this member yet. Try again shortly.")
+                    if converted and started is None and "trial member" not in names:
+                        started = dt.datetime.fromisoformat(row["started_at"])
+                    with closing(db()) as conn, conn:
+                        if started:
+                            conn.execute("INSERT OR REPLACE INTO trial_kc_start_dates VALUES (?,?,?)",
+                                         (row["episode_id"], started.isoformat(), actor.id))
+                        conn.execute("INSERT OR REPLACE INTO trial_kc_pathways VALUES (?,?,?)",
+                                     (row["episode_id"], pathway.value, actor.id))
+            from trial_lifecycle import mark_dirty
+            mark_dirty()
+            logger.info("Trial pathway saved member=%s actor=%s pathway=%s converted=%s episode=%s",member.id,actor.id,pathway.value,converted,row["episode_id"])
+        except ValueError as exc:
+            return await notice(interaction, True, str(exc), ephemeral=True)
+        except Exception:
+            logger.exception("Trial pathway assignment failed member=%s roles_changed=%s",member.id,changed_roles)
+            return await notice(interaction, True, "Could not finish the assignment. Check the member's roles and retry if needed; the pathway was not confirmed.", ephemeral=True)
+
+        # The selected pathway is already saved. External lookup failures or
+        # recommendations never change it, grant full membership, or block it.
+        embed = discord.Embed(title="✦ Novus | Trial Pathway Assigned",
+            description=f"{check()} {member.mention}\\n**Pathway:** {pathway.name}",
+            color=discord.Color.green())
+        if converted:
+            embed.description += "\\nFull membership roles replaced with Trial Member."
+        try:
+            _, _, deadline = await self.trial_timing(guild,member)
+            if deadline:
+                embed.description += f"\\n**Deadline:** <t:{int(deadline.timestamp())}:D>"
+        except Exception:
+            logger.exception("Trial deadline readback unavailable member=%s",member.id)
+        try:
+            payload = await self.wom_payload(member)
+            app = self.bot.get_cog("ApplicationCog")
+            if payload and app:
+                payload = await app.application_ca_evidence(payload["name"],payload,include_qualified=True)
+            summary, advice = trial_pathway_advice(payload)
+            embed.add_field(name="PvM Assessment", value=summary, inline=False)
+            embed.add_field(name="Pathway Recommendation", value=advice, inline=False)
+        except Exception:
+            logger.exception("Trial pathway advisory lookup failed member=%s",member.id)
+            embed.add_field(name="Pathway Recommendation", value=f"{STATUS_WARNING} PvM data unavailable. Your selected pathway remains assigned.",inline=False)
+        embed.set_footer(text="Staff selection retained • Recommendations are advisory only")
+        await interaction.followup.send(embed=embed,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     # Historical command events remain readable; !trial is informational only.
     async def command_pathway(self, guild, member, row):
