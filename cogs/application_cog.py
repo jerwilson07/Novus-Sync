@@ -15,7 +15,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 import discord
 from novus_logging import check, notice, LoggedView, STATUS_X, STATUS_WARNING
-from cogs.ticket_access_cog import MEE6_ID, ticket_open_state
+from cogs.ticket_access_cog import MEE6_ID, ticket_open_state, ticket_controls
 from cogs.ticket_introduction import metadata, slug, ticket_name
 from discord.ext import commands, tasks
 
@@ -138,9 +138,7 @@ async def application_ticket_opening(channel):
             break
         if age<0 or message.author.id!=MEE6_ID or not message.author.bot:
             continue
-        labels={str(getattr(child,"label","")).strip().casefold()
-                for row in message.components for child in row.children}
-        if {"close","delete"}<=labels:
+        if {"close","delete"}<=ticket_controls(message).keys():
             return message
     return None
 
@@ -3476,6 +3474,8 @@ class ApplicationCog(commands.Cog):
                 if not native_review_ticket(fresh):
                     opening = await application_ticket_opening(fresh)
                     if not opening or not ticket_open_state(opening):
+                        logger.warning("Application refresh ticket gate channel=%s opening=%s controls=%s",fresh.id,getattr(opening,"id",None),
+                                       {name:getattr(item,"disabled",None) for name,item in ticket_controls(opening).items()} if opening else {})
                         return await notice(interaction, True, "This application ticket is not confirmed open.", ephemeral=True)
                 channel, rsn = fresh, current_rsn
             self.cooldowns[channel.id] = time.monotonic()

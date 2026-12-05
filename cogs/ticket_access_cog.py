@@ -30,14 +30,26 @@ TICKET_IDLE_PERIOD = dt.timedelta(hours=48)
 TICKET_IDLE_TEXT = "Just checking in on your Novus ticket. If you still need assistance, please reply here when you have a chance. If everything is resolved, let staff know."
 
 
-def ticket_open_state(message):
-    """Require original close/delete controls and a currently enabled Close."""
+def ticket_control_label(item):
+    """Accept plain labels and labels decorated with Unicode/custom emoji."""
+    label=str(getattr(item,"label","") or "").strip().casefold()
+    label=re.sub(r"<a?:[a-z0-9_]+:\d+>", "",label)
+    return re.sub(r"^[^a-z]+|[^a-z]+$", "",label)
+
+
+def ticket_controls(message):
     if message.author.id!=MEE6_ID or not message.author.bot:
-        return False
-    controls={str(getattr(item,"label","")).strip().casefold():item
-              for row in message.components for item in row.children}
+        return {}
+    return {ticket_control_label(item):item for row in message.components for item in row.children}
+
+
+def ticket_open_state(message):
+    """Require enabled Close and no enabled Reopen on the original ticket card."""
+    controls=ticket_controls(message)
     return ("delete" in controls and "close" in controls
-            and not getattr(controls["close"],"disabled",True))
+            and not getattr(controls["close"],"disabled",True)
+            and ("reopen" not in controls or getattr(controls["reopen"],"disabled",False)))
+
 
 def ticket_idle_guidance(category,label):
     if category==1560642906518331402:
