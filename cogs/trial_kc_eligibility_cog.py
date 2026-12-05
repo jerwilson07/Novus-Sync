@@ -15,7 +15,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from novus_roles import ROLE_IDS, TRIAL_HUB_ID, canonical_role_names
-from common import WOM_API_KEY, sanitize_rsn
+from common import WOM_API_KEY, sanitize_rsn, find_primary_wom_membership
 from rpp_progress import RPP_KC, rpp_progress
 from novus_logging import check, notice, STATUS_X, STATUS_WARNING
 from cogs.application_cog import GUILD, CATEGORY, TEST_CHANNEL, RAIDS, EXTRAS, APPLICATION_OPTIONS, DETAILS_TITLES, extract, primary_name, is_staff, trial_vouch_records, applicant_ca_context
@@ -209,13 +209,38 @@ class TrialKCEligibilityCog(commands.Cog):
             if not interaction.response.is_done():
                 await interaction.response.send_message("The RPP check could not be completed.",ephemeral=True)
 
+    async def wom_trial_start(self, member):
+        """Use the linked primary's current Novus in-game join date, never an alt."""
+        analytics = self.bot.get_cog("TrialAnalyticsCog")
+        sync = self.bot.get_cog("TasksCog")
+        if not analytics or not sync:
+            return None
+        rsn, wid = analytics.account(member)
+        if not rsn and wid is None:
+            return None
+        try:
+            group, status = await sync.get_wom_group(25802)
+            if status != 200 or not group or group.get("id") != 25802:
+                return None
+            membership = find_primary_wom_membership(rsn, wid, group.get("memberships"))
+            if not membership:
+                return None
+            from cogs.tasks_cog import get_membership_joined_at
+            started = get_membership_joined_at(membership)
+            if started is None or started.tzinfo is None or started > dt.datetime.now(dt.timezone.utc):
+                return None
+            return started.astimezone(ET)
+        except Exception:
+            logger.exception("Trial WOM join date unavailable member=%s", member.id)
+            return None
+
     @app_commands.command(name="trialpathway", description="Assign a trial pathway or correct an incorrectly approved member")
     @app_commands.choices(pathway=[
         app_commands.Choice(name="KC Progression", value="kc"),
         app_commands.Choice(name="Raid Prep Program", value="rpp"),
         app_commands.Choice(name=f"{PATHWAY_NAMES['raidtrial']} ({REQUIRED_VOUCHES} vouches)", value="raidtrial"),
     ])
-    @app_commands.describe(start_date="Optional verified Trial Member role assignment date (YYYY-MM-DD, Eastern)",
+    @app_commands.describe(start_date="Optional manual override (YYYY-MM-DD, Eastern); defaults to WOM clan join date",
                            confirm_conversion="True to replace full membership roles with Trial Member")
     async def trialpathway(self, interaction: discord.Interaction, member: discord.Member, pathway: app_commands.Choice[str], start_date: str = "", confirm_conversion: bool = False):
         if interaction.guild_id != GUILD or not is_staff(interaction.user):
@@ -228,6 +253,7 @@ class TrialKCEligibilityCog(commands.Cog):
             return await notice(interaction, True, "Trial tracking is unavailable; no roles changed.", ephemeral=True)
         converted = False
         changed_roles = False
+        start_source = None
         try:
             async with verify.lock(member):
                 actor = await guild.fetch_member(interaction.user.id)
@@ -246,10 +272,15 @@ class TrialKCEligibilityCog(commands.Cog):
                 if start_date:
                     try:
                         started = dt.datetime.combine(dt.date.fromisoformat(start_date), dt.time(), tzinfo=ET)
-                        if started > dt.datetime.now(ET) or started < member.joined_at.astimezone(ET).replace(hour=0,minute=0,second=0,microsecond=0):
+                        if started > dt.datetime.now(ET):
                             raise ValueError
                     except (TypeError, ValueError, AttributeError):
-                        raise ValueError("Use a verified role assignment date (YYYY-MM-DD) within this member's server membership.")
+                        raise ValueError("Use a verified start date (YYYY-MM-DD) that is not in the future.")
+                    start_source = "Staff override"
+                else:
+                    started = await self.wom_trial_start(member)
+                    if started is not None:
+                        start_source = "WOM clan join"
                 from cogs.trial_analytics_cog import begin
                 async with analytics.lock(member.id):
                     row = episode(member.id)
@@ -279,6 +310,9 @@ class TrialKCEligibilityCog(commands.Cog):
                         raise ValueError("Trial tracking has not initialized for this member yet. Try again shortly.")
                     if converted and started is None and "trial member" not in names:
                         started = dt.datetime.fromisoformat(row["started_at"])
+                        start_source = "Trial role assignment (WOM date unavailable)"
+                    elif started is None:
+                        start_source = "Existing trial timing (WOM date unavailable)"
                     with closing(db()) as conn, conn:
                         if started:
                             conn.execute("INSERT OR REPLACE INTO trial_kc_start_dates VALUES (?,?,?)",
@@ -302,7 +336,11 @@ class TrialKCEligibilityCog(commands.Cog):
         if converted:
             embed.description += "\nFull membership roles replaced with Trial Member."
         try:
-            _, _, deadline = await self.trial_timing(guild,member)
+            _, confirmed_start, deadline = await self.trial_timing(guild,member)
+            if confirmed_start:
+                embed.description += f"\n**Start:** <t:{int(confirmed_start.timestamp())}:D> ({start_source})"
+            else:
+                embed.description += f"\n{STATUS_WARNING} Start date unverified; WOM clan join date unavailable."
             if deadline:
                 embed.description += f"\n**Deadline:** <t:{int(deadline.timestamp())}:D>"
         except Exception:
