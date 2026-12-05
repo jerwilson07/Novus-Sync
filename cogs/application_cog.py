@@ -1209,6 +1209,7 @@ class ApplicationCog(commands.Cog):
         self.graduation_evidence_cache = {}
         self.layout_reconciled = set()
         self.trial_grant_copy_checked = False
+        self.gear_display_reconciled = set()
         self.recovery_loop.start()
 
     def cog_unload(self):
@@ -1683,6 +1684,17 @@ class ApplicationCog(commands.Cog):
             conn.execute("DELETE FROM application_form_prompts WHERE channel_id=? AND message_id=?",(channel.id,prompt_id))
         logger.info("Redundant completed application prompt removed channel=%s prompt=%s",channel.id,prompt_id)
 
+    async def edit_preserving_gear(self,message,cards,**kwargs):
+        """Rebind uploaded images to their embed slots before cosmetic edits."""
+        cards=[card.copy() for card in cards]
+        if message.attachments:
+            expected=sum(bool(card.image.url) for card in cards)
+            restored=restore_gear_image_references(cards,message.attachments)
+            if expected and restored!=expected:
+                raise RuntimeError("Cannot safely restore application gear references")
+            kwargs["attachments"]=list(message.attachments)
+        return await message.edit(embeds=cards,allowed_mentions=discord.AllowedMentions.none(),**kwargs)
+
     async def clean_submitted_ticket(self,channel,report_id):
         """Remove only our redundant submission prompts; retain evidence and live controls."""
         if not form_submission(channel.id,report_id):
@@ -1699,10 +1711,24 @@ class ApplicationCog(commands.Cog):
             if card.footer.text in (PUBLIC_REPORT_FOOTER,"Novus Sync - Application","Novus Membership"):
                 card.remove_footer();changed=True
         kwargs={}
-        if changed:kwargs["embeds"]=cards
         if report.content==APPLICATION_SUBMITTED:kwargs["content"]=None
-        if kwargs:
-            await report.edit(**kwargs,allowed_mentions=discord.AllowedMentions.none())
+        key=(channel.id,report_id)
+        # A prior cosmetic edit may have converted attachment:// references
+        # back to CDN URLs, making the same image appear above the embed.
+        # Repair the current report once per process, without deleting or
+        # replacing any attachment or interactive control.
+        repair=(key not in self.gear_display_reconciled and bool(report.attachments)
+                and any(card.image.url for card in cards))
+        if changed or kwargs or repair:
+            if changed or repair:
+                expected=[a.filename for a in report.attachments]
+                await self.edit_preserving_gear(report,cards,**kwargs)
+                if repair:
+                    await self.confirm_combined_application(channel,report_id,expected)
+                    logger.info("Application gear embedding verified channel=%s report=%s",channel.id,report_id)
+            else:
+                await report.edit(**kwargs,allowed_mentions=discord.AllowedMentions.none())
+        self.gear_display_reconciled.add(key)
         prompt_id=get_form_prompt(channel.id)
         if prompt_id and prompt_id!=report_id:
             try:
@@ -2900,7 +2926,7 @@ class ApplicationCog(commands.Cog):
                             current=report.embeds[0]
                             clean=compact_eligibility(current)
                             if clean.to_dict()!=current.to_dict():
-                                await report.edit(embeds=[clean,*report.embeds[1:]],allowed_mentions=discord.AllowedMentions.none())
+                                await self.edit_preserving_gear(report,[clean,*report.embeds[1:]])
                             continue
                         full=private_eligibility(report)
                         store_private_eligibility(cid,rid,full)
@@ -2911,7 +2937,7 @@ class ApplicationCog(commands.Cog):
                         if native_review_ticket(channel):
                             self.add_native_delete_control(view)
                         # Preserve every existing attachment and submitted details card.
-                        await report.edit(embeds=[applicant_status_embed(full,submitted=submitted,approved=approved),*report.embeds[1:]],view=view,allowed_mentions=discord.AllowedMentions.none())
+                        await self.edit_preserving_gear(report,[applicant_status_embed(full,submitted=submitted,approved=approved),*report.embeds[1:]],view=view)
                         logger.info("Application eligibility made staff-private channel=%s report=%s",cid,rid)
                 except discord.NotFound:
                     continue
