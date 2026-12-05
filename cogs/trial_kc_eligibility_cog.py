@@ -14,7 +14,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from novus_roles import ROLE_IDS, TRIAL_HUB_ID, canonical_role_names
+from novus_roles import ROLE_IDS, TRIAL_HUB_ID, MOD_CHAT_ID, canonical_role_names
 from common import WOM_API_KEY, sanitize_rsn, find_primary_wom_membership
 from rpp_progress import RPP_KC, rpp_progress
 from novus_logging import check, notice, STATUS_X, STATUS_WARNING
@@ -209,6 +209,36 @@ class TrialKCEligibilityCog(commands.Cog):
             if not interaction.response.is_done():
                 await interaction.response.send_message("The RPP check could not be completed.",ephemeral=True)
 
+    async def log_trial_assignment(self, guild, actor, member, pathway, deadline, *, converted=False, previous_pathway=None):
+        """A short, non-pinging staff audit record, separate from private advice."""
+        channel = guild.get_channel(MOD_CHAT_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            logger.warning("Trial assignment log channel unavailable or not private")
+            return False
+        try:
+            title = "Trial Membership Assigned" if converted or not previous_pathway else "Trial Pathway Updated"
+            embed = discord.Embed(title=f"{check()} {title}",
+                color=discord.Color.green(),timestamp=dt.datetime.now(dt.timezone.utc))
+            lines = [member.mention, f"**Pathway:** {PATHWAY_NAMES[pathway]}"]
+            if deadline:
+                lines.append(f"**Deadline:** <t:{int(deadline.timestamp())}:D>")
+            else:
+                lines.append("**Deadline:** Unverified")
+            lines.append(f"**Assigned by:** {actor.mention}")
+            if converted:
+                lines.append("Member → Trial Member")
+            elif previous_pathway and previous_pathway != pathway:
+                lines.append(f"Previous pathway: {PATHWAY_NAMES.get(previous_pathway, previous_pathway)}")
+            embed.description = "\n\n".join(lines)
+            embed.set_footer(text="Novus Sync - Trial Membership")
+            logo = guild.icon or self.bot.user.display_avatar
+            embed.set_thumbnail(url=logo.url)
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            return True
+        except Exception:
+            logger.exception("Could not log trial assignment member=%s",member.id)
+            return False
+
     async def wom_trial_start(self, member):
         """Use the linked primary's current Novus in-game join date, never an alt."""
         analytics = self.bot.get_cog("TrialAnalyticsCog")
@@ -254,6 +284,7 @@ class TrialKCEligibilityCog(commands.Cog):
         converted = False
         changed_roles = False
         start_source = None
+        previous_pathway = None
         try:
             async with verify.lock(member):
                 actor = await guild.fetch_member(interaction.user.id)
@@ -284,6 +315,8 @@ class TrialKCEligibilityCog(commands.Cog):
                 from cogs.trial_analytics_cog import begin
                 async with analytics.lock(member.id):
                     row = episode(member.id)
+                    if row:
+                        previous_pathway = saved_pathway(row["episode_id"])
                     if converted:
                         if row and not is_trial(member):
                             raise ValueError("An earlier trial is still being reconciled. No roles changed; retry once tracking is current.")
@@ -335,6 +368,7 @@ class TrialKCEligibilityCog(commands.Cog):
             color=discord.Color.green())
         if converted:
             embed.description += "\nFull membership roles replaced with Trial Member."
+        deadline = None
         try:
             _, confirmed_start, deadline = await self.trial_timing(guild,member)
             if confirmed_start:
@@ -345,6 +379,10 @@ class TrialKCEligibilityCog(commands.Cog):
                 embed.description += f"\n**Deadline:** <t:{int(deadline.timestamp())}:D>"
         except Exception:
             logger.exception("Trial deadline readback unavailable member=%s",member.id)
+        logged = await self.log_trial_assignment(guild,actor,member,pathway.value,deadline,
+                                                 converted=converted,previous_pathway=previous_pathway)
+        if not logged:
+            embed.description += f"\n{STATUS_WARNING} Staff log could not be posted."
         try:
             payload = await self.wom_payload(member)
             app = self.bot.get_cog("ApplicationCog")
