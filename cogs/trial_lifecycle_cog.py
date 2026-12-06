@@ -687,7 +687,12 @@ class TrialLifecycleCog(commands.Cog):
                         if overlap:
                             c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",
                                 (eid,"midpoint-v1",status))
-                    logger.info("Trial final-week check episode=%s status=%s",eid,status)
+                    logger.info("Trial final-week check member=%s episode=%s status=%s",member.id,eid,status)
+        if final_week_due(deadline,now):
+            # Report the persisted delivery outcome, including catch-up and deduplicated notices.
+            with closing(store.db()) as c:
+                delivery=c.execute("SELECT status FROM trial_personal_reminders WHERE episode_id=? AND reminder_key=?",(eid,week_key)).fetchone()
+            logger.info("Trial final-week delivery member=%s episode=%s status=%s",member.id,eid,delivery[0] if delivery else ("midpoint_covered" if covered else "pending"))
         if midpoint_pending and (line is not None or count is not None):
             status="not_needed" if ready else None
             if not ready:
