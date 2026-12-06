@@ -168,8 +168,19 @@ class VerifyCog(commands.Cog):
                     return
                 was_verified = verified in member.roles
                 role_names = canonical_role_names(member)
+                nickname_skipped = False
                 if member.nick != nickname:
-                    await member.edit(nick=nickname, reason="Novus /rsn")
+                    try:
+                        await member.edit(nick=nickname, reason="Novus /rsn")
+                    except discord.Forbidden as exc:
+                        bot_member = guild.me
+                        protected = member.id == guild.owner_id or (
+                            bot_member is not None and member.top_role >= bot_member.top_role
+                        )
+                        if exc.code != 50013 or not protected:
+                            raise
+                        nickname_skipped = True
+                        logger.info("RSN nickname update skipped due to role hierarchy member=%s", member.id)
                 if verified not in member.roles:
                     await member.add_roles(verified, reason="Novus /rsn")
                 with sqlite3.connect("wom_multi.db") as conn:
@@ -183,7 +194,9 @@ class VerifyCog(commands.Cog):
         rsn = discord.utils.escape_markdown(nickname)
         if "member" in role_names:
             title = "RSN Updated"
-            description = f"**RSN:** {rsn}\n\nYour nickname is synchronized and your existing clan roles and tenure are preserved."
+            description = f"**RSN:** {rsn}\n\nYour existing clan roles and tenure are preserved."
+            if not nickname_skipped:
+                description += " Your nickname is synchronized."
         elif "trial member" in role_names:
             title = "RSN Updated"
             description = f"**RSN:** {rsn}\n\nTrial Member access unchanged."
@@ -209,6 +222,8 @@ class VerifyCog(commands.Cog):
                 emoji="📋",
                 url=f"https://discord.com/channels/{guild.id}/1537889319220551753/1577123551306186765",
             ))
+        if nickname_skipped:
+            description += "\n\nYour RSN spelling was saved. Discord role hierarchy prevents me from changing your nickname; please set your server nickname to the RSN above manually."
         embed = discord.Embed(title=title, description=description, color=discord.Color.green())
         embed.remove_footer()
         logo = guild.icon or self.bot.user.display_avatar
