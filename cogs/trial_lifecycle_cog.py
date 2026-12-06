@@ -14,6 +14,7 @@ from novus_logging import check, STATUS_WARNING, STATUS_X, notice
 from cogs.trial_kc_eligibility_cog import episode, trial_deadline
 from cogs.trial_progress_cog import LINK, REVIEW_LINK
 from cogs.vouches_cog import is_trial, get_vouches, REQUIRED_VOUCHES
+from cogs.trial_reminder_actions import TrialActionView, action_marker, recommendation, open_ticket
 
 logger = logging.getLogger("WOMBot")
 FOOTER = "Novus Sync - Trial Management"
@@ -197,6 +198,7 @@ class TrialLifecycleCog(commands.Cog):
         self.bot=bot
         self.lock=asyncio.Lock()
         self.last_eligibility={}
+        self.reminder_ticket_lock=asyncio.Lock()
         store.init()
         with closing(store.db()) as c,c:
             c.execute('CREATE TABLE IF NOT EXISTS trial_personal_reminders (episode_id INTEGER NOT NULL, reminder_key TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(episode_id,reminder_key))')
@@ -211,13 +213,54 @@ class TrialLifecycleCog(commands.Cog):
     def cog_unload(self):
         self.scan.cancel()
 
-    async def dm_view(self,guild,member):
+    async def dm_view(self,guild,member,*,enhanced=False):
+        if enhanced:
+            return TrialActionView(self)
         view=discord.ui.View(timeout=None)
         view.add_item(discord.ui.Button(label="Trial Member Hub",url=TRIAL_HUB_URL))
         view.add_item(discord.ui.Button(label="Apply for Full Membership",url=LINK))
         return view
 
+    async def open_reminder_ticket(self,interaction,kind):
+        await open_ticket(self,interaction,kind)
+
+    async def enhanced_notice(self,kind,guild,member,tc,pathway,deadline,instruction,ready,count,marker,now):
+        from cogs.trial_progress_cog import fresh
+        payload=None
+        try:
+            payload=await tc.wom_payload(member)
+            app=self.bot.get_cog("ApplicationCog")
+            if payload and fresh(payload,now) and app:
+                payload=await app.application_ca_evidence(payload.get("name") or "",payload,include_qualified=True)
+        except Exception:
+            logger.exception("Trial recommendation data unavailable member=%s",member.id)
+        card=trial_notice_embed(kind,pathway,deadline,instruction,ready,
+            logo=(guild.icon or self.bot.user.display_avatar).url,marker=marker)
+        advice=recommendation(pathway,payload,now,ready=ready,count=count)
+        card.add_field(name="Recommendation",value=advice,inline=False)
+        card.add_field(name="Need more time or a different pathway?",value="Use the button below to request an extension or discuss switching pathways with staff.",inline=False)
+        return card
+
+    async def upgrade_week_dm(self,member,card,deadline):
+        """Edit a previously delivered final-week reminder only; never resend it."""
+        try:
+            channel=await member.create_dm()
+            async for message in channel.history(limit=50,after=deadline-dt.timedelta(days=7,minutes=1)):
+                if message.author.id!=self.bot.user.id or not message.embeds:
+                    continue
+                if message.embeds[0].footer.text!=card.footer.text:
+                    continue
+                await message.edit(embed=card,view=TrialActionView(self),allowed_mentions=discord.AllowedMentions.none())
+                return "updated"
+            return "not_found"
+        except discord.Forbidden:
+            return "blocked"
+        except discord.HTTPException:
+            logger.exception("Trial final-week DM refresh failed member=%s",member.id)
+            return None
+
     async def dm(self,member,text,*,application=False,since=None,embed=None):
+        enhanced=bool(action_marker(embed) and any(field.name=="Recommendation" for field in embed.fields))
         try:
             channel=await member.create_dm()
             # Recover a sent DM if the process restarted before recording it.
@@ -225,14 +268,17 @@ class TrialLifecycleCog(commands.Cog):
             try:
                 async for message in channel.history(limit=50,after=since):
                     if message.author.id==self.bot.user.id and (message.content==text or (embed and message.embeds and message.embeds[0].footer.text==embed.footer.text and message.embeds[0].title==embed.title)):
-                        if embed and not message.embeds:
-                            await message.edit(content=None,embed=embed,view=await self.dm_view(member.guild,member) if application else None,allowed_mentions=discord.AllowedMentions.none())
-                        if application and not any(getattr(button,"url",None)==LINK for action_row in message.components for button in action_row.children):
-                            await message.edit(view=await self.dm_view(member.guild,member),allowed_mentions=discord.AllowedMentions.none())
+                        if enhanced:
+                            await message.edit(content=None,embed=embed,view=TrialActionView(self),allowed_mentions=discord.AllowedMentions.none())
+                        else:
+                            if embed and not message.embeds:
+                                await message.edit(content=None,embed=embed,view=await self.dm_view(member.guild,member) if application else None,allowed_mentions=discord.AllowedMentions.none())
+                            if application and not any(getattr(button,"url",None)==LINK for action_row in message.components for button in action_row.children):
+                                await message.edit(view=await self.dm_view(member.guild,member),allowed_mentions=discord.AllowedMentions.none())
                         return "sent"
             except discord.HTTPException:
                 pass
-            view=await self.dm_view(member.guild,member) if application else None
+            view=await self.dm_view(member.guild,member,enhanced=enhanced) if application else None
             if embed:
                 await channel.send(embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
             else:
@@ -639,10 +685,14 @@ class TrialLifecycleCog(commands.Cog):
                     (eid,"midpoint-v1")).fetchone()
         week_key=f"final-week-v1:{store.stamp(deadline)}"
         week_pending=False
+        week_upgrade=False
+        upgrade_key=f"final-week-actions-v1:{store.stamp(deadline)}"
         if final_week_due(deadline,now):
             with closing(store.db()) as c:
                 week_record=c.execute("SELECT status FROM trial_personal_reminders WHERE episode_id=? AND reminder_key=?",(eid,week_key)).fetchone()
                 midpoint_record=c.execute("SELECT status FROM trial_personal_reminders WHERE episode_id=? AND reminder_key='midpoint-v1'",(eid,)).fetchone()
+                upgraded=c.execute("SELECT status FROM trial_personal_reminders WHERE episode_id=? AND reminder_key=?",(eid,upgrade_key)).fetchone()
+            week_upgrade=bool(week_record and week_record[0]=="sent" and not upgraded)
             # A 14-day Raid Trial's original midpoint is its seven-day
             # checkpoint. Do not deliver two reminders for that same event.
             overlap=pathway=="raidtrial" and start and trial_deadline(start,pathway)==deadline
@@ -651,7 +701,7 @@ class TrialLifecycleCog(commands.Cog):
             if overlap:
                 midpoint_pending=False
         previous=self.last_eligibility.get(eid)
-        need_progress=week_pending or midpoint_pending or pathway=="raidtrial" or previous is None or now-previous>=dt.timedelta(hours=12) or (soon and not due and not row["reminder"]) or (due and (not row["expired_dm"] or not row["staff_message"]))
+        need_progress=week_pending or week_upgrade or midpoint_pending or pathway=="raidtrial" or previous is None or now-previous>=dt.timedelta(hours=12) or (soon and not due and not row["reminder"]) or (due and (not row["expired_dm"] or not row["staff_message"]))
         line=None
         if need_progress:
             try:
@@ -668,26 +718,32 @@ class TrialLifecycleCog(commands.Cog):
         ready=bool(row["eligible"])
         count=vouch_count(guild.id,member.id,start,deadline,now) if pathway=="raidtrial" else None
         instruction,ready=personalized_instruction(pathway,line,ready,due,count)
-        if week_pending:
+        if week_pending or week_upgrade:
             live=await guild.fetch_member(member.id)
             active=episode(member.id)
             live_path,live_start,live_deadline=await tc.trial_timing(guild,live)
             if (is_trial(live) and active and active["episode_id"]==eid
                     and live_path==pathway and live_start==start and live_deadline==deadline
                     and final_week_due(deadline,utcnow())):
-                card=trial_notice_embed("week",pathway,deadline,instruction,ready,
-                    logo=(guild.icon or self.bot.user.display_avatar).url,
-                    marker=f"{FOOTER} • final week {eid} {int(deadline.timestamp())}")
-                status=await self.dm(live,f"Novus Trial Final Week {eid} {store.stamp(deadline)}",
-                    application=True,embed=card,since=deadline-dt.timedelta(days=7,minutes=1))
-                if status:
-                    with closing(store.db()) as c,c:
-                        c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",
-                            (eid,week_key,status))
-                        if overlap:
-                            c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",
-                                (eid,"midpoint-v1",status))
-                    logger.info("Trial final-week check member=%s episode=%s status=%s",member.id,eid,status)
+                card=await self.enhanced_notice("week",guild,live,tc,pathway,deadline,instruction,
+                    bool(line and REVIEW_LINK in line),count,
+                    f"{FOOTER} • final week {eid} {int(deadline.timestamp())}",now)
+                if week_upgrade:
+                    status=await self.upgrade_week_dm(live,card,deadline)
+                    if status:
+                        with closing(store.db()) as c,c:
+                            c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",(eid,upgrade_key,status))
+                        logger.info("Trial final-week DM refresh member=%s episode=%s status=%s",member.id,eid,status)
+                else:
+                    status=await self.dm(live,f"Novus Trial Final Week {eid} {store.stamp(deadline)}",
+                        application=True,embed=card,since=deadline-dt.timedelta(days=7,minutes=1))
+                    if status:
+                        with closing(store.db()) as c,c:
+                            c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",(eid,week_key,status))
+                            c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",(eid,upgrade_key,status))
+                            if overlap:
+                                c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",(eid,"midpoint-v1",status))
+                        logger.info("Trial final-week check member=%s episode=%s status=%s",member.id,eid,status)
         if final_week_due(deadline,now):
             # Report the persisted delivery outcome, including catch-up and deduplicated notices.
             with closing(store.db()) as c:
@@ -742,8 +798,8 @@ class TrialLifecycleCog(commands.Cog):
                 c.execute("INSERT OR IGNORE INTO trial_personal_reminders VALUES (?,?,?)",(eid,"ivyssa-vouch-reminder-20261201",status))
 
         if soon and not due and not row["reminder"]:
-            card=trial_notice_embed("soon",pathway,deadline,instruction,ready,
-                logo=(guild.icon or self.bot.user.display_avatar).url,marker=f"{FOOTER} • soon {eid} {int(deadline.timestamp())}")
+            card=await self.enhanced_notice("soon",guild,member,tc,pathway,deadline,instruction,bool(line and REVIEW_LINK in line),count,
+                f"{FOOTER} • soon {eid} {int(deadline.timestamp())}",now)
             status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Ending Soon**\nYour {PATHS[pathway]} ends {deadline_tag(deadline)}."+instruction,application=True,embed=card,since=deadline-dt.timedelta(hours=24,minutes=1))
             if status:
                 store.patch(row,reminder=status)
@@ -751,8 +807,8 @@ class TrialLifecycleCog(commands.Cog):
                 store.mark_dirty()
         if due:
             if not row["expired_dm"]:
-                card=trial_notice_embed("expired",pathway,deadline,instruction,ready,
-                    logo=(guild.icon or self.bot.user.display_avatar).url,marker=f"{FOOTER} • expired {eid} {int(deadline.timestamp())}")
+                card=await self.enhanced_notice("expired",guild,member,tc,pathway,deadline,instruction,bool(line and REVIEW_LINK in line),count,
+                    f"{FOOTER} • expired {eid} {int(deadline.timestamp())}",now)
                 status=await self.dm(member,f"**{STATUS_WARNING} Novus Trial Expired**\nYour {PATHS[pathway]} ended {deadline_tag(deadline)}. Your trial access remains active while staff review your progress."+instruction,application=True,embed=card,since=deadline-dt.timedelta(minutes=1))
                 if status:
                     store.patch(row,expired_dm=status)
@@ -857,3 +913,4 @@ async def setup(bot):
     await bot.add_cog(cog)
     bot.add_view(ReviewView(cog))
     bot.add_view(StatusResponseView(cog))
+    bot.add_view(TrialActionView(cog))
