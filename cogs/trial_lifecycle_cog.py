@@ -14,7 +14,7 @@ from novus_logging import check, STATUS_WARNING, STATUS_X, notice
 from cogs.trial_kc_eligibility_cog import episode, trial_deadline
 from cogs.trial_progress_cog import LINK, REVIEW_LINK
 from cogs.vouches_cog import is_trial, get_vouches, REQUIRED_VOUCHES
-from cogs.trial_reminder_actions import TrialActionView, action_marker, recommendation, open_ticket
+from cogs.trial_reminder_actions import TrialActionView, action_marker, recommendation, progress_summary, open_ticket
 
 logger = logging.getLogger("WOMBot")
 FOOTER = "Novus Sync - Trial Management"
@@ -234,9 +234,14 @@ class TrialLifecycleCog(commands.Cog):
                 payload=await app.application_ca_evidence(payload.get("name") or "",payload,include_qualified=True)
         except Exception:
             logger.exception("Trial recommendation data unavailable member=%s",member.id)
+        try:
+            instruction=progress_summary(pathway,payload,now,count) or instruction
+            advice=recommendation(pathway,payload,now,ready=ready,count=count)
+        except Exception:
+            logger.exception("Trial recommendation rendering failed member=%s",member.id)
+            advice="Ask staff to review your options if you need more time."
         card=trial_notice_embed(kind,pathway,deadline,instruction,ready,
             logo=(guild.icon or self.bot.user.display_avatar).url,marker=marker)
-        advice=recommendation(pathway,payload,now,ready=ready,count=count)
         card.add_field(name="Recommendation",value=advice,inline=False)
         card.add_field(name="Need more time or a different pathway?",value="Use the button below to request an extension or discuss switching pathways with staff.",inline=False)
         return card
