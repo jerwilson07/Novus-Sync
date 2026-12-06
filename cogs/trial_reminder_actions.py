@@ -1,5 +1,4 @@
 """Private trial reminder actions. Staff retain all approval authority."""
-import asyncio
 import datetime as dt
 import logging
 import re
@@ -7,7 +6,7 @@ import re
 import discord
 
 from novus_roles import GUILD_ID, STAFF_IDS, APPLICATION_CATEGORY_ID
-from trial_policy import TRIAL_HUB_URL, REQUIRED_VOUCHES, RAIDS, EXTRAS, kc_qualification
+from trial_policy import TRIAL_HUB_URL, REQUIRED_VOUCHES, RAIDS, EXTRAS, STANDARD_RAID_KC, ALTERNATE_RAID_KC, kc_qualification
 from rpp_progress import rpp_progress, rpp_complete
 
 logger = logging.getLogger("WOMBot")
@@ -18,6 +17,60 @@ SUPPORT_ID = "novus:trial:dm-support:v1"
 
 def action_marker(embed):
     return ACTION_FOOTER.fullmatch(embed.footer.text or "") if embed else None
+
+def current_ca(payload, now):
+    evidence = payload.get("runeprofile") or {}
+    try:
+        ca_age = now.date() - dt.date.fromisoformat(evidence.get("updated") or "")
+        if not dt.timedelta(0) <= ca_age <= dt.timedelta(days=7):
+            return {}
+    except (ValueError, TypeError):
+        return {}
+    return evidence if evidence.get("status") == "verified" else {}
+
+def progress_summary(pathway, payload, now, count=None):
+    """Current progress, with explicit unknowns instead of invented zero values."""
+    from cogs.trial_progress_cog import fresh
+    if pathway == "raidtrial":
+        if count is None:
+            return "Vouch count could not be verified."
+        return f"**{count}/{REQUIRED_VOUCHES} unique member vouches**\n{max(0, REQUIRED_VOUCHES-count)} remaining"
+    if not payload or not fresh(payload, now):
+        return None
+    values = payload.get("values") or {}
+    if pathway == "kc":
+        total, qualified = kc_qualification(values)
+        known = [type(values.get(k)) is int and values[k] >= 0 for _,k in RAIDS]
+        if not any(known):
+            return "Raid KC could not be verified."
+        cape = any(type(values.get(k)) is int and values[k]>0 for _,k in EXTRAS)
+        target = ALTERNATE_RAID_KC if cape else STANDARD_RAID_KC
+        lines = [f"**{'At least ' if not all(known) else ''}{total:,}/{target} raid KC**"]
+        if qualified:
+            lines.append("Direct-entry KC requirement met.")
+        else:
+            lines.append(f"{'Up to ' if not all(known) else ''}{max(0,target-total):,} raid KC remaining to this target")
+        if cape:
+            lines.append("Inferno / Colosseum requirement met.")
+        return "\n".join(lines)
+    if pathway == "rpp":
+        progress = rpp_progress(values,current_ca(payload,now).get("tasks"))
+        known = [t for t in progress["ca"] if t["status"] in ("complete","incomplete")]
+        if known:
+            lines = [f"**{progress['ca_completed']}/{progress['ca_total']} required CAs confirmed**"]
+            if len(known) != progress["ca_total"]:
+                lines.append("Some CA data is unverified.")
+        else:
+            lines = ["Required Combat Achievements: unverified"]
+        remaining = []
+        for boss in progress["kc"]:
+            if boss["kc"] is None:
+                remaining.append(f"• {boss['name']}: unverified")
+            elif boss["kc"] < boss["minimum"]:
+                remaining.append(f"• {boss['name']}: {boss['kc']}/{boss['minimum']} KC")
+        lines += ["**Remaining KC requirements**", *remaining] if remaining else ["All KC benchmarks met."]
+        return "\n".join(lines)
+    return None
 
 def recommendation(pathway, payload, now, *, ready=False, count=None):
     """Share only verified evidence; current ready status takes precedence."""
@@ -30,19 +83,10 @@ def recommendation(pathway, payload, now, *, ready=False, count=None):
             return "Your current progress is ready for staff review. Apply for full membership."
         return "Update Wise Old Man and RuneProfile so staff can assess your best pathway. Request an extension if you need more time."
     values = payload.get("values") or {}
-    total, qualified = kc_qualification(values)
+    _, qualified = kc_qualification(values)
     if qualified:
         return f"Direct-entry KC requirements met ({qualified}). Apply for full membership for staff review."
-    evidence = payload.get("runeprofile") or {}
-    # CA-based pathway suggestions require a recent, verified profile.
-    try:
-        ca_age = now.date() - dt.date.fromisoformat(evidence.get("updated") or "")
-        if not dt.timedelta(0) <= ca_age <= dt.timedelta(days=7):
-            evidence = {}
-    except (ValueError, TypeError):
-        evidence = {}
-    if evidence.get("status") != "verified":
-        evidence = {}
+    evidence = current_ca(payload, now)
     rpp = rpp_progress(values, evidence.get("tasks"))
     if rpp_complete(rpp):
         return ("Your RPP KC and CA benchmarks are met. Apply for full membership for staff review."
@@ -119,7 +163,7 @@ async def open_ticket(cog, interaction, kind):
                 raise RuntimeError("Trial service unavailable")
             member = await guild.fetch_member(interaction.user.id)
             current = episode(member.id)
-            pathway, start, deadline = await tc.trial_timing(guild, member)
+            _, _, deadline = await tc.trial_timing(guild, member)
             if not is_trial(member) or not current or not deadline or current["episode_id"] != int(match[2]) or int(deadline.timestamp()) != int(match[3]):
                 return await interaction.followup.send("This reminder is for an older or closed trial. Use your current reminder or contact staff.")
             category_id = APPLICATION_CATEGORY_ID if kind == "application" else SUPPORT_CATEGORY_ID
@@ -129,8 +173,12 @@ async def open_ticket(cog, interaction, kind):
             marker = (f"novus-raidtrial-review:{member.id}:{current['episode_id']}" if kind == "application"
                       else f"novus-trial-support:{member.id}:{current['episode_id']}")
             candidates = []
-            for ch in category.text_channels:
+            for ch in await guild.fetch_channels():
+                if not isinstance(ch, discord.TextChannel) or ch.category_id != category_id:
+                    continue
                 row = app.get_report(ch.id) if kind == "application" else None
+                if row and row[0] == member.id and app.final_approval(ch.id, row[2]):
+                    continue
                 info = metadata(ch.topic)
                 native_owner = re.fullmatch(r"novus-(?:raidtrial-review|trial-support):(\d+):(\d+)", ch.topic or "")
                 if native_owner and int(native_owner[1]) == member.id:
