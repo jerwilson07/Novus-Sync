@@ -37,7 +37,7 @@ def recruitment_payload(guild,bot_user,verify_url,app_url,req_url):
     embed.add_field(name="Getting Started",
         value="1. Verify your RuneScape account.\n2. Review our membership requirements.\n3. Apply for membership.",inline=False)
     embed.add_field(name="Not quite there yet?",
-        value="We offer trial pathways to help you qualify. Contact staff with any questions.",inline=False)
+        value="Choose KC Progression, the Raid Prep Program, or a Raid Trial. Staff can help you find the best fit. Use `!trial` for details.",inline=False)
     embed.set_footer(text=FOOTER)
     view=discord.ui.View(timeout=None)
     view.add_item(discord.ui.Button(label="Verify Account",url=verify_url,row=0))

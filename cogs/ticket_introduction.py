@@ -36,7 +36,8 @@ INTROS = {
     "support": ("support", "Support", 0x55C9E9,
         "Let us know what you need help with.\n\n"
         "• What issue are you experiencing?\n"
-        "• Include relevant details or screenshots.\n\n"
+        "• Include relevant details or screenshots.\n"
+        "• For trial extensions or pathway changes, explain what you need and why.\n\n"
         "-# Never share passwords or account credentials."),
     "donation": ("donation", "Donation", 0x248046,
         "Thanks for supporting Novus!\n\n"

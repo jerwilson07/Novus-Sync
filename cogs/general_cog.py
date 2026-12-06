@@ -185,13 +185,14 @@ class GeneralCog(commands.Cog):
             value=(
                 "`/rsn` • Verify or update your OSRS username.\n"
                 "`/notifyme` • Manage role-change DMs.\n"
-                "`!reqs` • Membership requirements and trial pathways.\n"
+                "`!reqs` • Full membership requirements.\n"
+                "`!trial` • All three trial pathways.\n"
                 "<#1544747251983843349> • Trial Member progress."
             ),
             inline=False,
         )
         if any(role.id==1533946244018344016 for role in getattr(interaction.user,"roles",())):
-            embed.add_field(name="Trial Progress",value="`/rpp` • Personal RPP progress\n`!trial` • All trial pathways",inline=False)
+            embed.add_field(name="Trial Progress",value="`/rpp` • Personal RPP progress\n`/vouches` • View your Raid Trial vouches\nFinal-week and 24-hour DMs include progress, recommendations, and private ticket buttons.",inline=False)
         embed.add_field(
             name="PvM & Progression",
             value=(
@@ -221,8 +222,9 @@ class GeneralCog(commands.Cog):
                 value=(
                     "`/commands` • Staff command directory.\n"
                     "`/approve` • Approve a membership application.\n"
-                    "`/trialpathway` • Classify a Trial Member.\n"
+                    "`/trialpathway` • Assign or change a trial pathway.\n"
                     "`/vouches` • Review recorded vouches.\n"
+                    "Expired trial review in #mod-chat • Extend 3 or 7 days, request status, or conclude.\n"
                     "`/ticket add` / `/ticket remove` • Manage ticket access."
                 ),
                 inline=False,
