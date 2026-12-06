@@ -1,0 +1,24 @@
+name: Novus maintenance audit
+on:
+  push:
+    branches: [maintenance/code-cleanup-20261206]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install static analysis tool
+        run: python -m pip install ruff==0.11.13
+      - name: Check for unused imports, variables, redefinitions, and undefined names
+        run: ruff check --select F401,F811,F821,F841 --output-format concise --exit-zero .
+      - name: Compile all source
+        run: python -m compileall -q .
+      - name: Install bot requirements
+        run: python -m pip install -r requirements.txt
+      - name: Run existing regression suite
+        run: python -m unittest discover -s tests -v
