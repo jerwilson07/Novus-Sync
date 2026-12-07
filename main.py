@@ -889,8 +889,29 @@ class WOMBot(
         elif self.verification_candidate(before) != self.verification_candidate(after):
             await self.refresh_verification_counts()
 
+    async def post_discord_departure(self, member):
+        if member.bot:
+            return
+        guild = member.guild
+        channel = guild.get_channel(self.VERIFICATION_MOD_CHAT)
+        if channel is None or channel.permissions_for(guild.default_role).view_channel:
+            logger.warning("Discord departure notice skipped: staff channel unavailable or public")
+            return
+
+        # The member-removal event retains the cached server nickname, if set.
+        name = member.display_name.replace("\n", " ").replace("\r", " ")
+        name = discord.utils.escape_markdown(discord.utils.escape_mentions(name))
+        try:
+            message = await channel.send(
+                f"**{name}** has left the Discord server.",
+                allowed_mentions=discord.AllowedMentions.none())
+            logger.info("Discord departure notice posted member=%s message=%s", member.id, message.id)
+        except discord.HTTPException:
+            logger.exception("Discord departure notice failed member=%s", member.id)
+
     async def on_member_remove(self, member):
         if member.guild.id == self.VERIFICATION_GUILD:
+            await self.post_discord_departure(member)
             await self.refresh_verification_row(member.id, "left", self.verification_display_name(member))
             if self.verification_candidate(member):
                 await self.refresh_verification_counts()
