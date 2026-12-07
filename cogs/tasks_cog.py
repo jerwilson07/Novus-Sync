@@ -5195,7 +5195,7 @@ class TasksCog(commands.Cog):
 
     @app_commands.command(
         name="promotions",
-        description="Show primary/alt tenure promotions due, overdue, or coming up."
+        description="Show primary/alt tenure promotions due, overdue, or in the next 7 days."
     )
     async def promotions(
         self,
@@ -5272,7 +5272,7 @@ class TasksCog(commands.Cog):
                     c,
                     guild,
                     group_data,
-                    upcoming_days=14
+                    upcoming_days=7
                 )
             )
 
@@ -5292,7 +5292,7 @@ class TasksCog(commands.Cog):
                 f"{audit['active_accounts']}\n"
                 f"Due today: {len(due_today)} | "
                 f"Overdue: {len(overdue)} | "
-                f"Coming up (14d): {len(upcoming)}"
+                f"Coming up (7d): {len(upcoming)}"
             )
 
             sections = []
@@ -5328,7 +5328,7 @@ class TasksCog(commands.Cog):
 
             if upcoming:
                 sections.append(
-                    "**Coming Up (Next 14 Days)**\n"
+                    "**Coming Up (Next 7 Days)**\n"
                     + "\n".join(
                         (
                             f"- {entry['member'].mention} (`{entry['rsn']}`): "
