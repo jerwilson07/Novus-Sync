@@ -2256,11 +2256,79 @@ class ApplicationCog(commands.Cog):
                 await self.confirm_combined_application(channel, report_id, [a.filename for a in images])
                 logger.info("Application resubmitted channel=%s report=%s attachments=%s", channel.id, report_id, count)
                 await notice(interaction, True, "Application updated. Staff will review your revised application.", ephemeral=True)
+                if pathway=="rpp" and values.get("Membership Pathway")!=APPLICATION_OPTIONS["rpp"]:
+                    await self.send_applicant_rpp_preview(interaction,report_id)
             except Exception:
                 logger.exception("Application resubmission failed channel=%s", channel.id)
                 await notice(interaction, True, "Unable to finish resubmission. Check your ticket and retry or contact staff.", ephemeral=True)
             finally:
                 for file in files: file.close()
+
+    async def send_applicant_rpp_preview(self, interaction, report_id):
+        """Private, read-only RPP checklist; no role or trial changes."""
+        channel=interaction.channel
+        try:
+            row=get_report(channel.id)
+            submission=form_submission(channel.id,report_id)
+            if not row or row[2]!=report_id or row[0]!=interaction.user.id or not submission or submission[0]!=row[0]:
+                return
+            embed=discord.Embed(title="✦ Novus RPP • Your Progress",
+                description="**Selected Pathway:** Raid Prep Program",color=discord.Color.blurple())
+            embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
+            values={}
+            raw=None
+            parsed=None
+            wom_note=None
+            try:
+                fresh=await self.bot.fetch_channel(channel.id)
+                applicant_id,rsn=await self.resolve_applicant(fresh,allow_auto_verify=False)
+                if applicant_id==row[0] and rsn and sanitize_rsn(rsn).casefold()==sanitize_rsn(row[1]).casefold():
+                    # Independent lookups preserve partial results if either service fails.
+                    wom,ca=await asyncio.gather(
+                        asyncio.wait_for(self.get_payload(rsn,applicant_id,include_ca=False),timeout=25),
+                        asyncio.wait_for(self.application_ca_evidence(rsn,{"name":rsn,"values":{}},include_qualified=True),timeout=25),
+                        return_exceptions=True)
+                    if not isinstance(wom,BaseException):
+                        payload,wom_note=wom
+                        if payload and sanitize_rsn(str(payload.get("name") or "")).casefold()==sanitize_rsn(rsn).casefold():
+                            values=payload.get("values") or {}
+                    if not isinstance(ca,BaseException):
+                        evidence=ca.get("runeprofile") or {}
+                        if evidence.get("status")=="verified":
+                            raw=evidence.get("tasks")
+                            from cogs.runeprofile_cog import parse_tasks
+                            parsed=parse_tasks(raw)
+            except Exception:
+                logger.exception("Applicant RPP preview lookup unavailable channel=%s",channel.id)
+            progress=rpp_progress(values,raw)
+            wom_known=any(t["kc"] is not None for t in progress["kc"])
+            wom_complete=all(t["kc"] is not None for t in progress["kc"])
+            ca_known=any(t["status"] in ("complete","incomplete") for t in progress["ca"])
+            ca_complete=all(t["status"] in ("complete","incomplete") for t in progress["ca"])
+            if wom_known or ca_known:
+                from cogs.trial_kc_eligibility_cog import add_rpp_display_fields
+                add_rpp_display_fields(embed,values,progress,parsed,show_ca_total=False)
+                if rpp_complete(progress) and not wom_note:
+                    embed.colour=discord.Color.green()
+                if wom_known and wom_note:
+                    embed.add_field(name="Wise Old Man",value="Saved KC snapshot; latest update unconfirmed.",inline=False)
+            else:
+                embed.description+=f"\n\n{STATUS_WARNING} **Progress could not be verified**"
+            plugins=[]
+            if not wom_complete or wom_note:
+                plugins.append("`Wise Old Man`")
+            if not ca_complete:
+                plugins.append("`RuneProfile`")
+            if plugins:
+                embed.add_field(name="RuneLite Setup",
+                    value="Install "+" and ".join(plugins)+" from the Plugin Hub. Open your Collection Log and Combat Achievements in-game to sync your progress.",inline=False)
+            else:
+                embed.set_footer(text="Update WOM and RuneProfile after completing tasks.")
+            await interaction.followup.send(embed=embed,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+            logger.info("Applicant RPP preview delivered channel=%s applicant=%s wom=%s ca=%s",channel.id,row[0],wom_known,ca_known)
+        except Exception:
+            # An optional preview must never invalidate a saved application.
+            logger.exception("Applicant RPP preview delivery failed channel=%s",channel.id)
 
     async def submit_application(self, interaction, report_id, account_type, pathway, referral, attachments, details):
         channel = interaction.channel
@@ -2357,6 +2425,8 @@ class ApplicationCog(commands.Cog):
                 await self.notify_application_staff(channel,report_id)
                 logger.info("Application form submitted channel=%s report=%s response=%s attachments=%s", channel.id, report_id, report_id, len(attachments))
                 await notice(interaction, True, "Application submitted. Staff will review your details and gear.", ephemeral=True)
+                if pathway=="rpp":
+                    await self.send_applicant_rpp_preview(interaction,report_id)
             except Exception:
                 logger.exception("Application form submission failed channel=%s", channel.id)
                 await notice(interaction, True, "Could not complete submission. Check the ticket before retrying; if screenshots already appear, ask staff to review them. You can also post details and gear manually.", ephemeral=True)
