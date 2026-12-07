@@ -89,6 +89,19 @@ def initialize():
         conn.execute("CREATE TABLE IF NOT EXISTS application_staff_notices (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY(channel_id,report_id))")
         conn.execute("INSERT OR IGNORE INTO bot_stats (key,value) VALUES (?,?)",("application_staff_notices_enabled_at",datetime.datetime.now(datetime.timezone.utc).isoformat()))
 
+def application_staff_notice_text(roles):
+    mentions=f"{roles[0].mention} {roles[1].mention}"
+    return f"{check()} **Application Ready for Review**\n{mentions}"
+
+
+def legacy_application_staff_notice_texts(roles):
+    mentions=f"{roles[0].mention} {roles[1].mention}"
+    return {
+        f"{mentions}\n**Reviewing application…**\n-# Application and gear screenshots are ready for review.",
+        f"**Reviewing application…**\n{mentions}\n-# Application and gear screenshots are ready for review.",
+    }
+
+
 def form_submission(channel_id, report_id):
     with closing(db()) as conn:
         return conn.execute("SELECT applicant_id, response_id FROM application_form_submissions WHERE channel_id=? AND report_id=?", (channel_id, report_id)).fetchone()
@@ -1787,9 +1800,7 @@ class ApplicationCog(commands.Cog):
         if not resolved:return
         roles=[channel.guild.get_role(ROLE_IDS[n]) for n in ("moderator","trial moderator")]
         if all(roles):
-            mentions=f"{roles[0].mention} {roles[1].mention}"
-            exact={f"{mentions}\n**Reviewing application…**\n-# Application and gear screenshots are ready for review.",
-                   f"**Reviewing application…**\n{mentions}\n-# Application and gear screenshots are ready for review."}
+            exact=legacy_application_staff_notice_texts(roles) | {application_staff_notice_text(roles)}
             with closing(db()) as conn:
                 notice_row=conn.execute("SELECT message_id FROM application_staff_notices WHERE channel_id=? AND report_id=?",(channel.id,report_id)).fetchone()
             if notice_row:
@@ -3415,8 +3426,8 @@ class ApplicationCog(commands.Cog):
             with closing(db()) as conn:
                 enabled=conn.execute("SELECT value FROM bot_stats WHERE key=?",("application_staff_notices_enabled_at",)).fetchone()
                 submission=conn.execute("SELECT submitted_at FROM application_form_submissions WHERE channel_id=? AND report_id=?",(channel.id,report_id)).fetchone()
-                sent=conn.execute("SELECT 1 FROM application_staff_notices WHERE channel_id=? AND report_id=?",(channel.id,report_id)).fetchone()
-            if sent or not submission or not enabled:
+                sent=conn.execute("SELECT message_id FROM application_staff_notices WHERE channel_id=? AND report_id=?",(channel.id,report_id)).fetchone()
+            if not submission or not enabled:
                 return
             submitted_at=datetime.datetime.fromisoformat(submission[0])
             # Staff explicitly requested a notice for this already-submitted, still-open ticket.
@@ -3437,16 +3448,44 @@ class ApplicationCog(commands.Cog):
             fallback=channel.guild.get_channel(MOD_CHAT_ID)
             if isinstance(fallback,discord.TextChannel) and fallback.id!=channel.id:
                 destinations.append(fallback)
-            local_text=f"{roles[0].mention} {roles[1].mention}\n**Reviewing application…**\n-# Application and gear screenshots are ready for review."
+            local_text=application_staff_notice_text(roles)
             fallback_text=f"{local_text}\n{report.jump_url}"
+            legacy=legacy_application_staff_notice_texts(roles)
+            # Existing notices are edited in place, never reposted or re-pinged.
+            if sent:
+                migrated=getattr(self,"staff_notice_layout_reconciled",None)
+                if migrated is None:
+                    migrated=self.staff_notice_layout_reconciled=set()
+                if sent[0] in migrated:
+                    return
+                for dest in destinations:
+                    try:
+                        existing=await dest.fetch_message(sent[0])
+                    except discord.NotFound:
+                        continue
+                    except discord.Forbidden:
+                        continue
+                    expected=local_text if dest.id==channel.id else fallback_text
+                    old=legacy if dest.id==channel.id else {f"{t}\n{report.jump_url}" for t in legacy}
+                    if (existing.author.id==self.bot.user.id and not existing.embeds
+                            and not existing.attachments and not existing.components
+                            and existing.content in old):
+                        await existing.edit(content=expected,allowed_mentions=discord.AllowedMentions.none())
+                        logger.info("Application staff notice layout updated channel=%s notice=%s",channel.id,existing.id)
+                    migrated.add(sent[0])
+                    return
+                return
             message=None
             for dest in destinations:
                 if not dest.permissions_for(channel.guild.me).read_message_history:
                     continue
                 expected=local_text if dest.id==channel.id else fallback_text
+                old=legacy if dest.id==channel.id else {f"{t}\n{report.jump_url}" for t in legacy}
                 async for candidate in dest.history(limit=None,after=submitted_at):
-                    if candidate.author.id==self.bot.user.id and candidate.content in (expected, expected.replace(f"{roles[0].mention} {roles[1].mention}\n**Reviewing application…**",f"**Reviewing application…**\n{roles[0].mention} {roles[1].mention}",1)):
+                    if candidate.author.id==self.bot.user.id and candidate.content in (old | {expected}):
                         message=candidate
+                        if candidate.content in old and not candidate.embeds and not candidate.attachments and not candidate.components:
+                            await candidate.edit(content=expected,allowed_mentions=discord.AllowedMentions.none())
                         break
                 if message:
                     break
