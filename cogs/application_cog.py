@@ -78,6 +78,7 @@ def initialize():
         conn.execute("CREATE TABLE IF NOT EXISTS application_gear_reviews (channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL, verified_at TEXT NOT NULL, PRIMARY KEY(channel_id, message_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_final_approvals (channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL, pathway TEXT NOT NULL, approved_at TEXT NOT NULL, PRIMARY KEY(channel_id, message_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_trial_offers (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, applicant_id INTEGER NOT NULL, staff_id INTEGER NOT NULL, pathway TEXT NOT NULL, requested_at TEXT NOT NULL, episode_id INTEGER, notice_id INTEGER, PRIMARY KEY(channel_id,report_id))")
+        conn.execute("CREATE TABLE IF NOT EXISTS application_trial_approval_notices (episode_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_trial_graduations (episode_id INTEGER PRIMARY KEY, applicant_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, pathway TEXT NOT NULL, approved_at TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS trial_graduation_hub_delivery (episode_id INTEGER PRIMARY KEY, applicant_id INTEGER NOT NULL, approved_at TEXT NOT NULL, message_id INTEGER)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_message_tests (test_key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
@@ -2501,6 +2502,61 @@ class ApplicationCog(commands.Cog):
                 await notice(interaction,True,"Unable to finish the trial offer. Check the ticket and member role before retrying; confirmed grants will be reconciled.",ephemeral=True)
             return False
 
+    async def notify_trial_approval(self,channel,report_id,member,offer,pathway,deadline):
+        """Staff-only approval card, once per confirmed trial episode."""
+        did,staff,_,requested,eid,_=offer
+        if not eid or channel.id==TEST_CHANNEL or channel.guild.id!=GUILD:
+            return
+        try:
+            requested_at=datetime.datetime.fromisoformat(requested)
+            if requested_at.tzinfo is None:
+                requested_at=requested_at.replace(tzinfo=datetime.timezone.utc)
+            # Include the explicitly shown current gt86 grant, but not unrelated
+            # historic trials. New grants after rollout are all eligible.
+            rollout=datetime.datetime(2026,12,8,5,9,tzinfo=datetime.timezone.utc)
+            row=get_report(channel.id)
+            current_example=bool(row and sanitize_rsn(row[1]).casefold()=="gt86" and requested_at>=rollout-datetime.timedelta(days=1))
+            if requested_at<rollout and not current_example:
+                return
+            with closing(db()) as conn:
+                if conn.execute("SELECT 1 FROM application_trial_approval_notices WHERE episode_id=?",(eid,)).fetchone():
+                    return
+            guild=channel.guild
+            target=guild.get_channel(MOD_CHAT_ID)
+            if not isinstance(target,discord.TextChannel) or target.name!="mod-chat" or target.guild.id!=GUILD or not guild.me:
+                return
+            if target.permissions_for(guild.default_role).view_channel:
+                return
+            perms=target.permissions_for(guild.me)
+            if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
+                return
+            title=f"{check()} Trial Membership Approved"
+            description="\n\n".join([member.mention,f"**Pathway:** {PATHWAY_NAMES[pathway]}",f"**Approved by:** <@{staff}>",f"**Deadline:** <t:{int(deadline.timestamp())}:D>"])
+            stamp=requested_at.replace(microsecond=0)
+            card=discord.Embed(title=title,description=description,color=discord.Color.green(),timestamp=stamp)
+            card.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
+            sent=None
+            async for old in target.history(limit=None,after=requested_at-datetime.timedelta(seconds=1)):
+                if old.author.id!=self.bot.user.id or len(old.embeds)!=1:
+                    continue
+                prior=old.embeds[0]
+                if prior.title==title and prior.timestamp==stamp and (prior.description or "").startswith(member.mention+"\n"):
+                    sent=old
+                    break
+            if sent is None:
+                live=await guild.fetch_member(did)
+                if not is_trial(live) or "member" in canonical_role_names(live) or final_approval(channel.id,report_id):
+                    return
+                sent=await target.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+            confirmed=await target.fetch_message(sent.id)
+            if confirmed.author.id!=self.bot.user.id or not confirmed.embeds or confirmed.embeds[0].title!=title:
+                raise RuntimeError("Trial approval card readback mismatch")
+            with closing(db()) as conn,conn:
+                conn.execute("INSERT OR IGNORE INTO application_trial_approval_notices VALUES (?,?)",(eid,confirmed.id))
+            logger.info("Trial approval mod-chat verified episode=%s member=%s message=%s",eid,did,confirmed.id)
+        except Exception:
+            logger.exception("Trial approval mod-chat delivery pending episode=%s",eid)
+
     async def ensure_trial_welcome(self,channel,report_id):
         """Reconcile one applicant-facing welcome against the current authorized trial.
         This is delivery only: no role, pathway, episode or deadline writes.
@@ -2531,6 +2587,7 @@ class ApplicationCog(commands.Cog):
             return
         key=(channel.id,report_id,eid,pathway,deadline.isoformat())
         if key in self.trial_welcome_verified:
+            await self.notify_trial_approval(channel,report_id,member,offer,pathway,deadline)
             return
         report=await channel.fetch_message(report_id)
         if (report.author.id!=self.bot.user.id or not report.embeds
@@ -2577,6 +2634,7 @@ class ApplicationCog(commands.Cog):
             conn.execute("UPDATE application_trial_offers SET notice_id=? WHERE channel_id=? AND report_id=? AND episode_id=?",
                          (confirmed.id,channel.id,report_id,eid))
         self.trial_welcome_verified.add(key)
+        await self.notify_trial_approval(channel,report_id,member,offer,pathway,deadline)
         logger.info("Trial welcome verified channel=%s report=%s applicant=%s episode=%s pathway=%s notice=%s",channel.id,report_id,did,eid,pathway,confirmed.id)
 
     async def finish_trial_offer(self,channel,report_id):
