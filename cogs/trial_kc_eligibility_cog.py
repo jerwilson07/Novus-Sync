@@ -51,7 +51,8 @@ def rpp_pathway_notice(member_id,deadline):
     return (f"<@{member_id}> {check()} **Trial Pathway Updated**\n"
             "You've been switched to the **Raid Prep Program (RPP)**. Existing KC and completed CAs carry over.\n\n"
             f"**New deadline:** <t:{int(deadline.timestamp())}:D>\n\n"
-            + "\n".join((RPP_GUIDANCE+" • "+KC_GUIDANCE).split(" • ")))
+            + "\n".join((RPP_GUIDANCE+" • "+KC_GUIDANCE).split(" • "))
+            + "\n-# Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync.")
 
 def db():
     return sqlite3.connect("wom_multi.db", timeout=5)
@@ -190,7 +191,10 @@ class TrialKCEligibilityCog(commands.Cog):
             from cogs.runeprofile_cog import parse_tasks
             add_rpp_display_fields(embed,values,progress,parse_tasks(task_data),show_ca_total=False)
             embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
-            embed.set_footer(text="Update WOM and RuneProfile after completing tasks.")
+            if any(t["status"] not in ("complete","incomplete") for t in progress["ca"]):
+                embed.add_field(name="RuneLite Setup",value="Install and enable `RuneProfile`. Open Combat Achievements and Collection Log in-game to sync.",inline=False)
+            else:
+                embed.set_footer(text="Update WOM after tasks; open Combat Achievements and Collection Log to sync RuneProfile.")
             from cogs.trial_progress_cog import LINK
             view=discord.ui.View(timeout=None)
             view.add_item(discord.ui.Button(label="Trial Member Hub",url=TRIAL_HUB_URL))
