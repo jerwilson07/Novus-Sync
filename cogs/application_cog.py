@@ -275,6 +275,8 @@ def compact_trial_grant_notice(content, guild=None):
         "raidtrial":"Track your progress in <#1544747251983843349> or use `/vouches`.",
     }[pathway]
     setup="**RuneLite Setup:** Install `Wise Old Man` and `RuneProfile` from the Plugin Hub to track your KC and Combat Achievements."
+    if pathway=="rpp":
+        setup="**RuneLite Setup:** Install and enable `Wise Old Man` and `RuneProfile` from the Plugin Hub. Open Combat Achievements and Collection Log in-game to sync."
     base=f"{lines[0]}\n\n{check()} **Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}\n\n{setup}"
     if guild is None:
         return base
@@ -2322,9 +2324,9 @@ class ApplicationCog(commands.Cog):
                 plugins.append("`RuneProfile`")
             if plugins:
                 embed.add_field(name="RuneLite Setup",
-                    value="Install "+" and ".join(plugins)+" from the Plugin Hub. Open your Collection Log and Combat Achievements in-game to sync your progress.",inline=False)
+                    value="Install and enable "+" and ".join(plugins)+" from the Plugin Hub."+(" Open Combat Achievements and Collection Log in-game to sync." if not ca_complete else ""),inline=False)
             else:
-                embed.set_footer(text="Update WOM and RuneProfile after completing tasks.")
+                embed.set_footer(text="Update WOM after tasks; open Combat Achievements and Collection Log to sync RuneProfile.")
             await interaction.followup.send(embed=embed,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
             logger.info("Applicant RPP preview delivered channel=%s applicant=%s wom=%s ca=%s",channel.id,row[0],wom_known,ca_known)
         except Exception:
