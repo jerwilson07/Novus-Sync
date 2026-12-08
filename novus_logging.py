@@ -85,7 +85,8 @@ async def handle_interaction_error(interaction,error,action):
     message="Something went wrong. Your action may have been saved; check its status before retrying."
     try:
         if not interaction.response.is_done():
-            await interaction.response.send_message(message,ephemeral=True)
+            if not await try_notice_modal(interaction, message):
+                await interaction.response.send_message(message,ephemeral=True)
         elif interaction.response.type == discord.InteractionResponseType.deferred_channel_message:
             await interaction.edit_original_response(content=message,view=None)
         else:
@@ -163,10 +164,70 @@ async def _dismiss_private(message):
     except discord.HTTPException:
         pass
 
+class NovusNoticeModal(LoggedModal):
+    """Read-only notice; no information is collected."""
+    def __init__(self, content):
+        super().__init__(title="✦ NOVUS | Notice", timeout=180)
+        self.add_item(discord.ui.TextDisplay(content=content))
+
+    async def on_submit(self, interaction):
+        # A modal submission cannot open another modal.
+        await interaction.response.defer()
+
+
+async def try_notice_modal(interaction, content):
+    """Use a modal for eligible initial responses; preserve normal delivery otherwise."""
+    if (interaction.response.is_done()
+            or interaction.type not in (discord.InteractionType.application_command,
+                                        discord.InteractionType.component)
+            or not hasattr(discord.ui, "TextDisplay")
+            or not isinstance(content, str) or not 0 < len(content) <= 4000
+            or re.search(r"https?://|attachment://", content)):
+        return False
+    try:
+        await interaction.response.send_modal(NovusNoticeModal(content))
+        return True
+    except (discord.HTTPException, TypeError, ValueError):
+        # Do not lose important feedback if a client/API rejects the modal.
+        logging.getLogger("novus.interactions").debug("Notice modal unavailable")
+        return False
+
+
+def _notice_modal_content(args, kwargs):
+    # Preserve attachments, interactive views, explicit message lifetimes and
+    # return-value-sensitive webhook calls instead of converting them.
+    if len(args) > 1 or set(kwargs) - {"ephemeral", "content", "embed", "embeds", "allowed_mentions"}:
+        return None
+    content = args[0] if args else kwargs.get("content")
+    embeds = kwargs.get("embeds") or ([kwargs["embed"]] if kwargs.get("embed") else [])
+    if content is not None and not isinstance(content, str):
+        return None
+    parts = [content] if content else []
+    for embed in embeds:
+        data = embed.to_dict()
+        if any(data.get(key) for key in ("url", "image", "thumbnail", "video", "provider", "author", "timestamp")):
+            return None
+        if data.get("title"):
+            parts.append("**" + data["title"] + "**")
+        if data.get("description"):
+            parts.append(data["description"])
+        for field in data.get("fields", []):
+            parts.append("**" + field["name"] + "**\n" + field["value"])
+        if data.get("footer", {}).get("icon_url"):
+            return None
+        if data.get("footer", {}).get("text"):
+            parts.append("-# " + data["footer"]["text"])
+    return "\n\n".join(parts)
+
+
 async def notice(interaction, followup, *args, **kwargs):
-    """Auto-dismiss only short plain private messages, never views or evidence."""
+    """Prefer initial private notice modals; preserve evidence and required followups."""
     if kwargs.get("view") is None:
         kwargs.pop("view",None)
+    if not followup and kwargs.get("ephemeral") is True:
+        modal_content = _notice_modal_content(args, kwargs)
+        if modal_content and await try_notice_modal(interaction, modal_content):
+            return
     content = args[0] if args else kwargs.get("content")
     transient = (
         kwargs.get("ephemeral") is True
