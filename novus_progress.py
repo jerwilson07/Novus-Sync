@@ -99,21 +99,33 @@ def style_progress(content,emojis,limit=2000):
 
 
 def style_trial_kc(content,emojis,limit=2000):
-    """Five connected tiles, 5% resolution. Preserve exact KC beside the bar."""
+    """Prefer five gold tiles; shorten the bar rather than reverting to blocks."""
     if not GOLD_NAMES.issubset(emojis):
         return content
-    def replace(match):
-        n=int(match.group(1).replace(",",""))
-        d=int(match.group(2))
-        if d<=0:
-            return match.group(0)
-        units=min(20,max(0,n*20//d))
-        parts=[]
-        for i in range(5):
-            pos="l" if i==0 else "r" if i==4 else "m"
-            fill=max(0,min(4,units-i*4))
-            color=("c" if n>=d else "g") if fill==4 else str(fill) if fill else "e"
-            parts.append(emojis[f"nvg_{color}{pos}"])
-        return "".join(parts)+f" **{n:,}/{d} KC**"
-    styled=KC_PATTERN.sub(replace,content)
-    return styled if len(styled)<=limit else content
+
+    def render(slots):
+        def replace(match):
+            n=int(match.group(1).replace(",",""))
+            d=int(match.group(2))
+            if d<=0:
+                return match.group(0)
+            units=min(slots*4,max(1 if n>0 else 0,n*slots*4//d))
+            parts=[]
+            for i in range(slots):
+                pos="l" if i==0 else "r" if i==slots-1 else "m"
+                fill=max(0,min(4,units-i*4))
+                color=("c" if n>=d else "g") if fill==4 else str(fill) if fill else "e"
+                parts.append(emojis[f"nvg_{color}{pos}"])
+            return "".join(parts)+f" **{n:,}/{d} KC**"
+        return KC_PATTERN.sub(replace,content)
+
+    # Keep all member rows and the numerical KC counts. Discord counts each
+    # custom emoji's full markup toward the 2,000-character message limit.
+    for slots in (5,4,3,2):
+        styled=render(slots)
+        if len(styled)<=limit:
+            if slots<5 and styled!=content:
+                logger.info("Novus gold KC bars compacted tiles=%s characters=%s",slots,len(styled))
+            return styled
+    logger.warning("Novus gold KC bars exceed inline budget characters=%s",len(content))
+    return content
