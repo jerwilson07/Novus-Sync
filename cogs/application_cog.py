@@ -274,7 +274,7 @@ def compact_trial_grant_notice(content, guild=None):
         "raidtrial":"Track your progress in <#1544747251983843349> or use `/vouches`.",
     }[pathway]
     setup="**RuneLite Setup:** Install `Wise Old Man` and `RuneProfile` from the Plugin Hub to track your KC and Combat Achievements."
-    base=f"{lines[0]}\n\n{check()} **Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}\n\n{setup}\n\n-# Final-week and 24-hour DMs include your progress, recommendations, and options to apply or request a pathway review or extension."
+    base=f"{lines[0]}\n\n{check()} **Trial Membership Granted**\n\n{pathway_line}\n{deadline_line}\n\n{guidance}\n\n{setup}"
     if guild is None:
         return base
     return base+"\n\n"+welcome_text(guild,trial=True)
