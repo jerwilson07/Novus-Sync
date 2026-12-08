@@ -29,6 +29,7 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
+IMMEDIATE_REFRESH_KEY="2026-12-08-noon-refresh-v1"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
 
@@ -99,6 +100,7 @@ def init():
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_current (id INTEGER PRIMARY KEY CHECK(id=1),message_id INTEGER NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_retired (message_id INTEGER PRIMARY KEY)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_refreshes (day TEXT PRIMARY KEY,message_id INTEGER NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS trial_progress_one_time_refreshes (key TEXT PRIMARY KEY,message_id INTEGER NOT NULL)")
         c.execute("INSERT OR IGNORE INTO trial_progress_current SELECT 1,message_id FROM trial_progress_deliveries ORDER BY day DESC LIMIT 1")
 
 def due(now):
@@ -106,7 +108,7 @@ def due(now):
     return local.weekday() in (3,6) and local.hour>=14
 
 def daily_refresh_due(now,refreshed,current_id):
-    return bool(now.astimezone(ET).hour>=14 and current_id is not None and
+    return bool(now.astimezone(ET).hour>=12 and current_id is not None and
                 (not refreshed or refreshed[0]!=current_id))
 
 def scheduled_replacement(scheduled,force,delivered,current_id):
@@ -477,6 +479,7 @@ class TrialProgressCog(commands.Cog):
                 delivered=c.execute("SELECT message_id FROM trial_progress_deliveries WHERE day=?",(day,)).fetchone()
                 current=c.execute("SELECT message_id FROM trial_progress_current WHERE id=1").fetchone()
                 refreshed=c.execute("SELECT message_id FROM trial_progress_refreshes WHERE day=?",(day,)).fetchone()
+                immediate_done=c.execute("SELECT message_id FROM trial_progress_one_time_refreshes WHERE key=?",(IMMEDIATE_REFRESH_KEY,)).fetchone()
             guild=self.bot.get_guild(GUILD)
             tc=self.bot.get_cog("TrialKCEligibilityCog")
             if not guild or not tc or not guild.me:
@@ -546,11 +549,12 @@ class TrialProgressCog(commands.Cog):
                     continue
                 with closing(db()) as c,c:
                     c.execute("DELETE FROM trial_progress_retired WHERE message_id=?",(mid,))
+            immediate_refresh=bool(existing and not immediate_done)
             if not force:
                 if scheduled:
-                    if delivered and existing and delivered[0]==existing.id:
+                    if delivered and existing and delivered[0]==existing.id and not immediate_refresh:
                         return True
-                elif not daily_refresh_due(now,refreshed,existing.id if existing else None):
+                elif not immediate_refresh and not daily_refresh_due(now,refreshed,existing.id if existing else None):
                     return True
             replace=None
             if existing and scheduled_replacement(scheduled,force,delivered,existing.id):
@@ -635,13 +639,18 @@ class TrialProgressCog(commands.Cog):
                 c.execute("INSERT OR REPLACE INTO trial_progress_current VALUES (1,?)",(msg.id,))
                 if scheduled and not force:
                     c.execute("INSERT OR REPLACE INTO trial_progress_deliveries VALUES (?,?)",(day,msg.id))
-                c.execute("INSERT OR REPLACE INTO trial_progress_refreshes VALUES (?,?)",(day,msg.id))
+                if now.astimezone(ET).hour>=12:
+                    c.execute("INSERT OR REPLACE INTO trial_progress_refreshes VALUES (?,?)",(day,msg.id))
                 c.executemany("INSERT OR REPLACE INTO trial_progress_ca VALUES (?,?)",snapshots)
                 if replace and replace.id!=msg.id:
                     c.execute("INSERT OR IGNORE INTO trial_progress_retired VALUES (?)",(replace.id,))
             if not await ensure_report_pin(hub,confirmed,self.bot.user.id):
                 logger.warning("Trial report pin unverified; retaining previous report")
                 return False
+            if not immediate_done:
+                with closing(db()) as c,c:
+                    c.execute("INSERT OR IGNORE INTO trial_progress_one_time_refreshes VALUES (?,?)",(IMMEDIATE_REFRESH_KEY,msg.id))
+                logger.info("Novus trial progress immediate refresh verified message=%s members=%s",msg.id,len(verified_members))
             await self.cleanup_report_pin_notices(hub,confirmed)
             if replace and replace.id!=msg.id:
                 try:
