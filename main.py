@@ -1,6 +1,6 @@
 import aiohttp
 import discord
-from novus_logging import check, bind_novus_ui, start_check_migration
+from novus_logging import check, bind_novus_ui, start_check_migration, notice
 from discord.ext import commands
 import sqlite3
 import datetime
@@ -382,12 +382,12 @@ class VerificationReviewButton(discord.ui.DynamicItem[discord.ui.Button], templa
     async def callback(self, interaction):
         bot = interaction.client
         if not bot.verification_staff_allowed(interaction):
-            await interaction.response.send_message("Only Novus staff in #mod-chat can use this button.", ephemeral=True)
+            await notice(interaction, False, "Only Novus staff in #mod-chat can use this button.", ephemeral=True)
             return
         # The explicitly labelled button is the staff member's confirmation.
         # Stale Remind buttons must not silently become direct-send controls.
         if self.item.label not in ("Send requested DM", "Send DM"):
-            await interaction.response.send_message("Use the updated verification review card.", ephemeral=True)
+            await notice(interaction, False, "Use the updated verification review card.", ephemeral=True)
             return
         await bot.send_verification_reminder(
             interaction, discord.Object(id=self.member_id), True, from_button=True)
@@ -919,10 +919,10 @@ class WOMBot(
     async def send_verification_reminder(self, interaction, member, requested, *, from_button=False):
         guild = interaction.guild
         if not self.verification_staff_allowed(interaction):
-            await interaction.response.send_message("This command is restricted to Novus staff in #mod-chat.", ephemeral=True)
+            await notice(interaction, False, "This command is restricted to Novus staff in #mod-chat.", ephemeral=True)
             return
         if not requested:
-            await interaction.response.send_message("Only send when the guest has requested verification assistance.", ephemeral=True)
+            await notice(interaction, False, "Only send when the guest has requested verification assistance.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=not from_button)
         if guild.get_role(self.VERIFICATION_ROLE) is None:
