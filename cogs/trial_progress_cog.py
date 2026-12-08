@@ -29,6 +29,7 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
+RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
 
 def compact_rpp_report(content):
@@ -72,7 +73,7 @@ def format_trial_report_resources(content):
             continue
         if stripped in ("Mentor / recorded proof still required.","Mentor/recorded proof required for staff review."):
             continue
-        if stripped in (VOUCH_GUIDE_LINK,"-# "+VOUCH_GUIDE_LINK):
+        if stripped in (VOUCH_GUIDE_LINK,"-# "+VOUCH_GUIDE_LINK,RPP_SYNC_NOTE):
             continue
         if stripped.startswith("-# ") and re.match(r"^\s*`?(?:!reqs|!trial|!rpp|!raidtrial|/rpp|/vouch(?:es)?)`?(?:\s|$)",stripped[3:]):
             continue
@@ -82,7 +83,10 @@ def format_trial_report_resources(content):
         del lines[footer-1]
         footer-=1
     lines[footer:footer]=["",REPORT_COMMANDS,""]
-    return compact_rpp_report("\n".join(lines))
+    compact=compact_rpp_report("\n".join(lines))
+    if re.search(r" • \?/\d+ CAs",compact):
+        compact=compact.replace(REPORT_COMMANDS,RPP_SYNC_NOTE+"\n"+REPORT_COMMANDS,1)
+    return compact
 
 
 def db():
