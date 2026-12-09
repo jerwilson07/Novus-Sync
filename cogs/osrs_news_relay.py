@@ -219,6 +219,8 @@ class OSRSNewsRelay(commands.Cog):
         # Explicit backfill may use an already-forwarded public announcement;
         # routine delivery requires both official subscriptions to be moved.
         ready = incoming == SOURCES and direct == set()
+        if ready:
+            await self.manual_dec9(dest, roles, now)
         after = max(start, now - dt.timedelta(hours=36))
         candidates = await self.history(feed, after)
         backfill = now.astimezone(NY).date() == TODAY and not self.get_setting("backfill_20261209")
@@ -258,6 +260,32 @@ class OSRSNewsRelay(commands.Cog):
             if len(group) == 1 and now - group[0]["time"] < HOLD:
                 continue
             await self.deliver(dest, roles, group)
+
+    async def manual_dec9(self, dest, roles, now):
+        # Owner supplied the exact source messages because follows do not backfill.
+        keys = ("1580174211849388032", "1580176620780785665")
+        if self.get_setting("backfill_20261209") or any(self.post_id(k) is not None for k in keys):
+            return
+        if now.astimezone(NY).date() != TODAY:
+            return
+        news = "Mobile updates for budding adventurers are here, alongside Android Picture-in-Picture support! 📲\n\nPlus, clickbox adjustments for the Prison of Ræun, TFA fixes and more! 🔲\n\nhttps://osrs.game/Mobile-QoL-&-More\n\n**Earlier update timing notice**\nPSA: 📢 Today’s game update is being delayed by ~30 minutes while we work to resolve a technical issue with the in-game interface.\n\nThe 45-minute countdown timer will begin at 11:15am UTC with the game update launching at 12:00pm UTC.\n\nDowntime will be minimal, as is normal with regular game updates."
+        changes = "**🔧 Other Changes**\n- All Members' weapons will now retain their idle, walk, run and turn animations in F2P worlds. For example, The Obligator’s chain draping idle animation will persist when you hop from a Members to a F2P world.\n- The Soulreaper axe's special attack now prevents teleportation immediately after it's used in PvP, consistently with other special attacks.\n- The 'Unstuff' option on various stuffed fish has been fixed so that their stuffing can be removed, if desired.\n- Fixed various Z-buffer issues including:\n  - Goblin skirts not rendering correctly.\n  - Shelves clipping into the wall at The Shrimp and Parrot pub in Brimhaven.\n  - The lift platform clipping into the ground during Royal Trouble.\n  - The flickering of tiles on the floor at the mine area of the Forgettable Tale…\n  - And more!\n- The Grand Exchange history screen now correctly shows commas when showing 1,000 and up.\n- The Ornamented Iban staff now uses the correct blast animation.\n- We fixed an issue causing you to be unable to reclaim the Abyssal Needle for free from the Rift-guardian after having bought the Abyssal Needle from the reward shop.\n- We fixed the animations of the dwarfs attending the meeting during The Giant Dwarf, no more unexpected stretching!\n- The Leagues Tutor will no longer misinform players about the status of Leagues VI: Demonic Pacts.\n- An icon has been moved to the correct place in the House Options menu.\n- Personal bests at Doom of the Mokhaiotl will now show the correct time, and only when you’ve beaten your previous PB.\n- Dying on a Hardcore Ironman account while you have an active de-iron timer will no longer reset that timer. Your account will revert to a regular Ironman account, but your timer to revert to non-iron will continue.\n- Two-handed spear type weapons, such as the Sunspear and more, are now being held correctly by the body type B player characters.\n- Slayer Masters Aya and Turael can now be politely asked to stop recommending different Slayer Masters, both in-person and through Astral Contact. There are two ways to do this:\n  - When they next ask you if you want to go to a higher level Slayer Master, you’ll receive a dialogue option to ask them to stop.\n  - You can talk to them about the difficulty of your assignments and follow through the dialogue until you’re able to ask them to stop checking your level.\n- We’ve made sure that clan names will no longer be cut off from the Clan Recruitment board.\n- The chat message letting you know your Ironwood or Rosewood blowpipe has ran out of darts will no longer mention scales.\n- The routefinding has been improved for players clicking the Shilo Village stepping stone.\n- You’ll now be able to pass the Mithril rocks on Crandor Island when travelling from south to north.\n\n**☠️ PvP Rota**\nThe PvP rota has moved to **Period B:**\n- 560 - (UK) - PvP World\n- 319 - (US) - Bounty Hunter World\n- 579 - (US) - High-Risk PvP World\n- 561 - (UK) - Free-to-Play PvP World\n- 580 - (US) - LMS Competitive\n\nWorld 390 (AUS) for LMS Competitive has been __**de-activated**__ with this rota.\n\nWorld 569 (AUS) for Bounty Hunter has been **__de-activated__** with this rota.\n\nThe PvP Arena is using **'Max/Med'** loadouts in Ranked Duels and Tournaments this week."
+        prefix = " ".join(r.mention for r in roles)
+        content = prefix + "\n\n" + news
+        if len(content) > 2000 or len(changes) > 4096 or not dest.permissions_for(dest.guild.me).embed_links:
+            log.warning("OSRS news relay manual backfill: missing embed permission or size limit")
+            return
+        # Persist claim before send, so restarting cannot double-ping.
+        for key in keys:
+            self.db.execute("INSERT OR IGNORE INTO relayed VALUES (?, -1)", (key,))
+        self.db.commit()
+        post = await dest.send(content, embed=discord.Embed(description=changes),
+                               allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=roles, replied_user=False))
+        for key in keys:
+            self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (post.id, key))
+        self.db.commit()
+        self.setting("backfill_20261209", "done")
+        log.info("OSRS news relay manual backfill posted: destination=%s message=%s", DEST, post.id)
 
     async def deliver(self, dest, roles, group):
         previous = {self.post_id(r["key"]) for r in group} - {None}
