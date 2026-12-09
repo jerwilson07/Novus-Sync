@@ -19,6 +19,7 @@ OSRS = 324132423636090880
 NEWS = 615203531028168704
 CHANGE = 1405134750821388479
 SOURCES = {NEWS, CHANGE}
+NOVUS_GOLD = 0xC7A45B
 TODAY = dt.date(2026, 12, 9)  # Explicit one-time backfill requested by owner.
 NY = ZoneInfo("America/New_York")
 HOLD = dt.timedelta(minutes=15)
@@ -218,6 +219,7 @@ class OSRSNewsRelay(commands.Cog):
         start = dt.datetime.combine(TODAY, dt.time.min, tzinfo=NY).astimezone(dt.timezone.utc)
         # Explicit backfill may use an already-forwarded public announcement;
         # routine delivery requires both official subscriptions to be moved.
+        await self.restyle_dec9(dest)
         ready = incoming == SOURCES and direct == set()
         if ready:
             await self.manual_dec9(dest, roles, now)
@@ -261,6 +263,22 @@ class OSRSNewsRelay(commands.Cog):
                 continue
             await self.deliver(dest, roles, group)
 
+    async def restyle_dec9(self, dest):
+        if self.get_setting("dec9_gold_v1"):
+            return
+        post_id = self.post_id("1580174211849388032")
+        if post_id != 1580242249529303191:
+            return
+        message = await dest.fetch_message(post_id)
+        if message.author.id != self.bot.user.id or not message.embeds:
+            return
+        embeds = [discord.Embed.from_dict(e.to_dict()) for e in message.embeds]
+        for embed in embeds:
+            embed.colour = NOVUS_GOLD
+        await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
+        self.setting("dec9_gold_v1", "done")
+        log.info("OSRS news relay existing post restyled gold: message=%s", post_id)
+
     async def manual_dec9(self, dest, roles, now):
         # Owner supplied the exact source messages because follows do not backfill.
         keys = ("1580174211849388032", "1580176620780785665")
@@ -279,7 +297,7 @@ class OSRSNewsRelay(commands.Cog):
         for key in keys:
             self.db.execute("INSERT OR IGNORE INTO relayed VALUES (?, -1)", (key,))
         self.db.commit()
-        post = await dest.send(content, embed=discord.Embed(description=changes),
+        post = await dest.send(content, embed=discord.Embed(description=changes, colour=NOVUS_GOLD),
                                allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=roles, replied_user=False))
         for key in keys:
             self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (post.id, key))
@@ -297,6 +315,9 @@ class OSRSNewsRelay(commands.Cog):
             return True
         body = render_group(group)
         files, embeds = [], []
+        # Put detailed changelog underneath the main news, in a gold embed.
+        news_body = render_group([r for r in group if r["source"] == NEWS])
+        change_body = render_group([r for r in group if r["source"] == CHANGE])
         seen_files, seen_embeds = set(), set()
         perms = dest.permissions_for(dest.guild.me)
         try:
@@ -319,13 +340,22 @@ class OSRSNewsRelay(commands.Cog):
                     key = str(embed.to_dict())
                     if key not in seen_embeds:
                         seen_embeds.add(key)
-                        embeds.append(discord.Embed.from_dict(embed.to_dict()))
+                        copied = discord.Embed.from_dict(embed.to_dict())
+                        if item['source'] == CHANGE:
+                            copied.colour = NOVUS_GOLD
+                        embeds.append(copied)
             if not perms.embed_links or len(embeds) > 10 or sum(map(len, embeds)) > 6000:
                 for e in embeds:
                     body += "\n" + "\n".join(str(v) for v in (e.title, e.description, e.url, e.image.url, e.thumbnail.url) if v)
                     for field in e.fields:
                         body += f"\n{field.name}: {field.value}"
                 embeds = []
+            if (not previous and change_body and perms.embed_links
+                    and len(change_body) <= 4096 and len(embeds) < 10
+                    and sum(map(len, embeds)) + len(change_body) <= 6000
+                    and body == render_group(group)):
+                embeds.insert(0, discord.Embed(description=change_body, colour=NOVUS_GOLD))
+                body = news_body
             if not (body.strip() or files or embeds):
                 log.warning("OSRS news relay: empty source content")
                 return False
@@ -364,6 +394,9 @@ class OSRSNewsRelay(commands.Cog):
                 if len(detail) > 1900:
                     files.append(discord.File(io.BytesIO(detail.encode()), filename="osrs-changelog.txt"))
                     detail = "Full changelog attached."
+                if detail and perms.embed_links and len(detail) <= 4096 and len(embeds) < 10 and sum(map(len, embeds)) + len(detail) <= 6000:
+                    embeds.insert(0, discord.Embed(description=detail, colour=NOVUS_GOLD))
+                    detail = ""
                 post = await dest.send("**Game changelog / additional details**\n" + detail,
                                        embeds=embeds, files=files[:10], allowed_mentions=discord.AllowedMentions.none())
                 post_id = next(iter(previous))
