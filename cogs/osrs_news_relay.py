@@ -344,7 +344,7 @@ class OSRSNewsRelay(commands.Cog):
         return thread
 
     async def move_dec9_to_thread(self, dest):
-        if self.get_setting("dec9_thread_v1"):
+        if self.get_setting("dec9_thread_exact_v2"):
             return
         post_id = self.post_id("1580174211849388032")
         if post_id != 1580242249529303191 or not self.get_setting("dec9_complete_silent_v2"):
@@ -352,34 +352,33 @@ class OSRSNewsRelay(commands.Cog):
         parent = await dest.fetch_message(post_id)
         if parent.author.id != self.bot.user.id:
             return
-        marker = "**📱 New Player Mobile Updates**"
-        if marker not in parent.content:
-            log.warning("OSRS news relay migration: expected changelog not found")
-            return
-        _, first = parent.content.split(marker, 1)
-        descriptions = [marker + first]
-        retained = []
-        for embed in parent.embeds:
-            if embed.description and any(s in embed.description for s in ("**📱 Android Picture in Picture**", "**🔧 Other Changes**", "**🪦 The Graveyard**")):
-                descriptions.append(embed.description)
-            elif embed.type == "rich":
-                retained.append(embed)
-        if len(descriptions) < 3:
-            log.warning("OSRS news relay migration: missing changelog blocks; leaving parent intact")
-            return
-        thread = await self.changelog_thread(dest, parent, "Changelog | December 9th")
-        existing = set()
-        async for msg in thread.history(limit=100):
-            if msg.author.id == self.bot.user.id:
-                existing.update(e.description for e in msg.embeds if e.description)
-        for description in descriptions:
-            if description not in existing:
-                await thread.send(embed=discord.Embed(description=description, colour=NOVUS_GOLD),
-                                  allowed_mentions=discord.AllowedMentions.none())
+        descriptions = ["# Changelog - December 9th\n\n**📱 New Player Mobile Updates**\n- We’ve disabled autocorrect and predictive text within the game wherever the in-game keyboard is used.\n  - While we’ve turned the function off within the game, some devices retain overall control of that function. So you may find that your device’s keyboard is still inputting those autocorrected words. This isn’t something we are able to act on, as some devices or keyboard providers don’t follow the app’s request.\n- We’ve added a step to Tutorial Island to introduce how to control the camera on mobile. You’ll only see this guide if you start Tutorial Island on mobile.\n- We’ve updated the Character name selection UI on Tutorial Island to make it clearer for new players, plus to prevent the keyboard covering important info on mobile. This only applies to Tutorial Island, and is shown on both mobile and desktop.\n- To give new adventurers more breathing room when they find themselves on Tutorial Island, all those UI boxes that are usually open and crowding the screen will now be closed by default.\n\n**📱 Android Picture in Picture**\n- Our open beta for Android Picture in Picture is here! It’s currently opt-in so we can monitor feedback and address any issues before we roll it out permanently.\n- Use the following commands in your chat box to enable/disable:\n  - ::pip-on\n  - ::pip-off\n- Reminder that some operating systems may overrule settings implemented in the game, which we’re unable to control.\n\n**🪦 The Graveyard**\n- Updated the clickboxes of various obstacles in the Prison of Ræun Agility course.\n  - Made the floating planks and the stepping stone pillars the actual clickboxes.\n  - Changed the clickboxes for larger obstacles, where you previously had to click between them:\n    - The boat hulls as a whole have been made clickable for the shipwreck obstacles.\n    - We’ve moved the gap clickboxes to the ledge you’re jumping to and updated the “jump-to” label to be more descriptive. We’ve also added some little visuals like footprints and icy trails to make it clearer where to click.\n\n**📚 The Fractured Archive**\n- The arrow projectiles now correctly target and hit Moia and the Archive Guardian, instead of her feet and his tentacles.\n- The Fractured Archive has been added to the Boss Kill section of the Adventure Log in the POH.\n- When Ocellus drops to 0HP, all players and spectators will now see it zero-out, not just the player making the final hit.\n- Gathering Sprites are no longer able to escape into the walls of the lobby mining area.\n- Rondache charges now correctly reset when teleporting, bringing it in-line with the behaviour of similar items like Zorya’s tome.\n- We updated a handful of TFA animations to be even more fitting for their environment.\n- The Obligator’s attack animations have been updated to function correctly in additional locations where they previously didn’t, such as at Nex against the icicles.\n- Fixed the base of The Smorks’ turret so that it no longer rotates.\n- Zorya’s tome’s VFX correctly plays when using the special attack in PvP.\n- Spectators heading into the loot room after a unique chest has been opened will now be able to see the unique item inside the chest, if it hasn’t been picked up yet.\n\n**🪦 Hardcore Worlds**\n- After dying in the Wilderness, you’ll no longer be able to enter there until you have regained a total level of 200, or until 3 days have passed.\n- Fixed an issue that was causing some Hardcore World death broadcasts not to appear.", "**🔧 Other Changes**\n- All Members' weapons will now retain their idle, walk, run and turn animations in F2P worlds. For example, The Obligator’s chain draping idle animation will persist when you hop from a Members to a F2P world.\n- The Soulreaper axe's special attack now prevents teleportation immediately after it's used in PvP, consistently with other special attacks.\n- The 'Unstuff' option on various stuffed fish has been fixed so that their stuffing can be removed, if desired.\n- Fixed various Z-buffer issues including:\n  - Goblin skirts not rendering correctly.\n  - Shelves clipping into the wall at The Shrimp and Parrot pub in Brimhaven.\n  - The lift platform clipping into the ground during Royal Trouble.\n  - The flickering of tiles on the floor at the mine area of the Forgettable Tale…\n  - And more!\n- The Grand Exchange history screen now correctly shows commas when showing 1,000 and up.\n- The Ornamented Iban staff now uses the correct blast animation.\n- We fixed an issue causing you to be unable to reclaim the Abyssal Needle for free from the Rift-guardian after having bought the Abyssal Needle from the reward shop.\n- We fixed the animations of the dwarfs attending the meeting during The Giant Dwarf, no more unexpected stretching!\n- The Leagues Tutor will no longer misinform players about the status of Leagues VI: Demonic Pacts.\n- An icon has been moved to the correct place in the House Options menu.\n- Personal bests at Doom of the Mokhaiotl will now show the correct time, and only when you’ve beaten your previous PB.\n- Dying on a Hardcore Ironman account while you have an active de-iron timer will no longer reset that timer. Your account will revert to a regular Ironman account, but your timer to revert to non-iron will continue.\n- Two-handed spear type weapons, such as the Sunspear and more, are now being held correctly by the body type B player characters.\n- Slayer Masters Aya and Turael can now be politely asked to stop recommending different Slayer Masters, both in-person and through Astral Contact. There are two ways to do this:\n  - When they next ask you if you want to go to a higher level Slayer Master, you’ll receive a dialogue option to ask them to stop.\n  - You can talk to them about the difficulty of your assignments and follow through the dialogue until you’re able to ask them to stop checking your level.\n- We’ve made sure that clan names will no longer be cut off from the Clan Recruitment board.\n- The chat message letting you know your Ironwood or Rosewood blowpipe has ran out of darts will no longer mention scales.\n- The routefinding has been improved for players clicking the Shilo Village stepping stone.\n- You’ll now be able to pass the Mithril rocks on Crandor Island when travelling from south to north.\n\n**☠️ PvP Rota**\nThe PvP rota has moved to **Period B:**\n- 560 - (UK) - PvP World\n- 319 - (US) - Bounty Hunter World\n- 579 - (US) - High-Risk PvP World\n- 561 - (UK) - Free-to-Play PvP World\n- 580 - (US) - LMS Competitive\n\nWorld 390 (AUS) for LMS Competitive has been __**de-activated**__ with this rota.\n\nWorld 569 (AUS) for Bounty Hunter has been **__de-activated__** with this rota.\n\nThe PvP Arena is using **'Max/Med'** loadouts in Ranked Duels and Tournaments this week."]
         news = "Mobile updates for budding adventurers are here, alongside Android Picture-in-Picture support! 📲\n\nPlus, clickbox adjustments for the Prison of Ræun, TFA fixes and more! 🔲\n\nhttps://osrs.game/Mobile-QoL-&-More\n\nPSA: 📢  Today’s game update is being delayed by ~30 minutes while we work to resolve a technical issue with the in-game interface.\n\nThe 45-minute countdown timer will begin at 11:15am UTC with the game update launching at 12:00pm UTC.\n\nDowntime will be minimal, as is normal with regular game updates."
+        assert all(len(t) <= 4096 for t in descriptions)
+        thread = await self.changelog_thread(dest, parent, "Changelog | December 9th")
+        existing = []
+        async for msg in thread.history(limit=100, oldest_first=True):
+            if msg.author.id == self.bot.user.id and msg.embeds and any(
+                e.description and ("New Player Mobile Updates" in e.description or
+                "Android Picture in Picture" in e.description or
+                "Other Changes" in e.description) for e in msg.embeds):
+                existing.append(msg)
+        for i, description in enumerate(descriptions):
+            embed = discord.Embed(description=description, colour=NOVUS_GOLD)
+            if i < len(existing):
+                if existing[i].embeds[0].description != description:
+                    await existing[i].edit(content=None, embeds=[embed], allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await thread.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        # Delete only superseded bot-generated changelog blocks, after copying.
+        for msg in existing[len(descriptions):]:
+            await msg.delete()
+        retained = [e for e in parent.embeds if e.type == "rich" and not (
+            e.description and any(s in e.description for s in ("Android Picture in Picture", "Other Changes", "The Graveyard")))]
         await parent.edit(content=news, embeds=retained, allowed_mentions=discord.AllowedMentions.none())
         self.setting("dec9_thread_v1", str(thread.id))
-        log.info("OSRS news relay December 9 changelog moved to public thread: parent=%s thread=%s", parent.id, thread.id)
+        self.setting("dec9_thread_exact_v2", "done")
+        log.info("OSRS news relay exact December 9 changelog in public thread: parent=%s thread=%s", parent.id, thread.id)
 
     async def send_source(self, channel, item, changelog=False):
         body = item["body"]
