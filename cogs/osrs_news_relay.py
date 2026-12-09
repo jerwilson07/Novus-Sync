@@ -224,6 +224,7 @@ class OSRSNewsRelay(commands.Cog):
         # routine delivery requires both official subscriptions to be moved.
         await self.restyle_dec9(dest)
         await self.move_dec9_to_thread(dest)
+        await self.move_dec9_to_standalone(dest)
         ready = incoming == SOURCES and direct == set()
         if ready:
             await self.manual_dec9(dest, roles, now)
@@ -331,17 +332,79 @@ class OSRSNewsRelay(commands.Cog):
         log.info("OSRS news relay manual backfill posted: destination=%s message=%s", DEST, post.id)
 
     async def changelog_thread(self, dest, parent, name):
-        thread = dest.guild.get_thread(parent.id)
-        if thread is None:
-            try:
-                thread = await self.bot.fetch_channel(parent.id)
-            except discord.NotFound:
-                thread = await parent.create_thread(name=name[:100], auto_archive_duration=1440)
-        if not isinstance(thread, discord.Thread) or thread.parent_id != dest.id or thread.type not in (discord.ChannelType.public_thread, discord.ChannelType.news_thread):
-            raise RuntimeError("OSRS news relay: unexpected thread destination")
+        key = f"standalone_changelog:{parent.id}"
+        saved = self.get_setting(key)
+        if saved:
+            thread = await self.bot.fetch_channel(int(saved))
+        else:
+            thread = await dest.create_thread(name=name[:100], type=discord.ChannelType.public_thread,
+                                              auto_archive_duration=1440)
+            self.setting(key, str(thread.id))
+        if not isinstance(thread, discord.Thread) or thread.parent_id != dest.id or thread.id == parent.id:
+            raise RuntimeError("OSRS news relay: unexpected standalone thread destination")
         if thread.archived:
             await thread.edit(archived=False)
         return thread
+
+    async def link_changelog(self, parent, thread):
+        view = discord.ui.View(timeout=None)
+        view.add_item(discord.ui.Button(label="View Changelog", style=discord.ButtonStyle.link,
+                                       url=f"https://discord.com/channels/{parent.guild.id}/{thread.id}"))
+        await parent.edit(view=view, allowed_mentions=discord.AllowedMentions.none())
+
+    async def move_dec9_to_standalone(self, dest):
+        if self.get_setting("dec9_standalone_v1"):
+            return
+        if not self.get_setting("dec9_thread_exact_v2"):
+            return
+        parent = await dest.fetch_message(1580242249529303191)
+        if parent.author.id != self.bot.user.id:
+            return
+        old = await self.bot.fetch_channel(parent.id)
+        if not isinstance(old, discord.Thread) or old.parent_id != dest.id:
+            raise RuntimeError("OSRS news relay: unexpected original thread")
+        messages = [m async for m in old.history(limit=101, oldest_first=True)]
+        notes = [m for m in messages if m.id != parent.id and m.author.id == self.bot.user.id
+                 and m.embeds and any(e.description and ("New Player Mobile Updates" in e.description
+                 or "Other Changes" in e.description) for e in m.embeds)]
+        if len(notes) != 2 or not any("PvP Rota" in (e.description or "") for m in notes for e in m.embeds):
+            log.warning("OSRS news relay standalone migration: complete original changelog not found")
+            return
+        thread = await self.changelog_thread(dest, parent, "Changelog | December 9th")
+        existing = set()
+        async for m in thread.history(limit=100):
+            if m.author.id == self.bot.user.id:
+                existing.update(e.description for e in m.embeds if e.description)
+        for m in notes:
+            if all(e.description in existing for e in m.embeds):
+                continue
+            await thread.send(content=m.content or None,
+                              embeds=[discord.Embed.from_dict(e.to_dict()) for e in m.embeds],
+                              allowed_mentions=discord.AllowedMentions.none())
+        verified = set()
+        async for m in thread.history(limit=100):
+            if m.author.id == self.bot.user.id:
+                verified.update(e.description for e in m.embeds if e.description)
+        if not all(e.description in verified for m in notes for e in m.embeds):
+            raise RuntimeError("OSRS news relay: standalone verification failed")
+        await self.link_changelog(parent, thread)
+        self.setting("dec9_standalone_v1", str(thread.id))
+        log.info("OSRS news relay standalone changelog verified: parent=%s thread=%s", parent.id, thread.id)
+        # Remove the obsolete attached copy only if it has no member discussion.
+        # Otherwise archive it and keep the history accessible.
+        note_ids = {m.id for m in notes}
+        safe_to_remove = len(messages) < 101 and all(
+            m.id == parent.id or m.id in note_ids or m.type == discord.MessageType.thread_starter_message
+            for m in messages)
+        try:
+            if safe_to_remove:
+                await old.delete(reason="Replaced duplicate attached changelog with verified standalone thread")
+                log.info("OSRS news relay old attached changelog removed: thread=%s", old.id)
+            elif not old.archived:
+                await old.edit(archived=True)
+                log.info("OSRS news relay old attached changelog archived to preserve discussion: thread=%s", old.id)
+        except discord.HTTPException:
+            log.warning("OSRS news relay could not retire old thread; new linked thread remains available")
 
     async def move_dec9_to_thread(self, dest):
         if self.get_setting("dec9_thread_exact_v2"):
@@ -465,6 +528,7 @@ class OSRSNewsRelay(commands.Cog):
                     parent = await dest.send(name, allowed_mentions=discord.AllowedMentions.none())
                 thread = await self.changelog_thread(dest, parent, name)
                 await self.send_source(thread, item, changelog=True)
+                await self.link_changelog(parent, thread)
             self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (parent.id, item["key"]))
             self.db.commit()
             log.info("OSRS news relay posted source=%s parent=%s", item["key"], parent.id)
