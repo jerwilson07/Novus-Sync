@@ -194,13 +194,7 @@ class OSRSNewsRelay(commands.Cog):
         if not isinstance(feed, discord.TextChannel) or not isinstance(dest, discord.TextChannel):
             log.warning("OSRS news relay: missing feed or destination")
             return
-        roles = []
-        for name in ("member", "trial member"):
-            matches = [r for r in guild.roles if r.name.strip().casefold() == name]
-            if len(matches) != 1:
-                log.warning("OSRS news relay: ambiguous or missing role %s", name)
-                return
-            roles.append(matches[0])
+        roles = []  # News is silent; no membership role notifications.
         incoming, direct = await self.subscriptions(feed), await self.subscriptions(dest)
         permissions = dest.permissions_for(guild.me)
         state = (incoming, direct, self.bot.intents.message_content, permissions.send_messages, permissions.mention_everyone)
@@ -210,9 +204,6 @@ class OSRSNewsRelay(commands.Cog):
                      permissions.send_messages, permissions.mention_everyone)
             self.last_preflight = state
         if not self.bot.intents.message_content or not permissions.send_messages:
-            return
-        if any(not r.mentionable and not permissions.mention_everyone for r in roles):
-            log.warning("OSRS news relay: cannot ping membership roles")
             return
 
         now = discord.utils.utcnow()
@@ -264,7 +255,7 @@ class OSRSNewsRelay(commands.Cog):
             await self.deliver(dest, roles, group)
 
     async def restyle_dec9(self, dest):
-        if self.get_setting("dec9_gold_v1"):
+        if self.get_setting("dec9_complete_silent_v2"):
             return
         post_id = self.post_id("1580174211849388032")
         if post_id != 1580242249529303191:
@@ -272,12 +263,33 @@ class OSRSNewsRelay(commands.Cog):
         message = await dest.fetch_message(post_id)
         if message.author.id != self.bot.user.id or not message.embeds:
             return
-        embeds = [discord.Embed.from_dict(e.to_dict()) for e in message.embeds]
-        for embed in embeds:
-            embed.colour = NOVUS_GOLD
-        await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
-        self.setting("dec9_gold_v1", "done")
-        log.info("OSRS news relay existing post restyled gold: message=%s", post_id)
+        extra = "**📱 New Player Mobile Updates**\n- We’ve disabled autocorrect and predictive text within the game wherever the in-game keyboard is used.\n  - While we’ve turned the function off within the game, some devices retain overall control of that function. So you may find that your device’s keyboard is still inputting those autocorrected words. This isn’t something we are able to act on, as some devices or keyboard providers don’t follow the app’s request.\n- We’ve added a step to Tutorial Island to introduce how to control the camera on mobile. You’ll only see this guide if you start Tutorial Island on mobile.\n- We’ve updated the Character name selection UI on Tutorial Island to make it clearer for new players, plus to prevent the keyboard covering important info on mobile. This only applies to Tutorial Island, and is shown on both mobile and desktop.\n- To give new adventurers more breathing room when they find themselves on Tutorial Island, all those UI boxes that are usually open and crowding the screen will now be closed by default.\n\n**📱 Android Picture in Picture**\n- Our open beta for Android Picture in Picture is here! It’s currently opt-in so we can monitor feedback and address any issues before we roll it out permanently.\n- Use the following commands in your chat box to enable/disable:\n  - `::pip-on`\n  - `::pip-off`\n- Reminder that some operating systems may overrule settings implemented in the game, which we’re unable to control.\n\n**🪦 The Graveyard**\n- Updated the clickboxes of various obstacles in the Prison of Ræun Agility course.\n  - Made the floating planks and the stepping stone pillars the actual clickboxes.\n  - Changed the clickboxes for larger obstacles, where you previously had to click between them:\n    - The boat hulls as a whole have been made clickable for the shipwreck obstacles.\n    - We’ve moved the gap clickboxes to the ledge you’re jumping to and updated the “jump-to” label to be more descriptive. We’ve also added some little visuals like footprints and icy trails to make it clearer where to click.\n\n**📚 The Fractured Archive**\n- The arrow projectiles now correctly target and hit Moia and the Archive Guardian, instead of her feet and his tentacles.\n- The Fractured Archive has been added to the Boss Kill section of the Adventure Log in the POH.\n- When Ocellus drops to 0HP, all players and spectators will now see it zero-out, not just the player making the final hit.\n- Gathering Sprites are no longer able to escape into the walls of the lobby mining area.\n- Rondache charges now correctly reset when teleporting, bringing it in-line with the behaviour of similar items like Zorya’s tome.\n- We updated a handful of TFA animations to be even more fitting for their environment.\n- The Obligator’s attack animations have been updated to function correctly in additional locations where they previously didn’t, such as at Nex against the icicles.\n- Fixed the base of The Smorks’ turret so that it no longer rotates.\n- Zorya’s tome’s VFX correctly plays when using the special attack in PvP.\n- Spectators heading into the loot room after a unique chest has been opened will now be able to see the unique item inside the chest, if it hasn’t been picked up yet.\n\n**🪦 Hardcore Worlds**\n- After dying in the Wilderness, you’ll no longer be able to enter there until you have regained a total level of 200, or until 3 days have passed.\n- Fixed an issue that was causing some Hardcore World death broadcasts not to appear."
+        old = next((e.description for e in message.embeds if e.description and "**🔧 Other Changes**" in e.description), None)
+        if not old:
+            log.warning("OSRS news relay edit: existing changelog not found")
+            return
+        old = old[old.index("**🔧 Other Changes**"):]
+        content = clean(message.content)
+        # Discord permits 6000 aggregate embed characters and 2000 message
+        # characters. Move the first whole section into message text if needed.
+        sections = extra.split("\n\n")
+        first = "\n\n".join(sections)
+        if len(first) + len(old) > 6000:
+            # Prefer preserving the entire changelog across the same message.
+            moved = []
+            while sections and len("\n\n".join(sections)) + len(old) > 6000:
+                moved.append(sections.pop(0))
+            content += "\n\n" + "\n\n".join(moved)
+            first = "\n\n".join(sections)
+        embeds = [discord.Embed(description=body, colour=NOVUS_GOLD) for body in (first, old) if body]
+        if len(content) > 2000 or any(len(e.description) > 4096 for e in embeds) or sum(map(len, embeds)) > 6000:
+            log.warning("OSRS news relay edit: full changelog exceeds message limits")
+            # Still honor the explicit request to remove mentions.
+            await message.edit(content=clean(message.content), allowed_mentions=discord.AllowedMentions.none())
+            return
+        await message.edit(content=content, embeds=embeds, allowed_mentions=discord.AllowedMentions.none())
+        self.setting("dec9_complete_silent_v2", "done")
+        log.info("OSRS news relay existing post updated full changelog, no pings: message=%s", post_id)
 
     async def manual_dec9(self, dest, roles, now):
         # Owner supplied the exact source messages because follows do not backfill.
@@ -289,7 +301,7 @@ class OSRSNewsRelay(commands.Cog):
         news = "Mobile updates for budding adventurers are here, alongside Android Picture-in-Picture support! 📲\n\nPlus, clickbox adjustments for the Prison of Ræun, TFA fixes and more! 🔲\n\nhttps://osrs.game/Mobile-QoL-&-More\n\n**Earlier update timing notice**\nPSA: 📢 Today’s game update is being delayed by ~30 minutes while we work to resolve a technical issue with the in-game interface.\n\nThe 45-minute countdown timer will begin at 11:15am UTC with the game update launching at 12:00pm UTC.\n\nDowntime will be minimal, as is normal with regular game updates."
         changes = "**🔧 Other Changes**\n- All Members' weapons will now retain their idle, walk, run and turn animations in F2P worlds. For example, The Obligator’s chain draping idle animation will persist when you hop from a Members to a F2P world.\n- The Soulreaper axe's special attack now prevents teleportation immediately after it's used in PvP, consistently with other special attacks.\n- The 'Unstuff' option on various stuffed fish has been fixed so that their stuffing can be removed, if desired.\n- Fixed various Z-buffer issues including:\n  - Goblin skirts not rendering correctly.\n  - Shelves clipping into the wall at The Shrimp and Parrot pub in Brimhaven.\n  - The lift platform clipping into the ground during Royal Trouble.\n  - The flickering of tiles on the floor at the mine area of the Forgettable Tale…\n  - And more!\n- The Grand Exchange history screen now correctly shows commas when showing 1,000 and up.\n- The Ornamented Iban staff now uses the correct blast animation.\n- We fixed an issue causing you to be unable to reclaim the Abyssal Needle for free from the Rift-guardian after having bought the Abyssal Needle from the reward shop.\n- We fixed the animations of the dwarfs attending the meeting during The Giant Dwarf, no more unexpected stretching!\n- The Leagues Tutor will no longer misinform players about the status of Leagues VI: Demonic Pacts.\n- An icon has been moved to the correct place in the House Options menu.\n- Personal bests at Doom of the Mokhaiotl will now show the correct time, and only when you’ve beaten your previous PB.\n- Dying on a Hardcore Ironman account while you have an active de-iron timer will no longer reset that timer. Your account will revert to a regular Ironman account, but your timer to revert to non-iron will continue.\n- Two-handed spear type weapons, such as the Sunspear and more, are now being held correctly by the body type B player characters.\n- Slayer Masters Aya and Turael can now be politely asked to stop recommending different Slayer Masters, both in-person and through Astral Contact. There are two ways to do this:\n  - When they next ask you if you want to go to a higher level Slayer Master, you’ll receive a dialogue option to ask them to stop.\n  - You can talk to them about the difficulty of your assignments and follow through the dialogue until you’re able to ask them to stop checking your level.\n- We’ve made sure that clan names will no longer be cut off from the Clan Recruitment board.\n- The chat message letting you know your Ironwood or Rosewood blowpipe has ran out of darts will no longer mention scales.\n- The routefinding has been improved for players clicking the Shilo Village stepping stone.\n- You’ll now be able to pass the Mithril rocks on Crandor Island when travelling from south to north.\n\n**☠️ PvP Rota**\nThe PvP rota has moved to **Period B:**\n- 560 - (UK) - PvP World\n- 319 - (US) - Bounty Hunter World\n- 579 - (US) - High-Risk PvP World\n- 561 - (UK) - Free-to-Play PvP World\n- 580 - (US) - LMS Competitive\n\nWorld 390 (AUS) for LMS Competitive has been __**de-activated**__ with this rota.\n\nWorld 569 (AUS) for Bounty Hunter has been **__de-activated__** with this rota.\n\nThe PvP Arena is using **'Max/Med'** loadouts in Ranked Duels and Tournaments this week."
         prefix = " ".join(r.mention for r in roles)
-        content = prefix + "\n\n" + news
+        content = news
         if len(content) > 2000 or len(changes) > 4096 or not dest.permissions_for(dest.guild.me).embed_links:
             log.warning("OSRS news relay manual backfill: missing embed permission or size limit")
             return
@@ -298,7 +310,7 @@ class OSRSNewsRelay(commands.Cog):
             self.db.execute("INSERT OR IGNORE INTO relayed VALUES (?, -1)", (key,))
         self.db.commit()
         post = await dest.send(content, embed=discord.Embed(description=changes, colour=NOVUS_GOLD),
-                               allowed_mentions=discord.AllowedMentions(everyone=False, users=False, roles=roles, replied_user=False))
+                               allowed_mentions=discord.AllowedMentions.none())
         for key in keys:
             self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (post.id, key))
         self.db.commit()
@@ -360,18 +372,18 @@ class OSRSNewsRelay(commands.Cog):
                 log.warning("OSRS news relay: empty source content")
                 return False
             prefix = " ".join(r.mention for r in roles)
-            content = prefix + "\n\n" + body.strip()
+            content = body.strip()
             if len(content) > 2000:
                 # Preserve all original text and inline URLs in ordered messages,
                 # never cut a Markdown line in half. Only the first can ping.
                 lines = body.strip().splitlines(keepends=True)
-                chunks = [prefix + "\n\n"]
+                chunks = [""]
                 for line in lines:
                     if len(line) > 1900:
                         if not perms.attach_files:
                             return False
                         files.append(discord.File(io.BytesIO(body.encode()), filename="osrs-announcement.txt"))
-                        chunks = [prefix + "\n\nFull announcement attached."]
+                        chunks = ["Full announcement attached."]
                         break
                     if len(chunks[-1]) + len(line) > 2000:
                         chunks.append("")
@@ -383,7 +395,7 @@ class OSRSNewsRelay(commands.Cog):
             for item in group:
                 self.db.execute("INSERT OR IGNORE INTO relayed VALUES (?, -1)", (item["key"],))
             self.db.commit()
-            allowed = discord.AllowedMentions(everyone=False, users=False, roles=roles, replied_user=False)
+            allowed = discord.AllowedMentions.none()
             if previous:
                 # Send supplemental details only, without a second ping.
                 new = [r for r in group if self.post_id(r["key"]) == -1]
