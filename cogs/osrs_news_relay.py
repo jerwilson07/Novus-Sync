@@ -36,6 +36,9 @@ def official_links(text):
     for match in URL.findall(text):
         url = urlsplit(match.rstrip(".,;!?"))
         host = (url.hostname or "").lower()
+        if host == "osrs.game" and url.path.strip("/"):
+            result.add("short:" + url.path.rstrip("/").casefold())
+            continue
         if host not in {"oldschool.runescape.com", "secure.runescape.com", "www.runescape.com", "runescape.com"}:
             continue
         path = url.path.rstrip("/").lower()
@@ -62,7 +65,16 @@ def overlaps(a, b):
     if a["links"] & b["links"]:
         return True
     title = headline(a["body"])
-    return bool(title and title == headline(b["body"]))
+    if title and title == headline(b["body"]):
+        return True
+    news, changes = (a, b) if a["source"] == NEWS else (b, a)
+    local = changes["time"].astimezone(NY)
+    date_title = re.search(r"(?im)^\s*#*\s*\**Changelog\s*[-–|:]\s*([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?\b", changes["body"])
+    return bool(date_title and date_title[1].casefold() == local.strftime("%B").casefold()
+                and int(date_title[2]) == local.day
+                and news["time"].astimezone(NY).date() == local.date()
+                and ("update" in news["body"].casefold() or news["links"])
+                and abs(news["time"] - changes["time"]) < dt.timedelta(hours=2))
 
 
 def group_records(records):
@@ -211,6 +223,7 @@ class OSRSNewsRelay(commands.Cog):
         # Explicit backfill may use an already-forwarded public announcement;
         # routine delivery requires both official subscriptions to be moved.
         await self.restyle_dec9(dest)
+        await self.move_dec9_to_thread(dest)
         ready = incoming == SOURCES and direct == set()
         if ready:
             await self.manual_dec9(dest, roles, now)
@@ -317,116 +330,146 @@ class OSRSNewsRelay(commands.Cog):
         self.setting("backfill_20261209", "done")
         log.info("OSRS news relay manual backfill posted: destination=%s message=%s", DEST, post.id)
 
-    async def deliver(self, dest, roles, group):
-        previous = {self.post_id(r["key"]) for r in group} - {None}
-        # -1 means a prior attempt is uncertain; do not risk duplicate pings.
-        if -1 in previous or len(previous) > 1:
-            log.warning("OSRS news relay: ambiguous previous delivery; not sending")
-            return False
-        if previous and all(self.post_id(r["key"]) for r in group):
-            return True
-        body = render_group(group)
+    async def changelog_thread(self, dest, parent, name):
+        thread = dest.guild.get_thread(parent.id)
+        if thread is None:
+            try:
+                thread = await self.bot.fetch_channel(parent.id)
+            except discord.NotFound:
+                thread = await parent.create_thread(name=name[:100], auto_archive_duration=1440)
+        if not isinstance(thread, discord.Thread) or thread.parent_id != dest.id or thread.type not in (discord.ChannelType.public_thread, discord.ChannelType.news_thread):
+            raise RuntimeError("OSRS news relay: unexpected thread destination")
+        if thread.archived:
+            await thread.edit(archived=False)
+        return thread
+
+    async def move_dec9_to_thread(self, dest):
+        if self.get_setting("dec9_thread_v1"):
+            return
+        post_id = self.post_id("1580174211849388032")
+        if post_id != 1580242249529303191 or not self.get_setting("dec9_complete_silent_v2"):
+            return
+        parent = await dest.fetch_message(post_id)
+        if parent.author.id != self.bot.user.id:
+            return
+        marker = "**📱 New Player Mobile Updates**"
+        if marker not in parent.content:
+            log.warning("OSRS news relay migration: expected changelog not found")
+            return
+        _, first = parent.content.split(marker, 1)
+        descriptions = [marker + first]
+        retained = []
+        for embed in parent.embeds:
+            if embed.description and any(s in embed.description for s in ("**📱 Android Picture in Picture**", "**🔧 Other Changes**", "**🪦 The Graveyard**")):
+                descriptions.append(embed.description)
+            elif embed.type == "rich":
+                retained.append(embed)
+        if len(descriptions) < 3:
+            log.warning("OSRS news relay migration: missing changelog blocks; leaving parent intact")
+            return
+        thread = await self.changelog_thread(dest, parent, "Changelog | December 9th")
+        existing = set()
+        async for msg in thread.history(limit=100):
+            if msg.author.id == self.bot.user.id:
+                existing.update(e.description for e in msg.embeds if e.description)
+        for description in descriptions:
+            if description not in existing:
+                await thread.send(embed=discord.Embed(description=description, colour=NOVUS_GOLD),
+                                  allowed_mentions=discord.AllowedMentions.none())
+        news = "Mobile updates for budding adventurers are here, alongside Android Picture-in-Picture support! 📲\n\nPlus, clickbox adjustments for the Prison of Ræun, TFA fixes and more! 🔲\n\nhttps://osrs.game/Mobile-QoL-&-More\n\nPSA: 📢  Today’s game update is being delayed by ~30 minutes while we work to resolve a technical issue with the in-game interface.\n\nThe 45-minute countdown timer will begin at 11:15am UTC with the game update launching at 12:00pm UTC.\n\nDowntime will be minimal, as is normal with regular game updates."
+        await parent.edit(content=news, embeds=retained, allowed_mentions=discord.AllowedMentions.none())
+        self.setting("dec9_thread_v1", str(thread.id))
+        log.info("OSRS news relay December 9 changelog moved to public thread: parent=%s thread=%s", parent.id, thread.id)
+
+    async def send_source(self, channel, item, changelog=False):
+        body = item["body"]
+        msg = item["message"]
         files, embeds = [], []
-        # Put detailed changelog underneath the main news, in a gold embed.
-        news_body = render_group([r for r in group if r["source"] == NEWS])
-        change_body = render_group([r for r in group if r["source"] == CHANGE])
-        seen_files, seen_embeds = set(), set()
-        perms = dest.permissions_for(dest.guild.me)
         try:
-            for item in group:
-                msg = item["message"]
-                for attachment in msg.attachments:
-                    if attachment.url in seen_files:
-                        continue
-                    seen_files.add(attachment.url)
-                    if perms.attach_files and len(files) < 9 and attachment.size <= dest.guild.filesize_limit:
-                        try:
-                            files.append(await attachment.to_file(use_cached=True))
-                            continue
-                        except discord.HTTPException:
-                            pass
+            for attachment in msg.attachments:
+                try:
+                    files.append(await attachment.to_file(use_cached=True))
+                except discord.HTTPException:
                     body += f"\n[{attachment.filename}]({attachment.url})"
-                for embed in msg.embeds:
-                    if embed.type != "rich":
-                        continue
-                    key = str(embed.to_dict())
-                    if key not in seen_embeds:
-                        seen_embeds.add(key)
-                        copied = discord.Embed.from_dict(embed.to_dict())
-                        if item['source'] == CHANGE:
-                            copied.colour = NOVUS_GOLD
-                        embeds.append(copied)
-            if not perms.embed_links or len(embeds) > 10 or sum(map(len, embeds)) > 6000:
-                for e in embeds:
-                    body += "\n" + "\n".join(str(v) for v in (e.title, e.description, e.url, e.image.url, e.thumbnail.url) if v)
-                    for field in e.fields:
-                        body += f"\n{field.name}: {field.value}"
-                embeds = []
-            if (not previous and change_body and perms.embed_links
-                    and len(change_body) <= 4096 and len(embeds) < 10
-                    and sum(map(len, embeds)) + len(change_body) <= 6000
-                    and body == render_group(group)):
-                embeds.insert(0, discord.Embed(description=change_body, colour=NOVUS_GOLD))
-                body = news_body
-            if not (body.strip() or files or embeds):
-                log.warning("OSRS news relay: empty source content")
-                return False
-            prefix = " ".join(r.mention for r in roles)
-            content = body.strip()
-            if len(content) > 2000:
-                # Preserve all original text and inline URLs in ordered messages,
-                # never cut a Markdown line in half. Only the first can ping.
-                lines = body.strip().splitlines(keepends=True)
-                chunks = [""]
-                for line in lines:
-                    if len(line) > 1900:
-                        if not perms.attach_files:
-                            return False
-                        files.append(discord.File(io.BytesIO(body.encode()), filename="osrs-announcement.txt"))
-                        chunks = ["Full announcement attached."]
-                        break
-                    if len(chunks[-1]) + len(line) > 2000:
-                        chunks.append("")
-                    chunks[-1] += line
-            else:
-                chunks = [content]
-            # Do not edit a split prior post: append details silently instead.
-            # A crash after claim cannot cause another membership ping.
-            for item in group:
-                self.db.execute("INSERT OR IGNORE INTO relayed VALUES (?, -1)", (item["key"],))
-            self.db.commit()
-            allowed = discord.AllowedMentions.none()
-            if previous:
-                # Send supplemental details only, without a second ping.
-                new = [r for r in group if self.post_id(r["key"]) == -1]
-                detail = render_group(new)
-                # Links from the complete combined message remain intact.
-                if not perms.attach_files and len(detail) > 1900:
-                    raise RuntimeError("Long supplemental detail needs Attach Files")
-                if len(detail) > 1900:
-                    files.append(discord.File(io.BytesIO(detail.encode()), filename="osrs-changelog.txt"))
-                    detail = "Full changelog attached."
-                if detail and perms.embed_links and len(detail) <= 4096 and len(embeds) < 10 and sum(map(len, embeds)) + len(detail) <= 6000:
-                    embeds.insert(0, discord.Embed(description=detail, colour=NOVUS_GOLD))
-                    detail = ""
-                post = await dest.send("**Game changelog / additional details**\n" + detail,
-                                       embeds=embeds, files=files[:10], allowed_mentions=discord.AllowedMentions.none())
-                post_id = next(iter(previous))
-            else:
-                post = await dest.send(chunks[0].strip(), embeds=embeds, files=files[:10], allowed_mentions=allowed)
-                post_id = post.id
-                for chunk in chunks[1:]:
-                    if chunk.strip():
-                        await dest.send(chunk.strip(), allowed_mentions=discord.AllowedMentions.none())
-            for item in group:
-                self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (post_id, item["key"]))
-            self.db.commit()
-            log.info("OSRS news relay posted: destination=%s message=%s sources=%s", DEST, post_id,
-                     sorted(r["source"] for r in group))
-            return True
+            for embed in msg.embeds:
+                if embed.type == "rich":
+                    copied = discord.Embed.from_dict(embed.to_dict())
+                    if changelog:
+                        copied.colour = NOVUS_GOLD
+                    embeds.append(copied)
+            if not body and not files and not embeds:
+                raise RuntimeError("OSRS relay: empty source")
+            limit = 4096 if changelog else 2000
+            pieces, part = [], ""
+            for line in body.splitlines(keepends=True):
+                if len(line) > limit:
+                    raise RuntimeError("OSRS relay: source line exceeds Discord limit")
+                if len(part) + len(line) > limit:
+                    pieces.append(part)
+                    part = ""
+                part += line
+            if part:
+                pieces.append(part)
+            if not pieces:
+                pieces = [""]
+            first = pieces.pop(0)
+            if changelog and first and len(embeds) < 10 and sum(map(len, embeds)) + len(first) <= 6000:
+                embeds.insert(0, discord.Embed(description=first, colour=NOVUS_GOLD))
+                first = ""
+            if len(first) > 2000:
+                pieces.insert(0, first)
+                first = ""
+            if not first and not embeds and not files and pieces:
+                part = pieces.pop(0)
+                embeds.append(discord.Embed(description=part, colour=NOVUS_GOLD))
+            posted = await channel.send(content=first or None, embeds=embeds, files=files,
+                                        allowed_mentions=discord.AllowedMentions.none())
+            for part in pieces:
+                if changelog or len(part) > 2000:
+                    await channel.send(embed=discord.Embed(description=part, colour=NOVUS_GOLD),
+                                       allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    await channel.send(part, allowed_mentions=discord.AllowedMentions.none())
+            return posted
         finally:
             for f in files:
                 f.close()
+
+    async def deliver(self, dest, roles, group):
+        previous = {self.post_id(r["key"]) for r in group} - {None}
+        if -1 in previous or len(previous) > 1:
+            log.warning("OSRS news relay: ambiguous prior delivery; leaving source intact")
+            return False
+        pending = [r for r in group if self.post_id(r["key"]) is None]
+        if not pending:
+            return True
+        perms = dest.permissions_for(dest.guild.me)
+        if not (perms.create_public_threads and perms.send_messages_in_threads and perms.embed_links):
+            log.warning("OSRS news relay: missing public thread or embed permissions; not sending")
+            return False
+        parent = await dest.fetch_message(next(iter(previous))) if previous else None
+        for item in sorted(pending, key=lambda r: r["source"] != NEWS):
+            date = item["time"].astimezone(NY)
+            day = date.day
+            suffix = "th" if 11 <= day % 100 <= 13 else {1:"st",2:"nd",3:"rd"}.get(day % 10,"th")
+            name = f"Changelog | {date:%B} {day}{suffix}"
+            self.db.execute("INSERT INTO relayed VALUES (?, -1)", (item["key"],))
+            self.db.commit()
+            if item["source"] == NEWS:
+                if parent is None:
+                    parent = await self.send_source(dest, item)
+                else:
+                    # Preserve news even if a separate changelog arrived first.
+                    parent = await self.send_source(dest, item)
+            else:
+                if parent is None:
+                    parent = await dest.send(name, allowed_mentions=discord.AllowedMentions.none())
+                thread = await self.changelog_thread(dest, parent, name)
+                await self.send_source(thread, item, changelog=True)
+            self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (parent.id, item["key"]))
+            self.db.commit()
+            log.info("OSRS news relay posted source=%s parent=%s", item["key"], parent.id)
+        return True
 
 
 async def setup(bot):
