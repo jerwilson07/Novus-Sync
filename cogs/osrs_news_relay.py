@@ -226,6 +226,7 @@ class OSRSNewsRelay(commands.Cog):
         await self.move_dec9_to_thread(dest)
         await self.move_dec9_to_standalone(dest)
         await self.title_dec9(dest)
+        await self.clean_thread_notices(dest)
         ready = incoming == SOURCES and direct == set()
         if ready:
             await self.manual_dec9(dest, roles, now)
@@ -347,11 +348,35 @@ class OSRSNewsRelay(commands.Cog):
             await thread.edit(archived=False)
         return thread
 
+    async def clean_thread_notices(self, dest):
+        # Only remove Discord's thread-created system messages for threads
+        # managed by this relay. Keep the news, linked threads, and all discussion.
+        known = {1580242249529303191}
+        for (value,) in self.db.execute(
+                "SELECT value FROM relay_settings WHERE name LIKE 'standalone_changelog:%'"):
+            if value.isdigit():
+                known.add(int(value))
+        async for msg in dest.history(limit=100):
+            if msg.type != discord.MessageType.thread_created or msg.author.id != self.bot.user.id:
+                continue
+            if not msg.reference or msg.reference.channel_id not in known:
+                continue
+            try:
+                await msg.delete()
+                log.info("OSRS news relay thread notice removed: message=%s thread=%s",
+                         msg.id, msg.reference.channel_id)
+            except discord.NotFound:
+                pass
+            except discord.Forbidden:
+                log.warning("OSRS news relay missing permission to delete thread notice")
+                return
+
     async def link_changelog(self, parent, thread):
         view = discord.ui.View(timeout=None)
         view.add_item(discord.ui.Button(label="View Changelog", style=discord.ButtonStyle.link,
                                        url=f"https://discord.com/channels/{parent.guild.id}/{thread.id}"))
         await parent.edit(view=view, allowed_mentions=discord.AllowedMentions.none())
+        await self.clean_thread_notices(parent.channel)
 
     async def move_dec9_to_standalone(self, dest):
         if self.get_setting("dec9_standalone_v1"):
