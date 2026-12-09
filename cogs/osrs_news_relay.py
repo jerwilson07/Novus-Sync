@@ -225,6 +225,7 @@ class OSRSNewsRelay(commands.Cog):
         await self.restyle_dec9(dest)
         await self.move_dec9_to_thread(dest)
         await self.move_dec9_to_standalone(dest)
+        await self.title_dec9(dest)
         ready = incoming == SOURCES and direct == set()
         if ready:
             await self.manual_dec9(dest, roles, now)
@@ -443,8 +444,31 @@ class OSRSNewsRelay(commands.Cog):
         self.setting("dec9_thread_exact_v2", "done")
         log.info("OSRS news relay exact December 9 changelog in public thread: parent=%s thread=%s", parent.id, thread.id)
 
+    async def title_dec9(self, dest):
+        if self.get_setting("dec9_title_v1"):
+            return
+        if not self.get_setting("dec9_standalone_v1"):
+            return
+        parent = await dest.fetch_message(1580242249529303191)
+        if parent.author.id != self.bot.user.id:
+            return
+        heading = "# Update | December 9th"
+        if not parent.content.startswith(heading + "\n"):
+            content = heading + "\n\n" + parent.content
+            if len(content) > 2000:
+                log.warning("OSRS news relay heading exceeds Discord message limit")
+                return
+            await parent.edit(content=content, allowed_mentions=discord.AllowedMentions.none())
+        self.setting("dec9_title_v1", "done")
+        log.info("OSRS news relay existing update title added: parent=%s", parent.id)
+
     async def send_source(self, channel, item, changelog=False):
         body = item["body"]
+        if not changelog and item["source"] == NEWS:
+            date = item["time"].astimezone(NY)
+            day = date.day
+            suffix = "th" if 11 <= day % 100 <= 13 else {1:"st",2:"nd",3:"rd"}.get(day % 10,"th")
+            body = f"# Update | {date:%B} {day}{suffix}\n\n" + body
         msg = item["message"]
         files, embeds = [], []
         try:
