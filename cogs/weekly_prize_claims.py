@@ -461,6 +461,53 @@ class WeeklyPrizeClaims(commands.Cog):
             except Exception:
                 log.exception("Weekly selection followup failed competition=%s; staff review",cid)
 
+    async def live_preflight(self, guild, rows, now):
+        """Read-only Discord/WOM preflight. Never sends a message or creates a channel."""
+        data_dir = os.getenv("NOVUS_DATA_DIR")
+        if not data_dir or os.path.realpath(os.getcwd()) != os.path.realpath(data_dir):
+            raise RuntimeError("Prize database is not in configured persistent directory")
+        with sqlite3.connect(f"file:{DB}?mode=ro",uri=True,timeout=15) as c:
+            for table in ("links","alt_links"):
+                c.execute(f"SELECT guild_id,discord_id,wom_id FROM {table} LIMIT 1").fetchall()
+        category = await guild.fetch_channel(CATEGORY)
+        general = await guild.fetch_channel(GENERAL_CHAT_ID)
+        me = guild.me
+        if me is None or not isinstance(category,discord.CategoryChannel) or category.guild.id != GUILD:
+            raise RuntimeError("General ticket category or bot membership not verified")
+        if any(guild.get_role(rid) is None for rid in STAFF_IDS):
+            raise RuntimeError("Canonical staff role missing")
+        perms = category.permissions_for(me)
+        if not perms.manage_channels or not perms.manage_roles:
+            raise RuntimeError("Missing ticket creation or overwrite permissions")
+        if not isinstance(general,discord.TextChannel) or general.guild.id != GUILD:
+            raise RuntimeError("General chat missing")
+        perms = general.permissions_for(me)
+        if not (perms.view_channel and perms.send_messages and perms.embed_links):
+            raise RuntimeError("Missing general chat permissions")
+        await self.planning_channel(guild)
+        log.info("Weekly winner preflight: database, general chat, planning and ticket permissions verified")
+        for row in rows:
+            category = kind(row)
+            if not category or not parse_time(row["startsAt"]) <= now <= parse_time(row["endsAt"]) + dt.timedelta(days=3):
+                continue
+            cid = int(row["id"])
+            detail = await self.get(f"/competitions/{cid}")
+            if detail["id"] != cid or kind(detail) != category:
+                raise ValueError("Competition identity mismatch")
+            winner = winning_player(detail)
+            if winner is None:
+                log.info("Weekly winner preflight competition=%s leader unresolved",cid)
+                continue
+            discord_id = linked_discord_id(winner[1])
+            eligible = False
+            if discord_id is not None:
+                try:
+                    member = await guild.fetch_member(discord_id)
+                    eligible = not member.bot and has_novus_member_role(member)
+                except discord.NotFound:
+                    pass
+            log.info("Weekly winner preflight competition=%s unique_link=%s eligible_member=%s",cid,discord_id is not None,eligible)
+
     @tasks.loop(minutes=15)
     async def scan(self):
         async with self.lock:
@@ -473,6 +520,9 @@ class WeeklyPrizeClaims(commands.Cog):
                 rows = await self.get(f"/groups/{GROUP}/competitions", {"limit":50,"offset":0})
                 if not isinstance(rows,list):
                     raise ValueError("Unexpected competition list")
+                if flag("WOM_WINNER_PREFLIGHT_ONLY"):
+                    await self.live_preflight(guild, rows, now)
+                    return
                 for row in rows:
                     try:
                         await self.review_competition(guild,row,now)
@@ -488,7 +538,7 @@ class WeeklyPrizeClaims(commands.Cog):
         await self.bot.wait_until_ready()
 
     def authorized_selection(self, interaction, cid):
-        if not (flag("WOM_WINNER_CLAIMS_ENABLED") and flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_SELECTION_ENABLED")):
+        if flag("WOM_WINNER_PREFLIGHT_ONLY") or not (flag("WOM_WINNER_CLAIMS_ENABLED") and flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_SELECTION_ENABLED")):
             return None
         row = claim_row(cid)
         if (row is None or row["discord_id"] != interaction.user.id
@@ -585,7 +635,7 @@ class WeeklyPrizeClaims(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         async with self.lock:
             row = claim_row(cid)
-            if not flag("WOM_WINNER_CLAIMS_ENABLED") or not flag("WOM_WINNER_CLAIMS_WRITE") or row is None or row["discord_id"] != interaction.user.id or row["dm_state"] not in ("sending","sent"):
+            if flag("WOM_WINNER_PREFLIGHT_ONLY") or not flag("WOM_WINNER_CLAIMS_ENABLED") or not flag("WOM_WINNER_CLAIMS_WRITE") or row is None or row["discord_id"] != interaction.user.id or row["dm_state"] not in ("sending","sent"):
                 await interaction.followup.send("This prize claim is unavailable or does not belong to you.",ephemeral=True)
                 return
             if row["ticket_state"] != "none":
