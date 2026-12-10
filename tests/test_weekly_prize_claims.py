@@ -74,3 +74,33 @@ class WinnerClaimsTests(unittest.TestCase):
             w.selection_posted(123,42)
             self.assertEqual(w.selection_row(123)["post_state"],"sent")
             self.assertEqual(w.selection_row(123)["message_id"],42)
+
+    def test_public_winner_pair_requires_same_completed_window(self):
+        boss = dict(id=123, title="Phantom Muspah BOTW~", groupId=w.GROUP, type="classic",
+                    startsAt="2026-12-07T20:00:00Z", endsAt="2026-12-11T20:00:00Z")
+        raid = dict(boss, id=456, title="TFA~ ROTW")
+        end = w.parse_time(boss["endsAt"])
+        self.assertEqual(w.completed_pairs([boss,raid],end),[(end,{"BOTW":123,"ROTW":456})])
+        self.assertEqual(w.completed_pairs([boss,raid],end-dt.timedelta(seconds=1)),[])
+        self.assertEqual(w.completed_pairs([boss,raid,dict(raid,id=789)],end),[])
+        self.assertEqual(w.completed_pairs([boss,dict(raid,startsAt="2026-12-08T20:00:00Z")],end),[])
+
+    def test_public_announcement_persists_and_does_not_expose_claim_data(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            self.assertTrue(w.reserve_announcement(123,456))
+            w.announcement_posted(123,456,999)
+            w.initialize()
+            self.assertFalse(w.reserve_announcement(123,456))
+            self.assertFalse(w.reserve_announcement(123,789))
+            self.assertFalse(w.reserve_announcement(321,456))
+        boss = dict(competition_id=123,title="Phantom Muspah BOTW~",discord_id=55,gain=327,ticket_id=999)
+        raid = dict(competition_id=456,title="TFA~ ROTW",discord_id=66,gain=42,ticket_id=888)
+        card = w.public_winners_card(boss,raid)
+        self.assertEqual(card.title,"Weekly Winners")
+        self.assertEqual(len(card.fields),2)
+        self.assertIn("**Phantom Muspah**",card.fields[0].value)
+        self.assertIn("<@55> · **327 KC**",card.fields[0].value)
+        self.assertIn("competitions/456",card.fields[1].value)
+        self.assertNotIn("999",str(card.to_dict()))
+        self.assertNotIn("888",str(card.to_dict()))
