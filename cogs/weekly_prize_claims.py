@@ -159,6 +159,28 @@ def announcement_posted(boss_id, raid_id, message_id):
         c.execute("UPDATE weekly_winner_announcements SET state='sent',message_id=? WHERE boss_id=? AND raid_id=? AND state='sending'",
                   (message_id,boss_id,raid_id))
 
+def reserve_followup(cid, action):
+    if action not in ("reminder","fallback"):
+        raise ValueError("Invalid followup action")
+    with sqlite3.connect(DB, timeout=15) as c:
+        return c.execute("INSERT OR IGNORE INTO weekly_selection_followups (competition_id,action,state) VALUES (?,?,'sending')",
+                         (cid,action)).rowcount == 1
+
+def followup_done(cid, action):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.execute("UPDATE weekly_selection_followups SET state='sent' WHERE competition_id=? AND action=? AND state='sending'",(cid,action))
+
+def due_followup(end, now, selected, dm_state):
+    if selected:
+        return None
+    deadline = selection_deadline(end)
+    if now >= deadline:
+        return "fallback" if now < deadline + dt.timedelta(days=1) else None
+    reminder = deadline - dt.timedelta(days=1)
+    if now >= reminder and dm_state == "sent":
+        return "reminder"
+    return None
+
 def initialize():
     with sqlite3.connect(DB, timeout=15) as c:
         c.execute("""CREATE TABLE IF NOT EXISTS weekly_prize_claims (
@@ -177,6 +199,10 @@ def initialize():
             boss_id INTEGER NOT NULL UNIQUE, raid_id INTEGER NOT NULL UNIQUE,
             state TEXT NOT NULL, message_id INTEGER,
             PRIMARY KEY (boss_id,raid_id)
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS weekly_selection_followups (
+            competition_id INTEGER NOT NULL, action TEXT NOT NULL,
+            state TEXT NOT NULL, PRIMARY KEY (competition_id,action)
         )""")
 
 def linked_discord_id(player_id):
@@ -393,6 +419,48 @@ class WeeklyPrizeClaims(commands.Cog):
             except Exception:
                 log.exception("Weekly winner announcement delivery uncertain ids=%s; staff review",pair)
 
+    async def selection_followups(self, guild, now):
+        if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_SELECTION_ENABLED")):
+            return
+        with sqlite3.connect(DB, timeout=15) as c:
+            c.row_factory = sqlite3.Row
+            rows = c.execute("SELECT * FROM weekly_prize_claims WHERE dm_state IN ('sent','review','sending')").fetchall()
+        for row in rows:
+            cid = row["competition_id"]
+            try:
+                selected = selection_row(cid)
+                action = due_followup(parse_time(row["end_at"]),now,
+                    selected is not None and selected["post_state"] == "sent",row["dm_state"])
+                if not action or (selected is not None and action == "reminder"):
+                    continue
+                with sqlite3.connect(DB, timeout=15) as c:
+                    if c.execute("SELECT 1 FROM weekly_selection_followups WHERE competition_id=? AND action=?",(cid,action)).fetchone():
+                        continue
+                if action == "reminder":
+                    member = await guild.fetch_member(row["discord_id"])
+                    if member.bot or not has_novus_member_role(member) or linked_discord_id(row["player_id"]) != member.id:
+                        continue
+                    if not reserve_followup(cid,action):
+                        continue
+                    card = discord.Embed(title=f"Next {row['kind']} | Reminder",color=0xC5A059,
+                        description=f"Choose next week's activity by <t:{int(selection_deadline(parse_time(row['end_at'])).timestamp())}:f>.")
+                    view = discord.ui.View(timeout=None)
+                    view.add_item(SelectButton(row["kind"],cid))
+                    await member.send(embed=card,view=view,allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    channel = await self.planning_channel(guild)
+                    if not reserve_followup(cid,action):
+                        continue
+                    reason = ("Selection delivery needs review." if selected is not None
+                              else "No confirmed selection. Staff may choose.")
+                    card = discord.Embed(title=f"Next {row['kind']} | Staff Selection",color=0xC5A059,
+                        description=f"<@{row['discord_id']}> · {reason}")
+                    card.url = f"{BASE}{cid}"
+                    await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+                followup_done(cid,action)
+            except Exception:
+                log.exception("Weekly selection followup failed competition=%s; staff review",cid)
+
     @tasks.loop(minutes=15)
     async def scan(self):
         async with self.lock:
@@ -411,6 +479,7 @@ class WeeklyPrizeClaims(commands.Cog):
                     except Exception:
                         log.exception("Weekly prize review failed competition=%s",row.get("id"))
                 await self.announce_winners(guild,rows,now)
+                await self.selection_followups(guild,now)
             except Exception:
                 log.exception("Weekly prize scan failed; retry next interval")
 
