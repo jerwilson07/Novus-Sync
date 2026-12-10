@@ -17,7 +17,7 @@ class MonthlyLeadersAndNoticeTests(unittest.TestCase):
         self.assertIn("`!reqs` Membership requirements",notice)
         self.assertNotIn("/top",notice)
         self.assertIn("CAs carry over.\n\n**New deadline:**",notice)
-        self.assertTrue(notice.endswith("`!rpp` Requirements\n`/rpp` My progress\n`!reqs` Membership requirements"))
+        self.assertIn("Enable `RuneProfile`",notice)
 
 class WeightedPvMTests(unittest.TestCase):
     def entry(self,pid,kc,ehb):
