@@ -1,0 +1,728 @@
+"""Opt-in BOTW/ROTW winner DMs and private prize claim channels.
+
+Uses the existing persistent WOM-ID links in Novus Sync. Never transfers prizes.
+"""
+import asyncio
+import datetime as dt
+import logging
+import os
+import re
+import sqlite3
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+import aiohttp
+import discord
+from discord.ext import commands, tasks
+from common import has_novus_member_role
+from novus_roles import STAFF_IDS, ROLE_IDS
+from cogs.trial_reminder_actions import private_ticket
+
+log = logging.getLogger(__name__)
+GUILD = 1532817291048124466
+GROUP = 25802
+CATEGORY = 1532957347507601419
+GENERAL_CHAT_ID = 1532817292205883514
+API = "https://api.wiseoldman.net/v2"
+BASE = "https://wiseoldman.net/competitions/"
+UTC = dt.timezone.utc
+CUTOFF = dt.datetime(2026, 12, 10, tzinfo=UTC)
+DB = "wom_multi.db"
+ET = ZoneInfo("America/New_York")
+RAID_PREFIXES = ("chambers_of_xeric", "theatre_of_blood", "tombs_of_amascut", "the_fractured_archive")
+PLANNING_STAFF = STAFF_IDS | {ROLE_IDS["event coordinator"]}
+
+
+
+def flag(name):
+    return os.getenv(name, "").lower() == "true"
+
+def parse_time(value):
+    t = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError("Missing timezone")
+    return t.astimezone(UTC)
+
+def kind(row):
+    if row.get("groupId") != GROUP or row.get("type") != "classic":
+        return None
+    title = row.get("title", "")
+    a = bool(re.search(r"\b(?:BOTW|boss of the week)\b", title, re.I))
+    b = bool(re.search(r"\b(?:ROTW|raid of the week)\b", title, re.I))
+    return ("BOTW" if a else "ROTW") if a != b else None
+
+def winning_player(row):
+    """Use WOM's ranked metric, including the combined total for multi-metric raids."""
+    metrics = row.get("metrics") or [{"metric": row.get("metric")}]
+    names = [m["metric"] for m in metrics]
+    if not names or any(not isinstance(m, str) or not m for m in names):
+        raise ValueError("Missing competition metrics")
+    ranked = "total" if len(names) > 1 else names[0]
+    parts = row["participations"]
+    if not isinstance(parts, list) or len(parts) != row["participantCount"]:
+        raise ValueError("Incomplete standings")
+    result = []
+    for p in parts:
+        values = [d["values"]["gained"] for d in p["deltas"] if d["metric"] == ranked]
+        if len(values) != 1 or type(values[0]) not in (int, float):
+            raise ValueError("Unverified participant gain")
+        gain = values[0]
+        if gain > 0:
+            if not float(gain).is_integer():
+                raise ValueError("Non-integral KC")
+            player = p["player"]
+            if player["id"] != p["playerId"]:
+                raise ValueError("Mismatched WOM player")
+            result.append((int(gain), int(player["id"]), str(player.get("displayName") or player["username"])))
+    result.sort(reverse=True)
+    if not result or (len(result) > 1 and result[0][0] == result[1][0]):
+        return None
+    return result[0]
+
+def selection_deadline(end):
+    local = end.astimezone(ET)
+    sunday = local.date() + dt.timedelta(days=(6-local.weekday()) % 7)
+    return dt.datetime.combine(sunday, dt.time(12), tzinfo=ET)
+
+def normalize_metric(value):
+    return re.sub(r"[^a-z0-9]+", "_", value.casefold()).strip("_")
+
+def is_raid(metric):
+    return any(metric == prefix or metric.startswith(prefix + "_") for prefix in RAID_PREFIXES)
+
+def eligible_metrics(player, category):
+    bosses = player.get("latestSnapshot", {}).get("data", {}).get("bosses")
+    if not isinstance(bosses, dict) or not bosses:
+        raise ValueError("WOM boss metric catalog unavailable")
+    return sorted(key for key, item in bosses.items()
+                  if isinstance(key, str) and isinstance(item, dict)
+                  and item.get("metric") == key
+                  and is_raid(key) == (category == "ROTW"))
+
+def resolve_metric(value, allowed):
+    normalized = normalize_metric(value)
+    aliases = {"cox": "chambers_of_xeric", "cox_cm": "chambers_of_xeric_challenge_mode",
+               "tob": "theatre_of_blood", "tob_hm": "theatre_of_blood_hard_mode",
+               "toa": "tombs_of_amascut", "toa_expert": "tombs_of_amascut_expert",
+               "tfa": "the_fractured_archive"}
+    key = aliases.get(normalized, normalized)
+    return key if key in allowed else None
+
+def reserve_selection(cid, winner, metric, now):
+    with sqlite3.connect(DB, timeout=15) as c:
+        return c.execute("""INSERT OR IGNORE INTO weekly_activity_selections
+                         (competition_id,discord_id,metric,selected_at,post_state)
+                         VALUES (?,?,?,?,'sending')""",
+                         (cid,winner,metric,now.isoformat())).rowcount == 1
+
+def selection_row(cid):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.row_factory = sqlite3.Row
+        return c.execute("SELECT * FROM weekly_activity_selections WHERE competition_id=?", (cid,)).fetchone()
+
+def selection_posted(cid, message_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.execute("UPDATE weekly_activity_selections SET post_state='sent', message_id=? WHERE competition_id=? AND post_state='sending'",
+                  (message_id,cid))
+
+def completed_pairs(rows, now):
+    """Only announce an unambiguous pair from the same completed competition window."""
+    windows = {}
+    for row in rows:
+        category = kind(row)
+        if not category:
+            continue
+        start, end = parse_time(row["startsAt"]), parse_time(row["endsAt"])
+        if end < CUTOFF or not start < end <= now or now-end > dt.timedelta(days=3):
+            continue
+        windows.setdefault((start,end), []).append((category,int(row["id"])))
+    return [(end, dict(entries)) for (_,end),entries in windows.items()
+            if len(entries) == 2 and {category for category,_ in entries} == {"BOTW","ROTW"}
+            and len({cid for _,cid in entries}) == 2]
+
+def public_winners_card(boss, raid):
+    card = discord.Embed(title="Weekly Winners", color=0xC5A059)
+    for row, label in ((boss,"Boss of the Week"),(raid,"Raid of the Week")):
+        # Escape untrusted WOM title text, while keeping the original competition link.
+        activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
+        activity = discord.utils.escape_markdown(activity or row["title"])
+        card.add_field(name=label,value=f"**{activity}**\n<@{row['discord_id']}> · **{row['gain']:,} KC**\n[Standings]({BASE}{row['competition_id']})",inline=False)
+    return card
+
+def reserve_announcement(boss_id, raid_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        return c.execute("INSERT OR IGNORE INTO weekly_winner_announcements (boss_id,raid_id,state) VALUES (?,?,'sending')",
+                         (boss_id,raid_id)).rowcount == 1
+
+def announcement_posted(boss_id, raid_id, message_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.execute("UPDATE weekly_winner_announcements SET state='sent',message_id=? WHERE boss_id=? AND raid_id=? AND state='sending'",
+                  (message_id,boss_id,raid_id))
+
+def reserve_followup(cid, action):
+    if action not in ("reminder","fallback"):
+        raise ValueError("Invalid followup action")
+    with sqlite3.connect(DB, timeout=15) as c:
+        return c.execute("INSERT OR IGNORE INTO weekly_selection_followups (competition_id,action,state) VALUES (?,?,'sending')",
+                         (cid,action)).rowcount == 1
+
+def followup_done(cid, action):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.execute("UPDATE weekly_selection_followups SET state='sent' WHERE competition_id=? AND action=? AND state='sending'",(cid,action))
+
+def due_followup(end, now, selected, dm_state):
+    if selected:
+        return None
+    deadline = selection_deadline(end)
+    if now >= deadline:
+        return "fallback" if now < deadline + dt.timedelta(days=1) else None
+    reminder = deadline - dt.timedelta(days=1)
+    if now >= reminder and dm_state == "sent":
+        return "reminder"
+    return None
+
+def initialize():
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS weekly_prize_claims (
+            competition_id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
+            end_at TEXT NOT NULL, player_id INTEGER NOT NULL, rsn TEXT NOT NULL,
+            gain INTEGER NOT NULL, discord_id INTEGER NOT NULL, observed_at TEXT NOT NULL,
+            dm_state TEXT NOT NULL DEFAULT 'pending', ticket_state TEXT NOT NULL DEFAULT 'none',
+            ticket_id INTEGER
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS weekly_activity_selections (
+            competition_id INTEGER PRIMARY KEY, discord_id INTEGER NOT NULL,
+            metric TEXT NOT NULL, selected_at TEXT NOT NULL,
+            post_state TEXT NOT NULL, message_id INTEGER
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS weekly_winner_announcements (
+            boss_id INTEGER NOT NULL UNIQUE, raid_id INTEGER NOT NULL UNIQUE,
+            state TEXT NOT NULL, message_id INTEGER,
+            PRIMARY KEY (boss_id,raid_id)
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS weekly_selection_followups (
+            competition_id INTEGER NOT NULL, action TEXT NOT NULL,
+            state TEXT NOT NULL, PRIMARY KEY (competition_id,action)
+        )""")
+
+def linked_discord_id(player_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        rows = c.execute("""SELECT discord_id FROM links WHERE guild_id=? AND wom_id=?
+                    UNION SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?""",
+                    (GUILD, player_id, GUILD, player_id)).fetchall()
+    return int(rows[0][0]) if len(rows) == 1 else None
+
+def claim_row(cid):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.row_factory = sqlite3.Row
+        return c.execute("SELECT * FROM weekly_prize_claims WHERE competition_id=?", (cid,)).fetchone()
+
+def update_state(cid, column, old, new):
+    if column not in ("dm_state", "ticket_state"):
+        raise ValueError("Invalid state column")
+    with sqlite3.connect(DB, timeout=15) as c:
+        return c.execute(f"UPDATE weekly_prize_claims SET {column}=? WHERE competition_id=? AND {column}=?",
+                         (new, cid, old)).rowcount == 1
+
+def save_observation(cid, category, title, end, winner, discord_id, now):
+    gain, pid, rsn = winner
+    with sqlite3.connect(DB, timeout=15) as c:
+        existing = c.execute("SELECT dm_state, player_id, gain, discord_id, end_at, kind FROM weekly_prize_claims WHERE competition_id=?", (cid,)).fetchone()
+        if existing is None:
+            c.execute("""INSERT INTO weekly_prize_claims
+                (competition_id,kind,title,end_at,player_id,rsn,gain,discord_id,observed_at)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
+                (cid,category,title,end.isoformat(),pid,rsn,gain,discord_id,now.isoformat()))
+            return False
+        if existing[0] != "pending":
+            return False
+        if tuple(existing[1:]) != (pid,gain,discord_id,end.isoformat(),category):
+            c.execute("""UPDATE weekly_prize_claims SET kind=?,title=?,end_at=?,player_id=?,rsn=?,
+                      gain=?,discord_id=?,observed_at=? WHERE competition_id=? AND dm_state='pending'""",
+                      (category,title,end.isoformat(),pid,rsn,gain,discord_id,now.isoformat(),cid))
+            return False
+    return True
+
+class ClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:weeklyclaim:(?P<cid>[1-9]\d*)"):
+    def __init__(self, cid):
+        self.cid = int(cid)
+        super().__init__(discord.ui.Button(label="Claim Winnings", style=discord.ButtonStyle.success,
+                         custom_id=f"novus:weeklyclaim:{self.cid}"))
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["cid"])
+    async def callback(self, interaction):
+        cog = interaction.client.get_cog("WeeklyPrizeClaims")
+        if cog is None:
+            await interaction.response.send_message("Prize claim is unavailable. Please contact staff.", ephemeral=True)
+            return
+        await cog.claim(interaction, self.cid)
+
+class SelectButton(discord.ui.DynamicItem[discord.ui.Button],
+                   template=r"novus:weeklyselect:(?P<category>BOTW|ROTW):(?P<cid>[1-9]\d*)"):
+    def __init__(self, category, cid):
+        self.category, self.cid = category, int(cid)
+        label = "Select Next Raid" if category == "ROTW" else "Select Next Boss"
+        super().__init__(discord.ui.Button(label=label, style=discord.ButtonStyle.primary,
+                         custom_id=f"novus:weeklyselect:{category}:{self.cid}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["category"], match["cid"])
+
+    async def callback(self, interaction):
+        cog = interaction.client.get_cog("WeeklyPrizeClaims")
+        if cog is None:
+            await interaction.response.send_message("Selection unavailable. Contact staff.", ephemeral=True)
+            return
+        await cog.open_selection(interaction, self.cid, self.category)
+
+class ActivityModal(discord.ui.Modal):
+    def __init__(self, cog, cid, category):
+        super().__init__(title="Select Next Raid" if category == "ROTW" else "Select Next Boss", timeout=300)
+        self.cog, self.cid = cog, cid
+        self.activity = discord.ui.TextInput(label="WOM activity name", max_length=100,
+            placeholder="e.g. TFA, CoX CM" if category == "ROTW" else "e.g. Phantom Muspah")
+        self.add_item(self.activity)
+
+    async def on_submit(self, interaction):
+        await self.cog.validate_selection(interaction, self.cid, self.activity.value)
+
+class ActivityPicker(discord.ui.View):
+    def __init__(self,cog,cid,metrics,page=0):
+        super().__init__(timeout=120)
+        self.cog,self.cid,self.metrics,self.page = cog,cid,metrics,page
+        picker = discord.ui.Select(placeholder="Select activity",options=[discord.SelectOption(label=m.replace("_"," ").title()[:100],value=m) for m in metrics[page*25:(page+1)*25]])
+        async def choose(interaction):
+            if cog.authorized_selection(interaction,cid) is None:
+                return
+            await cog.confirm_selection(interaction,cid,picker.values[0])
+        picker.callback=choose
+        self.add_item(picker)
+        for label,delta in (("Previous",-1),("Next",1)):
+            if 0 <= page+delta < (len(metrics)+24)//25:
+                button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary)
+                async def move(interaction,delta=delta):
+                    if cog.authorized_selection(interaction,cid) is not None:
+                        await interaction.response.edit_message(view=ActivityPicker(cog,cid,metrics,page+delta))
+                button.callback=move
+                self.add_item(button)
+
+class ConfirmSelection(discord.ui.View):
+    def __init__(self, cog, cid, metric, winner):
+        super().__init__(timeout=180)
+        self.cog, self.cid, self.metric, self.winner = cog, cid, metric, winner
+
+    @discord.ui.button(label="Confirm Selection", style=discord.ButtonStyle.success)
+    async def confirm(self, interaction, button):
+        if interaction.user.id != self.winner:
+            await interaction.response.send_message("This selection belongs to another member.", ephemeral=True)
+            return
+        await self.cog.confirm_selection(interaction, self.cid, self.metric)
+
+class WeeklyPrizeClaims(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.lock = asyncio.Lock()
+
+    async def cog_load(self):
+        if not flag("WOM_WINNER_CLAIMS_ENABLED"):
+            return
+        if not os.getenv("NOVUS_DATA_DIR"):
+            log.error("Weekly prize claims require persistent NOVUS_DATA_DIR; disabled")
+            return
+        initialize()
+        self.bot.add_dynamic_items(ClaimButton, SelectButton)
+        self.scan.start()
+
+    def cog_unload(self):
+        self.scan.cancel()
+        self.bot.remove_dynamic_items(ClaimButton, SelectButton)
+
+    async def get(self, path, params=None):
+        headers = {}
+        if os.getenv("WOM_API_KEY"):
+            headers["x-api-key"] = os.environ["WOM_API_KEY"]
+        async with self.bot.http_session.get(API+path, params=params, headers=headers,
+                                             timeout=aiohttp.ClientTimeout(total=30)) as response:
+            response.raise_for_status()
+            return await response.json()
+
+    async def review_competition(self, guild, row, now):
+        category = kind(row)
+        if not category:
+            return
+        end = parse_time(row["endsAt"])
+        if end < CUTOFF or end > now or now-end > dt.timedelta(days=3):
+            return
+        cid = int(row["id"])
+        prior = claim_row(cid)
+        if prior and prior["dm_state"] != "pending":
+            return
+        if now-end < dt.timedelta(minutes=30):
+            return
+        detail = await self.get(f"/competitions/{cid}")
+        if detail["id"] != cid or kind(detail) != category or parse_time(detail["endsAt"]) != end:
+            raise ValueError("Competition detail did not match list")
+        winner = winning_player(detail)
+        if winner is None:
+            log.warning("Weekly prize competition=%s tied or no positive gains; staff review", cid)
+            return
+        gain, pid, rsn = winner
+        discord_id = linked_discord_id(pid)
+        if discord_id is None:
+            log.warning("Weekly prize competition=%s no unique verified Discord link; staff review", cid)
+            return
+        member = await guild.fetch_member(discord_id)
+        if member.bot or not has_novus_member_role(member):
+            log.warning("Weekly prize competition=%s member eligibility unverified; staff review", cid)
+            return
+        stable = save_observation(cid,category,detail["title"],end,winner,discord_id,now)
+        if not stable:
+            return
+        saved = claim_row(cid)
+        if now-parse_time(saved["observed_at"]) < dt.timedelta(minutes=15):
+            return
+        if not flag("WOM_WINNER_CLAIMS_WRITE"):
+            log.info("Weekly prize dry-run: competition=%s kind=%s unique winner linked; DM eligible", cid, category)
+            return
+        # Mark before delivery. Ambiguous send failures require staff review rather
+        # than repeating a congratulatory DM automatically.
+        if not update_state(cid,"dm_state","pending","sending"):
+            return
+        title = "Boss of the Week" if category == "BOTW" else "Raid of the Week"
+        embed = discord.Embed(title=f"Congratulations, {rsn}!", color=0xC5A059,
+            description=f"**{detail['title'].rstrip('~ ').strip()}**\n🏆 1st place · **{gain:,} KC gained**\n\n" +
+                        ("Choose next week’s activity by Sunday at noon ET, and claim your winnings."
+                         if flag("WOM_WINNER_SELECTION_ENABLED") else "Claim your winnings below."))
+        embed.set_author(name=f"{title} Winner")
+        embed.url = f"{BASE}{cid}"
+        view = discord.ui.View(timeout=None)
+        if flag("WOM_WINNER_SELECTION_ENABLED"):
+            view.add_item(SelectButton(category, cid))
+        view.add_item(ClaimButton(cid))
+        try:
+            await member.send(embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            update_state(cid,"dm_state","sending","review")
+            log.exception("Weekly prize DM not confirmed competition=%s; staff review",cid)
+        else:
+            update_state(cid,"dm_state","sending","sent")
+            log.info("Weekly prize DM sent competition=%s",cid)
+
+    async def announce_winners(self, guild, rows, now):
+        if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_ANNOUNCEMENTS_ENABLED")):
+            return
+        for end, pair in completed_pairs(rows,now):
+            boss, raid = claim_row(pair["BOTW"]), claim_row(pair["ROTW"])
+            if not all(row is not None and row["dm_state"] in ("sent","review")
+                       and parse_time(row["end_at"]) == end and linked_discord_id(row["player_id"]) == row["discord_id"]
+                       for row in (boss,raid)):
+                continue
+            if boss["kind"] != "BOTW" or raid["kind"] != "ROTW":
+                continue
+            channel = await guild.fetch_channel(GENERAL_CHAT_ID)
+            if not isinstance(channel,discord.TextChannel) or channel.guild.id != GUILD:
+                raise ValueError("General chat channel unavailable")
+            if not channel.permissions_for(guild.me).send_messages or not channel.permissions_for(guild.me).embed_links:
+                raise ValueError("General chat send or embed permission unavailable")
+            for row in (boss,raid):
+                member = await guild.fetch_member(row["discord_id"])
+                if member.bot or not has_novus_member_role(member):
+                    raise ValueError("Winner membership not verified")
+            if not reserve_announcement(pair["BOTW"],pair["ROTW"]):
+                continue
+            try:
+                message = await channel.send(embed=public_winners_card(boss,raid),
+                    allowed_mentions=discord.AllowedMentions.none())
+                announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
+            except Exception:
+                log.exception("Weekly winner announcement delivery uncertain ids=%s; staff review",pair)
+
+    async def selection_followups(self, guild, now):
+        if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_SELECTION_ENABLED")):
+            return
+        with sqlite3.connect(DB, timeout=15) as c:
+            c.row_factory = sqlite3.Row
+            rows = c.execute("SELECT * FROM weekly_prize_claims WHERE dm_state IN ('sent','review','sending')").fetchall()
+        for row in rows:
+            cid = row["competition_id"]
+            try:
+                selected = selection_row(cid)
+                action = due_followup(parse_time(row["end_at"]),now,
+                    selected is not None and selected["post_state"] == "sent",row["dm_state"])
+                if not action or (selected is not None and action == "reminder"):
+                    continue
+                with sqlite3.connect(DB, timeout=15) as c:
+                    if c.execute("SELECT 1 FROM weekly_selection_followups WHERE competition_id=? AND action=?",(cid,action)).fetchone():
+                        continue
+                if action == "reminder":
+                    member = await guild.fetch_member(row["discord_id"])
+                    if member.bot or not has_novus_member_role(member) or linked_discord_id(row["player_id"]) != member.id:
+                        continue
+                    if not reserve_followup(cid,action):
+                        continue
+                    card = discord.Embed(title=f"Next {row['kind']} | Reminder",color=0xC5A059,
+                        description=f"Choose next week's activity by <t:{int(selection_deadline(parse_time(row['end_at'])).timestamp())}:f>.")
+                    view = discord.ui.View(timeout=None)
+                    view.add_item(SelectButton(row["kind"],cid))
+                    await member.send(embed=card,view=view,allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    channel = await self.planning_channel(guild)
+                    if not reserve_followup(cid,action):
+                        continue
+                    reason = ("Selection delivery needs review." if selected is not None
+                              else "No confirmed selection. Staff may choose.")
+                    card = discord.Embed(title=f"Next {row['kind']} | Staff Selection",color=0xC5A059,
+                        description=f"<@{row['discord_id']}> · {reason}")
+                    card.url = f"{BASE}{cid}"
+                    await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+                followup_done(cid,action)
+            except Exception:
+                log.exception("Weekly selection followup failed competition=%s; staff review",cid)
+
+    async def live_preflight(self, guild, rows, now):
+        """Read-only Discord/WOM preflight. Never sends a message or creates a channel."""
+        data_dir = os.getenv("NOVUS_DATA_DIR")
+        if not data_dir or os.path.realpath(os.getcwd()) != os.path.realpath(data_dir):
+            raise RuntimeError("Prize database is not in configured persistent directory")
+        with sqlite3.connect(f"file:{DB}?mode=ro",uri=True,timeout=15) as c:
+            for table in ("links","alt_links"):
+                c.execute(f"SELECT guild_id,discord_id,wom_id FROM {table} LIMIT 1").fetchall()
+        category = await guild.fetch_channel(CATEGORY)
+        general = await guild.fetch_channel(GENERAL_CHAT_ID)
+        me = guild.me
+        if me is None or not isinstance(category,discord.CategoryChannel) or category.guild.id != GUILD:
+            raise RuntimeError("General ticket category or bot membership not verified")
+        if any(guild.get_role(rid) is None for rid in STAFF_IDS):
+            raise RuntimeError("Canonical staff role missing")
+        perms = category.permissions_for(me)
+        if not perms.manage_channels or not perms.manage_roles:
+            raise RuntimeError("Missing ticket creation or overwrite permissions")
+        if not isinstance(general,discord.TextChannel) or general.guild.id != GUILD:
+            raise RuntimeError("General chat missing")
+        perms = general.permissions_for(me)
+        if not (perms.view_channel and perms.send_messages and perms.embed_links):
+            raise RuntimeError("Missing general chat permissions")
+        await self.planning_channel(guild)
+        log.info("Weekly winner preflight: database, general chat, planning and ticket permissions verified")
+        for row in rows:
+            category = kind(row)
+            if not category or not parse_time(row["startsAt"]) <= now <= parse_time(row["endsAt"]) + dt.timedelta(days=3):
+                continue
+            cid = int(row["id"])
+            detail = await self.get(f"/competitions/{cid}")
+            if detail["id"] != cid or kind(detail) != category:
+                raise ValueError("Competition identity mismatch")
+            winner = winning_player(detail)
+            if winner is None:
+                log.info("Weekly winner preflight competition=%s leader unresolved",cid)
+                continue
+            discord_id = linked_discord_id(winner[1])
+            eligible = False
+            if discord_id is not None:
+                try:
+                    member = await guild.fetch_member(discord_id)
+                    eligible = not member.bot and has_novus_member_role(member)
+                except discord.NotFound:
+                    pass
+            log.info("Weekly winner preflight competition=%s unique_link=%s eligible_member=%s",cid,discord_id is not None,eligible)
+
+    @tasks.loop(minutes=15)
+    async def scan(self):
+        async with self.lock:
+            try:
+                guild = self.bot.get_guild(GUILD)
+                if guild is None:
+                    return
+                now = dt.datetime.now(UTC)
+                # Fetch recent competitions only; no retroactive award of historical prizes.
+                rows = await self.get(f"/groups/{GROUP}/competitions", {"limit":50,"offset":0})
+                if not isinstance(rows,list):
+                    raise ValueError("Unexpected competition list")
+                if flag("WOM_WINNER_PREFLIGHT_ONLY"):
+                    await self.live_preflight(guild, rows, now)
+                    return
+                for row in rows:
+                    try:
+                        await self.review_competition(guild,row,now)
+                    except Exception:
+                        log.exception("Weekly prize review failed competition=%s",row.get("id"))
+                await self.announce_winners(guild,rows,now)
+                await self.selection_followups(guild,now)
+            except Exception:
+                log.exception("Weekly prize scan failed; retry next interval")
+
+    @scan.before_loop
+    async def before_scan(self):
+        await self.bot.wait_until_ready()
+
+    def authorized_selection(self, interaction, cid):
+        if flag("WOM_WINNER_PREFLIGHT_ONLY") or not (flag("WOM_WINNER_CLAIMS_ENABLED") and flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_SELECTION_ENABLED")):
+            return None
+        row = claim_row(cid)
+        if (row is None or row["discord_id"] != interaction.user.id
+                or row["dm_state"] not in ("sending","sent")
+                or dt.datetime.now(UTC) >= selection_deadline(parse_time(row["end_at"]))
+                or linked_discord_id(row["player_id"]) != interaction.user.id):
+            return None
+        return row
+
+    async def open_selection(self, interaction, cid, category):
+        row = self.authorized_selection(interaction, cid)
+        if row is None or row["kind"] != category:
+            await interaction.response.send_message("Selection unavailable or expired. Contact staff.", ephemeral=True)
+            return
+        if selection_row(cid):
+            await interaction.response.send_message("Your selection is already recorded.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            metrics = await self.available_metrics(row)
+            await interaction.followup.send("Choose next week's activity. Your selection is final.",view=ActivityPicker(self,cid,metrics),ephemeral=True)
+        except Exception:
+            await interaction.followup.send("Could not load activities.",ephemeral=True,delete_after=5)
+
+    async def available_metrics(self, row):
+        player = await self.get("/players/" + quote(row["rsn"], safe=""))
+        if player.get("id") != row["player_id"]:
+            raise ValueError("WOM identity changed; staff verification required")
+        return eligible_metrics(player,row["kind"])
+
+    async def validate_selection(self, interaction, cid, value):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            row = self.authorized_selection(interaction,cid)
+            if row is None or selection_row(cid):
+                await interaction.followup.send("Selection unavailable or already recorded.",ephemeral=True)
+                return
+            metric = resolve_metric(value, await self.available_metrics(row))
+            if not metric:
+                await interaction.followup.send("That activity is not eligible. Use the WOM activity name and try again.",ephemeral=True)
+                return
+            name = metric.replace("_"," ").title()
+            await interaction.followup.send(f"Select **{name}** for next week?",view=ConfirmSelection(self,cid,metric,row["discord_id"]),ephemeral=True)
+        except Exception:
+            log.exception("Weekly selection validation failed competition=%s",cid)
+            await interaction.followup.send("Could not verify the activity. Try again or contact staff.",ephemeral=True)
+
+    async def planning_channel(self, guild):
+        candidates = [c for c in guild.text_channels if c.name == "event-planning"]
+        if len(candidates) != 1:
+            raise ValueError("Unique event-planning channel unavailable")
+        channel = await guild.fetch_channel(candidates[0].id)
+        if channel.permissions_for(guild.default_role).view_channel:
+            raise ValueError("Event planning channel is public")
+        for role in guild.roles:
+            if role.id not in PLANNING_STAFF and not role.permissions.administrator and not role.is_bot_managed():
+                if channel.permissions_for(role).view_channel:
+                    raise ValueError("Non-staff role can see event planning")
+        for target, overwrite in channel.overwrites.items():
+            if overwrite.view_channel is True and not isinstance(target, discord.Role):
+                if target.id != guild.me.id and (not isinstance(target, discord.Member) or not any(r.id in PLANNING_STAFF for r in target.roles)):
+                    raise ValueError("Unexpected member access to event planning")
+        if not channel.permissions_for(guild.me).send_messages:
+            raise ValueError("Bot cannot send to event planning")
+        return channel
+
+    async def confirm_selection(self, interaction, cid, metric):
+        await interaction.response.edit_message(content="Recording selection…",view=None)
+        async with self.lock:
+            try:
+                row = self.authorized_selection(interaction,cid)
+                if row is None or selection_row(cid):
+                    await interaction.followup.send("Selection unavailable or already recorded.",ephemeral=True)
+                    return
+                guild = self.bot.get_guild(GUILD)
+                if guild is None:
+                    raise ValueError("Guild unavailable")
+                member = await guild.fetch_member(row["discord_id"])
+                if not has_novus_member_role(member):
+                    raise ValueError("Winner membership not verified")
+                if metric not in await self.available_metrics(row):
+                    raise ValueError("Activity no longer eligible")
+                channel = await self.planning_channel(guild)
+                if not reserve_selection(cid,row["discord_id"],metric,dt.datetime.now(UTC)):
+                    await interaction.followup.send("Your selection is already recorded.",ephemeral=True)
+                    return
+                name = metric.replace("_"," ").title()
+                card = discord.Embed(title=f"Next {row['kind']} | {name}",color=0xC5A059,
+                    description=f"Selected by {member.mention}")
+                card.url = f"{BASE}{cid}"
+                message = await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+                selection_posted(cid,message.id)
+                await interaction.edit_original_response(content=f"Confirmed: **{name}**.",view=None)
+                await asyncio.sleep(5)
+                await interaction.delete_original_response()
+            except Exception:
+                log.exception("Weekly selection confirmation failed competition=%s",cid)
+                await interaction.followup.send("Could not confirm delivery. Contact staff before submitting again.",ephemeral=True)
+
+    async def claim(self, interaction, cid):
+        await interaction.response.defer(ephemeral=True)
+        async with self.lock:
+            row = claim_row(cid)
+            if flag("WOM_WINNER_PREFLIGHT_ONLY") or not flag("WOM_WINNER_CLAIMS_ENABLED") or not flag("WOM_WINNER_CLAIMS_WRITE") or row is None or row["discord_id"] != interaction.user.id or row["dm_state"] not in ("sending","sent"):
+                await interaction.followup.send("This prize claim is unavailable or does not belong to you.",ephemeral=True)
+                return
+            if row["ticket_state"] != "none":
+                link = f"https://discord.com/channels/{GUILD}/{row['ticket_id']}" if row["ticket_id"] else ""
+                await interaction.followup.send("A claim is already recorded. "+(link or "Contact staff if you need help."),ephemeral=True)
+                return
+            guild = self.bot.get_guild(GUILD)
+            if guild is None:
+                await interaction.followup.send("Server unavailable. Please contact staff.",ephemeral=True)
+                return
+            category = await guild.fetch_channel(CATEGORY)
+            if not isinstance(category,discord.CategoryChannel) or category.guild.id != GUILD:
+                await interaction.followup.send("Ticket category unavailable. Please contact staff.",ephemeral=True)
+                return
+            member = await guild.fetch_member(interaction.user.id)
+            if not has_novus_member_role(member) or linked_discord_id(row["player_id"]) != member.id:
+                await interaction.followup.send("Your clan membership or account link needs staff verification.",ephemeral=True)
+                return
+            me = guild.me
+            # Reuse the canonical staff policy from existing general tickets.
+            staff = [guild.get_role(rid) for rid in STAFF_IDS]
+            if me is None or any(role is None for role in staff) or not category.permissions_for(me).manage_channels:
+                await interaction.followup.send("Ticket permissions need staff verification. Please contact staff.",ephemeral=True)
+                log.warning("Weekly prize ticket preflight failed competition=%s",cid)
+                return
+            perms = {guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                     member:discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,attach_files=True),
+                     me:discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,manage_channels=True,attach_files=True,embed_links=True)}
+            for role in staff:
+                perms[role] = discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,attach_files=True,embed_links=True)
+            marker = f"NOVUS_WEEKLY_CLAIM:{cid}:{member.id}"
+            existing = [ch for ch in category.text_channels if ch.topic == marker]
+            if existing:
+                log.warning("Unrecorded weekly claim channel competition=%s; staff review",cid)
+                await interaction.followup.send("An existing claim needs staff review. Please contact staff.",ephemeral=True)
+                return
+            if not update_state(cid,"ticket_state","none","creating"):
+                await interaction.followup.send("A claim is already in progress.",ephemeral=True)
+                return
+            try:
+                slug = re.sub(r"[^a-z0-9-]","-",row["rsn"].lower()).strip("-") or str(member.id)
+                channel = await guild.create_text_channel(f"{row['kind'].lower()}-claim-{slug}"[:100],
+                    category=category,overwrites=perms,topic=marker,reason=f"Competition prize claim {cid}")
+                channel = await guild.fetch_channel(channel.id)
+                if not private_ticket(channel, member):
+                    log.error("Weekly prize ticket privacy verification failed competition=%s channel=%s", cid, channel.id)
+                    raise RuntimeError("Claim channel privacy not verified")
+                with sqlite3.connect(DB,timeout=15) as c:
+                    c.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=? WHERE competition_id=?",
+                              (channel.id,cid))
+                embed = discord.Embed(title=f"{row['kind']} | Winnings",color=0xC5A059,
+                    description=f"{member.mention} · **{row['title'].rstrip('~ ').strip()}**\n"
+                                f"🏆 1st place · **{row['gain']:,} KC gained**\n\n"
+                                f"[View WOM standings]({BASE}{cid})")
+
+                await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+                await interaction.followup.send(f"Your winnings ticket: {channel.mention}",ephemeral=True)
+            except Exception:
+                log.exception("Weekly prize ticket creation incomplete competition=%s; staff review",cid)
+                await interaction.followup.send("Your claim may have been created. Please contact staff rather than opening another.",ephemeral=True)
+
+async def setup(bot):
+    await bot.add_cog(WeeklyPrizeClaims(bot))

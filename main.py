@@ -1497,6 +1497,8 @@ class WOMBot(
                 )
                 and filename != "__init__.py"
                 and filename != "api_cog.py"
+                # Imported by trial_progress_cog; not a standalone Discord cog.
+                and filename != "trial_reminder_actions.py"
             ):
                 try:
                     await self.load_extension(

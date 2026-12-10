@@ -1,0 +1,184 @@
+import datetime as dt
+import os
+import tempfile
+import unittest
+from unittest.mock import patch, AsyncMock, Mock
+from types import SimpleNamespace
+from cogs import weekly_prize_claims as w
+
+def participant(pid, gain, metric="total"):
+    return {"playerId": pid, "player":{"id":pid,"username":f"player{pid}"},
+            "deltas":[{"metric":metric,"values":{"gained":gain}}]}
+
+class WinnerClaimsTests(unittest.TestCase):
+    def test_classification(self):
+        row = {"groupId":w.GROUP,"type":"classic","title":"Maggot King - BOTW"}
+        self.assertEqual(w.kind(row),"BOTW")
+        self.assertEqual(w.kind(dict(row,title="ROTW: TFA/Cox Norms")),"ROTW")
+        self.assertIsNone(w.kind(dict(row,groupId=42)))
+        self.assertIsNone(w.kind(dict(row,title="Bingo")))
+    def test_multi_metric(self):
+        row = {"metrics":[{"metric":"chambers_of_xeric"},{"metric":"the_fractured_archive"}],
+               "participantCount":2,"participations":[participant(1,12),participant(2,30)]}
+        self.assertEqual(w.winning_player(row),(30,2,"player2"))
+        row["participations"][0]=participant(1,30)
+        self.assertIsNone(w.winning_player(row))
+    def test_single_metric_and_incomplete(self):
+        row={"metrics":[{"metric":"nex"}],"participantCount":1,
+             "participations":[participant(7,10,"nex")]}
+        self.assertEqual(w.winning_player(row),(10,7,"player7"))
+        row["participantCount"]=2
+        with self.assertRaises(ValueError):
+            w.winning_player(row)
+    def test_state_persists_and_duplicate_guard(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            now=dt.datetime.now(w.UTC)
+            self.assertFalse(w.save_observation(123,"BOTW","BOTW: Nex",now,(10,7,"player7"),55,now))
+            self.assertTrue(w.save_observation(123,"BOTW","BOTW: Nex",now,(10,7,"player7"),55,now))
+            self.assertTrue(w.update_state(123,"dm_state","pending","sending"))
+            self.assertFalse(w.update_state(123,"dm_state","pending","sending"))
+            self.assertTrue(w.update_state(123,"ticket_state","none","creating"))
+            w.initialize()
+            self.assertEqual(w.claim_row(123)["ticket_state"],"creating")
+            self.assertFalse(w.update_state(123,"ticket_state","none","creating"))
+
+    def test_selection_catalog_uses_live_boss_keys_and_separates_raids(self):
+        metrics = ["phantom_muspah", "chambers_of_xeric", "chambers_of_xeric_challenge_mode",
+                   "the_fractured_archive", "tombs_of_amascut_expert", "theatre_of_blood_hard_mode",
+                   "future_boss"]
+        player = {"latestSnapshot":{"data":{"bosses":{m:{"metric":m,"kills":-1} for m in metrics}}}}
+        boss = w.eligible_metrics(player,"BOTW")
+        raid = w.eligible_metrics(player,"ROTW")
+        self.assertEqual(set(boss),{"phantom_muspah","future_boss"})
+        self.assertEqual(set(raid),set(metrics)-set(boss))
+        self.assertEqual(w.resolve_metric("CoX CM",raid),"chambers_of_xeric_challenge_mode")
+        self.assertEqual(w.resolve_metric("TFA",raid),"the_fractured_archive")
+        self.assertEqual(w.resolve_metric("Phantom Muspah",boss),"phantom_muspah")
+        self.assertIsNone(w.resolve_metric("TFA",boss))
+        self.assertIsNone(w.resolve_metric("Phantom Muspah",raid))
+        self.assertIsNone(w.resolve_metric("unknown",boss))
+        with self.assertRaises(ValueError):
+            w.eligible_metrics({},"BOTW")
+
+    def test_selection_deadline_and_duplicate_guard(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        self.assertEqual(w.selection_deadline(end).isoformat(),"2026-12-13T12:00:00-05:00")
+        summer = w.parse_time("2027-07-09T19:00:00Z")
+        self.assertEqual(w.selection_deadline(summer).isoformat(),"2027-07-11T12:00:00-04:00")
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            self.assertTrue(w.reserve_selection(123,55,"nex",end))
+            self.assertFalse(w.reserve_selection(123,55,"zulrah",end))
+            w.initialize()
+            self.assertEqual(w.selection_row(123)["metric"],"nex")
+            w.selection_posted(123,42)
+            self.assertEqual(w.selection_row(123)["post_state"],"sent")
+            self.assertEqual(w.selection_row(123)["message_id"],42)
+
+    def test_public_winner_pair_requires_same_completed_window(self):
+        boss = dict(id=123, title="Phantom Muspah BOTW~", groupId=w.GROUP, type="classic",
+                    startsAt="2026-12-07T20:00:00Z", endsAt="2026-12-11T20:00:00Z")
+        raid = dict(boss, id=456, title="TFA~ ROTW")
+        end = w.parse_time(boss["endsAt"])
+        self.assertEqual(w.completed_pairs([boss,raid],end),[(end,{"BOTW":123,"ROTW":456})])
+        self.assertEqual(w.completed_pairs([boss,raid],end-dt.timedelta(seconds=1)),[])
+        self.assertEqual(w.completed_pairs([boss,raid,dict(raid,id=789)],end),[])
+        self.assertEqual(w.completed_pairs([boss,dict(raid,startsAt="2026-12-08T20:00:00Z")],end),[])
+
+    def test_public_announcement_persists_and_does_not_expose_claim_data(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            self.assertTrue(w.reserve_announcement(123,456))
+            w.announcement_posted(123,456,999)
+            w.initialize()
+            self.assertFalse(w.reserve_announcement(123,456))
+            self.assertFalse(w.reserve_announcement(123,789))
+            self.assertFalse(w.reserve_announcement(321,456))
+        boss = dict(competition_id=123,title="Phantom Muspah BOTW~",discord_id=55,gain=327,ticket_id=999)
+        raid = dict(competition_id=456,title="TFA~ ROTW",discord_id=66,gain=42,ticket_id=888)
+        card = w.public_winners_card(boss,raid)
+        self.assertEqual(card.title,"Weekly Winners")
+        self.assertEqual(len(card.fields),2)
+        self.assertIn("**Phantom Muspah**",card.fields[0].value)
+        self.assertIn("<@55> · **327 KC**",card.fields[0].value)
+        self.assertIn("competitions/456",card.fields[1].value)
+        self.assertNotIn("999",str(card.to_dict()))
+        self.assertNotIn("888",str(card.to_dict()))
+
+    def test_weekend_followups_and_deadline(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        saturday = w.parse_time("2026-12-12T17:00:00Z")
+        sunday = w.parse_time("2026-12-13T17:00:00Z")
+        self.assertIsNone(w.due_followup(end,saturday-dt.timedelta(seconds=1),False,"sent"))
+        self.assertEqual(w.due_followup(end,saturday,False,"sent"),"reminder")
+        self.assertIsNone(w.due_followup(end,saturday,True,"sent"))
+        self.assertIsNone(w.due_followup(end,saturday,False,"review"))
+        self.assertEqual(w.due_followup(end,sunday,False,"sent"),"fallback")
+        self.assertEqual(w.due_followup(end,sunday,False,"review"),"fallback")
+        self.assertIsNone(w.due_followup(end,sunday,True,"sent"))
+        self.assertIsNone(w.due_followup(end,sunday+dt.timedelta(days=1),False,"sent"))
+
+    def test_followup_deduplication_survives_restart(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            self.assertTrue(w.reserve_followup(123,"reminder"))
+            self.assertFalse(w.reserve_followup(123,"reminder"))
+            w.followup_done(123,"reminder")
+            w.initialize()
+            self.assertFalse(w.reserve_followup(123,"reminder"))
+            self.assertTrue(w.reserve_followup(123,"fallback"))
+            self.assertFalse(w.reserve_followup(123,"fallback"))
+            with self.assertRaises(ValueError):
+                w.reserve_followup(123,"invalid")
+
+
+class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_two_observations_dm_and_announcement_only_once(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        boss = dict(id=123,title="Nex BOTW",groupId=w.GROUP,type="classic",
+                    startsAt="2026-12-07T20:00:00Z",endsAt=end.isoformat(),
+                    metrics=[{"metric":"nex"}],participantCount=1,
+                    participations=[participant(7,30,"nex")])
+        raid = dict(boss,id=456,title="TFA ROTW",metrics=[{"metric":"the_fractured_archive"}],
+                    participations=[participant(8,40,"the_fractured_archive")])
+        members = {55:SimpleNamespace(id=55,bot=False,send=AsyncMock()),
+                   66:SimpleNamespace(id=66,bot=False,send=AsyncMock())}
+        class FakeTextChannel:
+            guild = SimpleNamespace(id=w.GUILD)
+            send = AsyncMock(return_value=SimpleNamespace(id=999))
+            def permissions_for(self, member):
+                return SimpleNamespace(send_messages=True,embed_links=True)
+        general = FakeTextChannel()
+        guild = SimpleNamespace(id=w.GUILD,me=object(),
+            fetch_member=AsyncMock(side_effect=lambda uid:members[uid]),
+            fetch_channel=AsyncMock(return_value=general))
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")), patch.dict(os.environ,{"WOM_WINNER_CLAIMS_WRITE":"true","WOM_WINNER_SELECTION_ENABLED":"true","WOM_WINNER_ANNOUNCEMENTS_ENABLED":"true"}), patch.object(w,"linked_discord_id",side_effect=lambda pid:{7:55,8:66}[pid]), patch.object(w,"has_novus_member_role",return_value=True), patch.object(w.discord,"TextChannel",FakeTextChannel):
+            w.initialize()
+            cog = w.WeeklyPrizeClaims(Mock())
+            cog.get = AsyncMock(side_effect=lambda path:{"/competitions/123":boss,"/competitions/456":raid}[path])
+            for row in (boss,raid):
+                await cog.review_competition(guild,row,end+dt.timedelta(minutes=29))
+                await cog.review_competition(guild,row,end+dt.timedelta(minutes=30))
+            await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=30))
+            for member in members.values():
+                member.send.assert_not_awaited()
+            general.send.assert_not_awaited()
+            for row in (boss,raid):
+                await cog.review_competition(guild,row,end+dt.timedelta(minutes=45))
+            await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=45))
+            for uid,label in ((55,"Select Next Boss"),(66,"Select Next Raid")):
+                members[uid].send.assert_awaited_once()
+                view=members[uid].send.await_args.kwargs["view"]
+                self.assertEqual([item.item.label for item in view.children],[label,"Claim Winnings"])
+            general.send.assert_awaited_once()
+            self.assertEqual(w.claim_row(123)["dm_state"],"sent")
+            self.assertEqual(w.claim_row(456)["dm_state"],"sent")
+            w.initialize()
+            restarted=w.WeeklyPrizeClaims(Mock())
+            for row in (boss,raid):
+                await restarted.review_competition(guild,row,end+dt.timedelta(hours=1))
+            await restarted.announce_winners(guild,[boss,raid],end+dt.timedelta(hours=1))
+            for member in members.values():
+                member.send.assert_awaited_once()
+            general.send.assert_awaited_once()
