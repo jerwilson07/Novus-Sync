@@ -1008,6 +1008,39 @@ class WOMBot(
             "Bot is online and ready!"
         )
         start_check_migration(self)
+        # Provision the explicitly requested private winner test space only.
+        if not getattr(self, "_winner_test_space_started", False):
+            self._winner_test_space_started = True
+            async def provision_winner_test_space():
+                try:
+                    guild = self.get_guild(1532817291048124466)
+                    if guild is None or guild.me is None:
+                        raise RuntimeError("Novus guild unavailable")
+                    tester = await guild.fetch_member(534469721802670093)
+                    overwrites = {
+                        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+                        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True),
+                        tester: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
+                    }
+                    for role in guild.roles:
+                        if role.name in {"Founder", "Council", "Mod", "Moderator", "Trial Mod"}:
+                            overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
+                    categories = [c for c in guild.categories if c.name == "Novus Testing"]
+                    if len(categories) > 1:
+                        raise RuntimeError("Ambiguous test category")
+                    category = categories[0] if categories else await guild.create_category("Novus Testing", overwrites=overwrites, reason="Authorized private winner workflow test")
+                    if category.overwrites != overwrites:
+                        raise RuntimeError("Existing test category permissions differ; refusing to reuse")
+                    channels = [c for c in category.text_channels if c.name == "winner-workflow-test"]
+                    if len(channels) > 1:
+                        raise RuntimeError("Ambiguous test channel")
+                    channel = channels[0] if channels else await guild.create_text_channel("winner-workflow-test", category=category, overwrites=overwrites, reason="Authorized private winner workflow test")
+                    if channel.overwrites != overwrites:
+                        raise RuntimeError("Existing test channel permissions differ")
+                    logger.info("WINNER_TEST_SPACE_READY category=%s channel=%s", category.id, channel.id)
+                except Exception:
+                    logger.exception("Winner test space provisioning failed")
+            start_logged_task(provision_winner_test_space(), name="winner-test-space")
         if not getattr(self, "_verification_review_started", False):
             self._verification_review_started = True
             start_logged_task(self.initialize_verification_review(), name="verification-staff-review")
