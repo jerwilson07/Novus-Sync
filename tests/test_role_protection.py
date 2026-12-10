@@ -195,7 +195,7 @@ class RoleEngineProtectionTests(unittest.IsolatedAsyncioTestCase):
             self.trial_mod_role, self.squire_role,
         ]
         self.guild = SimpleNamespace(
-            id=1, get_role=lambda role_id: next(
+            id=1, owner_id=999, get_role=lambda role_id: next(
                 (r for r in all_roles if r.id == role_id), None
             )
         )
