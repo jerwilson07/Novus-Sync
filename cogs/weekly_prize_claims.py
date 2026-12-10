@@ -8,12 +8,14 @@ import logging
 import os
 import re
 import sqlite3
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import discord
 from discord.ext import commands, tasks
 from common import has_novus_member_role
-from novus_roles import STAFF_IDS
+from novus_roles import STAFF_IDS, ROLE_IDS
 from cogs.trial_reminder_actions import private_ticket
 
 log = logging.getLogger(__name__)
@@ -25,6 +27,10 @@ BASE = "https://wiseoldman.net/competitions/"
 UTC = dt.timezone.utc
 CUTOFF = dt.datetime(2026, 12, 10, tzinfo=UTC)
 DB = "wom_multi.db"
+ET = ZoneInfo("America/New_York")
+RAID_PREFIXES = ("chambers_of_xeric", "theatre_of_blood", "tombs_of_amascut", "the_fractured_archive")
+PLANNING_STAFF = STAFF_IDS | {ROLE_IDS["event coordinator"]}
+
 
 
 def flag(name):
@@ -72,6 +78,52 @@ def winning_player(row):
         return None
     return result[0]
 
+def selection_deadline(end):
+    local = end.astimezone(ET)
+    sunday = local.date() + dt.timedelta(days=(6-local.weekday()) % 7)
+    return dt.datetime.combine(sunday, dt.time(12), tzinfo=ET)
+
+def normalize_metric(value):
+    return re.sub(r"[^a-z0-9]+", "_", value.casefold()).strip("_")
+
+def is_raid(metric):
+    return any(metric == prefix or metric.startswith(prefix + "_") for prefix in RAID_PREFIXES)
+
+def eligible_metrics(player, category):
+    bosses = player.get("latestSnapshot", {}).get("data", {}).get("bosses")
+    if not isinstance(bosses, dict) or not bosses:
+        raise ValueError("WOM boss metric catalog unavailable")
+    return sorted(key for key, item in bosses.items()
+                  if isinstance(key, str) and isinstance(item, dict)
+                  and item.get("metric") == key
+                  and is_raid(key) == (category == "ROTW"))
+
+def resolve_metric(value, allowed):
+    normalized = normalize_metric(value)
+    aliases = {"cox": "chambers_of_xeric", "cox_cm": "chambers_of_xeric_challenge_mode",
+               "tob": "theatre_of_blood", "tob_hm": "theatre_of_blood_hard_mode",
+               "toa": "tombs_of_amascut", "toa_expert": "tombs_of_amascut_expert",
+               "tfa": "the_fractured_archive"}
+    key = aliases.get(normalized, normalized)
+    return key if key in allowed else None
+
+def reserve_selection(cid, winner, metric, now):
+    with sqlite3.connect(DB, timeout=15) as c:
+        return c.execute("""INSERT OR IGNORE INTO weekly_activity_selections
+                         (competition_id,discord_id,metric,selected_at,post_state)
+                         VALUES (?,?,?,?,'sending')""",
+                         (cid,winner,metric,now.isoformat())).rowcount == 1
+
+def selection_row(cid):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.row_factory = sqlite3.Row
+        return c.execute("SELECT * FROM weekly_activity_selections WHERE competition_id=?", (cid,)).fetchone()
+
+def selection_posted(cid, message_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.execute("UPDATE weekly_activity_selections SET post_state='sent', message_id=? WHERE competition_id=? AND post_state='sending'",
+                  (message_id,cid))
+
 def initialize():
     with sqlite3.connect(DB, timeout=15) as c:
         c.execute("""CREATE TABLE IF NOT EXISTS weekly_prize_claims (
@@ -80,6 +132,11 @@ def initialize():
             gain INTEGER NOT NULL, discord_id INTEGER NOT NULL, observed_at TEXT NOT NULL,
             dm_state TEXT NOT NULL DEFAULT 'pending', ticket_state TEXT NOT NULL DEFAULT 'none',
             ticket_id INTEGER
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS weekly_activity_selections (
+            competition_id INTEGER PRIMARY KEY, discord_id INTEGER NOT NULL,
+            metric TEXT NOT NULL, selected_at TEXT NOT NULL,
+            post_state TEXT NOT NULL, message_id INTEGER
         )""")
 
 def linked_discord_id(player_id):
@@ -135,6 +192,48 @@ class ClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:we
             return
         await cog.claim(interaction, self.cid)
 
+class SelectButton(discord.ui.DynamicItem[discord.ui.Button],
+                   template=r"novus:weeklyselect:(?P<category>BOTW|ROTW):(?P<cid>[1-9]\d*)"):
+    def __init__(self, category, cid):
+        self.category, self.cid = category, int(cid)
+        label = "Select Next Raid" if category == "ROTW" else "Select Next Boss"
+        super().__init__(discord.ui.Button(label=label, style=discord.ButtonStyle.primary,
+                         custom_id=f"novus:weeklyselect:{category}:{self.cid}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["category"], match["cid"])
+
+    async def callback(self, interaction):
+        cog = interaction.client.get_cog("WeeklyPrizeClaims")
+        if cog is None:
+            await interaction.response.send_message("Selection unavailable. Contact staff.", ephemeral=True)
+            return
+        await cog.open_selection(interaction, self.cid, self.category)
+
+class ActivityModal(discord.ui.Modal):
+    def __init__(self, cog, cid, category):
+        super().__init__(title="Select Next Raid" if category == "ROTW" else "Select Next Boss", timeout=300)
+        self.cog, self.cid = cog, cid
+        self.activity = discord.ui.TextInput(label="WOM activity name", max_length=100,
+            placeholder="e.g. TFA, CoX CM" if category == "ROTW" else "e.g. Phantom Muspah")
+        self.add_item(self.activity)
+
+    async def on_submit(self, interaction):
+        await self.cog.validate_selection(interaction, self.cid, self.activity.value)
+
+class ConfirmSelection(discord.ui.View):
+    def __init__(self, cog, cid, metric, winner):
+        super().__init__(timeout=180)
+        self.cog, self.cid, self.metric, self.winner = cog, cid, metric, winner
+
+    @discord.ui.button(label="Confirm Selection", style=discord.ButtonStyle.success)
+    async def confirm(self, interaction, button):
+        if interaction.user.id != self.winner:
+            await interaction.response.send_message("This selection belongs to another member.", ephemeral=True)
+            return
+        await self.cog.confirm_selection(interaction, self.cid, self.metric)
+
 class WeeklyPrizeClaims(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -147,12 +246,12 @@ class WeeklyPrizeClaims(commands.Cog):
             log.error("Weekly prize claims require persistent NOVUS_DATA_DIR; disabled")
             return
         initialize()
-        self.bot.add_dynamic_items(ClaimButton)
+        self.bot.add_dynamic_items(ClaimButton, SelectButton)
         self.scan.start()
 
     def cog_unload(self):
         self.scan.cancel()
-        self.bot.remove_dynamic_items(ClaimButton)
+        self.bot.remove_dynamic_items(ClaimButton, SelectButton)
 
     async def get(self, path, params=None):
         headers = {}
@@ -208,10 +307,13 @@ class WeeklyPrizeClaims(commands.Cog):
         title = "Boss of the Week" if category == "BOTW" else "Raid of the Week"
         embed = discord.Embed(title=f"Congratulations, {rsn}!", color=0xC5A059,
             description=f"**{detail['title'].rstrip('~ ').strip()}**\n🏆 1st place · **{gain:,} KC gained**\n\n"
-                        "Claim your winnings below.")
+                        ("Choose next week’s activity by Sunday at noon ET, and claim your winnings."
+                         if flag("WOM_WINNER_SELECTION_ENABLED") else "Claim your winnings below."))
         embed.set_author(name=f"{title} Winner")
         embed.url = f"{BASE}{cid}"
         view = discord.ui.View(timeout=None)
+        if flag("WOM_WINNER_SELECTION_ENABLED"):
+            view.add_item(SelectButton(category, cid))
         view.add_item(ClaimButton(cid))
         try:
             await member.send(embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
@@ -245,6 +347,100 @@ class WeeklyPrizeClaims(commands.Cog):
     @scan.before_loop
     async def before_scan(self):
         await self.bot.wait_until_ready()
+
+    def authorized_selection(self, interaction, cid):
+        if not (flag("WOM_WINNER_CLAIMS_ENABLED") and flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_SELECTION_ENABLED")):
+            return None
+        row = claim_row(cid)
+        if (row is None or row["discord_id"] != interaction.user.id
+                or row["dm_state"] not in ("sending","sent")
+                or dt.datetime.now(UTC) >= selection_deadline(parse_time(row["end_at"]))
+                or linked_discord_id(row["player_id"]) != interaction.user.id):
+            return None
+        return row
+
+    async def open_selection(self, interaction, cid, category):
+        row = self.authorized_selection(interaction, cid)
+        if row is None or row["kind"] != category:
+            await interaction.response.send_message("Selection unavailable or expired. Contact staff.", ephemeral=True)
+            return
+        if selection_row(cid):
+            await interaction.response.send_message("Your selection is already recorded.", ephemeral=True)
+            return
+        await interaction.response.send_modal(ActivityModal(self,cid,category))
+
+    async def available_metrics(self, row):
+        player = await self.get("/players/" + quote(row["rsn"], safe=""))
+        if player.get("id") != row["player_id"]:
+            raise ValueError("WOM identity changed; staff verification required")
+        return eligible_metrics(player,row["kind"])
+
+    async def validate_selection(self, interaction, cid, value):
+        await interaction.response.defer(ephemeral=True)
+        try:
+            row = self.authorized_selection(interaction,cid)
+            if row is None or selection_row(cid):
+                await interaction.followup.send("Selection unavailable or already recorded.",ephemeral=True)
+                return
+            metric = resolve_metric(value, await self.available_metrics(row))
+            if not metric:
+                await interaction.followup.send("That activity is not eligible. Use the WOM activity name and try again.",ephemeral=True)
+                return
+            name = metric.replace("_"," ").title()
+            await interaction.followup.send(f"Select **{name}** for next week?",view=ConfirmSelection(self,cid,metric,row["discord_id"]),ephemeral=True)
+        except Exception:
+            log.exception("Weekly selection validation failed competition=%s",cid)
+            await interaction.followup.send("Could not verify the activity. Try again or contact staff.",ephemeral=True)
+
+    async def planning_channel(self, guild):
+        candidates = [c for c in guild.text_channels if c.name == "event-planning"]
+        if len(candidates) != 1:
+            raise ValueError("Unique event-planning channel unavailable")
+        channel = await guild.fetch_channel(candidates[0].id)
+        if channel.permissions_for(guild.default_role).view_channel:
+            raise ValueError("Event planning channel is public")
+        for role in guild.roles:
+            if role.id not in PLANNING_STAFF and not role.permissions.administrator and not role.is_bot_managed():
+                if channel.permissions_for(role).view_channel:
+                    raise ValueError("Non-staff role can see event planning")
+        for target, overwrite in channel.overwrites.items():
+            if overwrite.view_channel is True and not isinstance(target, discord.Role):
+                if target.id != guild.me.id and (not isinstance(target, discord.Member) or not any(r.id in PLANNING_STAFF for r in target.roles)):
+                    raise ValueError("Unexpected member access to event planning")
+        if not channel.permissions_for(guild.me).send_messages:
+            raise ValueError("Bot cannot send to event planning")
+        return channel
+
+    async def confirm_selection(self, interaction, cid, metric):
+        await interaction.response.defer(ephemeral=True)
+        async with self.lock:
+            try:
+                row = self.authorized_selection(interaction,cid)
+                if row is None or selection_row(cid):
+                    await interaction.followup.send("Selection unavailable or already recorded.",ephemeral=True)
+                    return
+                guild = self.bot.get_guild(GUILD)
+                if guild is None:
+                    raise ValueError("Guild unavailable")
+                member = await guild.fetch_member(row["discord_id"])
+                if not has_novus_member_role(member):
+                    raise ValueError("Winner membership not verified")
+                if metric not in await self.available_metrics(row):
+                    raise ValueError("Activity no longer eligible")
+                channel = await self.planning_channel(guild)
+                if not reserve_selection(cid,row["discord_id"],metric,dt.datetime.now(UTC)):
+                    await interaction.followup.send("Your selection is already recorded.",ephemeral=True)
+                    return
+                name = metric.replace("_"," ").title()
+                card = discord.Embed(title=f"Next {row['kind']} | {name}",color=0xC5A059,
+                    description=f"Selected by {member.mention}")
+                card.url = f"{BASE}{cid}"
+                message = await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+                selection_posted(cid,message.id)
+                await interaction.followup.send(f"Confirmed: **{name}**.",ephemeral=True)
+            except Exception:
+                log.exception("Weekly selection confirmation failed competition=%s",cid)
+                await interaction.followup.send("Could not confirm delivery. Contact staff before submitting again.",ephemeral=True)
 
     async def claim(self, interaction, cid):
         await interaction.response.defer(ephemeral=True)
