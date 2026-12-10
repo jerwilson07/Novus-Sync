@@ -306,7 +306,7 @@ class WeeklyPrizeClaims(commands.Cog):
             return
         title = "Boss of the Week" if category == "BOTW" else "Raid of the Week"
         embed = discord.Embed(title=f"Congratulations, {rsn}!", color=0xC5A059,
-            description=f"**{detail['title'].rstrip('~ ').strip()}**\n🏆 1st place · **{gain:,} KC gained**\n\n"
+            description=f"**{detail['title'].rstrip('~ ').strip()}**\n🏆 1st place · **{gain:,} KC gained**\n\n" +
                         ("Choose next week’s activity by Sunday at noon ET, and claim your winnings."
                          if flag("WOM_WINNER_SELECTION_ENABLED") else "Claim your winnings below."))
         embed.set_author(name=f"{title} Winner")
