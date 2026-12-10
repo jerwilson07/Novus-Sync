@@ -13,6 +13,8 @@ import aiohttp
 import discord
 from discord.ext import commands, tasks
 from common import has_novus_member_role
+from novus_roles import STAFF_IDS
+from cogs.trial_reminder_actions import private_ticket
 
 log = logging.getLogger(__name__)
 GUILD = 1532817291048124466
@@ -23,7 +25,7 @@ BASE = "https://wiseoldman.net/competitions/"
 UTC = dt.timezone.utc
 CUTOFF = dt.datetime(2026, 12, 10, tzinfo=UTC)
 DB = "wom_multi.db"
-STAFF_NAMES = {"founder", "council", "mod", "moderator", "trial mod", "trial moderator", "event coordinator", "event coordinators"}
+
 
 def flag(name):
     return os.getenv(name, "").lower() == "true"
@@ -267,19 +269,17 @@ class WeeklyPrizeClaims(commands.Cog):
                 await interaction.followup.send("Your clan membership or account link needs staff verification.",ephemeral=True)
                 return
             me = guild.me
-            # Only named staff roles with explicit existing category visibility.
-            staff = [role for role, overwrite in category.overwrites.items()
-                     if isinstance(role,discord.Role) and role.name.strip().casefold() in STAFF_NAMES
-                     and overwrite.view_channel is True and role.id != guild.default_role.id]
-            if me is None or not staff or not category.permissions_for(me).manage_channels:
+            # Reuse the canonical staff policy from existing general tickets.
+            staff = [guild.get_role(rid) for rid in STAFF_IDS]
+            if me is None or any(role is None for role in staff) or not category.permissions_for(me).manage_channels:
                 await interaction.followup.send("Ticket permissions need staff verification. Please contact staff.",ephemeral=True)
                 log.warning("Weekly prize ticket preflight failed competition=%s",cid)
                 return
             perms = {guild.default_role: discord.PermissionOverwrite(view_channel=False),
                      member:discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,attach_files=True),
-                     me:discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,manage_channels=True)}
+                     me:discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,manage_channels=True,attach_files=True,embed_links=True)}
             for role in staff:
-                perms[role] = discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,attach_files=True)
+                perms[role] = discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,attach_files=True,embed_links=True)
             marker = f"NOVUS_WEEKLY_CLAIM:{cid}:{member.id}"
             existing = [ch for ch in category.text_channels if ch.topic == marker]
             if existing:
@@ -293,6 +293,10 @@ class WeeklyPrizeClaims(commands.Cog):
                 slug = re.sub(r"[^a-z0-9-]","-",row["rsn"].lower()).strip("-") or str(member.id)
                 channel = await guild.create_text_channel(f"{row['kind'].lower()}-claim-{slug}"[:100],
                     category=category,overwrites=perms,topic=marker,reason=f"Competition prize claim {cid}")
+                channel = await guild.fetch_channel(channel.id)
+                if not private_ticket(channel, member):
+                    log.error("Weekly prize ticket privacy verification failed competition=%s channel=%s", cid, channel.id)
+                    raise RuntimeError("Claim channel privacy not verified")
                 with sqlite3.connect(DB,timeout=15) as c:
                     c.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=? WHERE competition_id=?",
                               (channel.id,cid))
