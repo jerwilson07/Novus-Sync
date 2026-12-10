@@ -2,7 +2,8 @@ import datetime as dt
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock, Mock
+from types import SimpleNamespace
 from cogs import weekly_prize_claims as w
 
 def participant(pid, gain, metric="total"):
@@ -130,3 +131,54 @@ class WinnerClaimsTests(unittest.TestCase):
             self.assertFalse(w.reserve_followup(123,"fallback"))
             with self.assertRaises(ValueError):
                 w.reserve_followup(123,"invalid")
+
+
+class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_two_observations_dm_and_announcement_only_once(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        boss = dict(id=123,title="Nex BOTW",groupId=w.GROUP,type="classic",
+                    startsAt="2026-12-07T20:00:00Z",endsAt=end.isoformat(),
+                    metrics=[{"metric":"nex"}],participantCount=1,
+                    participations=[participant(7,30,"nex")])
+        raid = dict(boss,id=456,title="TFA ROTW",metrics=[{"metric":"the_fractured_archive"}],
+                    participations=[participant(8,40,"the_fractured_archive")])
+        members = {55:SimpleNamespace(id=55,bot=False,send=AsyncMock()),
+                   66:SimpleNamespace(id=66,bot=False,send=AsyncMock())}
+        class FakeTextChannel:
+            guild = SimpleNamespace(id=w.GUILD)
+            send = AsyncMock(return_value=SimpleNamespace(id=999))
+            def permissions_for(self, member):
+                return SimpleNamespace(send_messages=True,embed_links=True)
+        general = FakeTextChannel()
+        guild = SimpleNamespace(id=w.GUILD,me=object(),
+            fetch_member=AsyncMock(side_effect=lambda uid:members[uid]),
+            fetch_channel=AsyncMock(return_value=general))
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")), patch.dict(os.environ,{"WOM_WINNER_CLAIMS_WRITE":"true","WOM_WINNER_SELECTION_ENABLED":"true","WOM_WINNER_ANNOUNCEMENTS_ENABLED":"true"}), patch.object(w,"linked_discord_id",side_effect=lambda pid:{7:55,8:66}[pid]), patch.object(w,"has_novus_member_role",return_value=True), patch.object(w.discord,"TextChannel",FakeTextChannel):
+            w.initialize()
+            cog = w.WeeklyPrizeClaims(Mock())
+            cog.get = AsyncMock(side_effect=lambda path:{"/competitions/123":boss,"/competitions/456":raid}[path])
+            for row in (boss,raid):
+                await cog.review_competition(guild,row,end+dt.timedelta(minutes=29))
+                await cog.review_competition(guild,row,end+dt.timedelta(minutes=30))
+            await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=30))
+            for member in members.values():
+                member.send.assert_not_awaited()
+            general.send.assert_not_awaited()
+            for row in (boss,raid):
+                await cog.review_competition(guild,row,end+dt.timedelta(minutes=45))
+            await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=45))
+            for uid,label in ((55,"Select Next Boss"),(66,"Select Next Raid")):
+                members[uid].send.assert_awaited_once()
+                view=members[uid].send.await_args.kwargs["view"]
+                self.assertEqual([item.item.label for item in view.children],[label,"Claim Winnings"])
+            general.send.assert_awaited_once()
+            self.assertEqual(w.claim_row(123)["dm_state"],"sent")
+            self.assertEqual(w.claim_row(456)["dm_state"],"sent")
+            w.initialize()
+            restarted=w.WeeklyPrizeClaims(Mock())
+            for row in (boss,raid):
+                await restarted.review_competition(guild,row,end+dt.timedelta(hours=1))
+            await restarted.announce_winners(guild,[boss,raid],end+dt.timedelta(hours=1))
+            for member in members.values():
+                member.send.assert_awaited_once()
+            general.send.assert_awaited_once()
