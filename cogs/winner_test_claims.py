@@ -316,7 +316,7 @@ class ConfirmSelection(discord.ui.View):
             return
         await self.cog.confirm_selection(interaction, self.cid, self.metric)
         try:
-            await interaction.message.delete()
+            await interaction.delete_original_response()
         except discord.HTTPException:
             pass
 
@@ -343,7 +343,7 @@ class WinnerTestClaims(commands.Cog):
         if channel.category_id != CATEGORY or channel.permissions_for(guild.default_role).view_channel:
             raise RuntimeError("Test channel privacy check failed")
         now = dt.datetime.now(UTC)
-        for cid, category, title in [(900000003,"BOTW","Phantom Muspah"),(900000004,"ROTW","TFA")]:
+        for cid, category, title in [(900000005,"BOTW","Phantom Muspah"),(900000006,"ROTW","TFA")]:
             save_observation(cid,category,title,now,(100,1,"Vecs"),member.id,now)
             if not update_state(cid,"dm_state","pending","sending"):
                 continue
