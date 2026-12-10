@@ -207,9 +207,10 @@ class WeeklyPrizeClaims(commands.Cog):
             return
         title = "Boss of the Week" if category == "BOTW" else "Raid of the Week"
         embed = discord.Embed(title=f"Congratulations, {rsn}!", color=0xC5A059,
-            description=f"You won **{title}**!\n\n**{detail['title']}**\n**{gain:,} KC gained**\n\n"
-                        "Claim your winnings below. Staff will assist with your prize and next week's selection.")
-        embed.add_field(name="Leaderboard",value=f"[Wise Old Man]({BASE}{cid})",inline=False)
+            description=f"**{detail['title'].rstrip('~ ').strip()}**\n🏆 1st place · **{gain:,} KC gained**\n\n"
+                        "Claim your winnings below.")
+        embed.set_author(name=f"{title} Winner")
+        embed.url = f"{BASE}{cid}"
         view = discord.ui.View(timeout=None)
         view.add_item(ClaimButton(cid))
         try:
@@ -300,11 +301,11 @@ class WeeklyPrizeClaims(commands.Cog):
                 with sqlite3.connect(DB,timeout=15) as c:
                     c.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=? WHERE competition_id=?",
                               (channel.id,cid))
-                embed = discord.Embed(title="Competition Winnings",color=0xC5A059,
-                    description=f"**Winner:** {member.mention}\n**Competition:** {row['title']}\n"
-                                f"**Placement:** 1st\n**KC gained:** {row['gain']:,}\n\n"
-                                "Staff will assist you with collecting your winnings.")
-                embed.add_field(name="Leaderboard",value=f"[Wise Old Man]({BASE}{cid})",inline=False)
+                embed = discord.Embed(title=f"{row['kind']} | Winnings",color=0xC5A059,
+                    description=f"{member.mention} · **{row['title'].rstrip('~ ').strip()}**\n"
+                                f"🏆 1st place · **{row['gain']:,} KC gained**\n\n"
+                                f"[View WOM standings]({BASE}{cid})")
+
                 await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
                 await interaction.followup.send(f"Your winnings ticket: {channel.mention}",ephemeral=True)
             except Exception:
