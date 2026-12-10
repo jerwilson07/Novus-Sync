@@ -9,7 +9,7 @@ from tenure_history import (
 )
 G = NOVUS_GUILD_ID
 GROUP = 25802
-START = dt.datetime(2026, 10, 1, tzinfo=dt.timezone.utc)
+START = dt.datetime(2026, 11, 17, tzinfo=dt.timezone.utc)
 OLD = START - dt.timedelta(days=60)
 ZERO = dt.timedelta()
 
@@ -36,7 +36,7 @@ class TenureResetTests(unittest.TestCase):
     def reset(self, pid):
         return get_tenure_reset(self.c, G, GROUP, pid)
 
-    def test_grace_period_boundaries_all_historical_dates(self):
+    def test_grace_period_boundaries_after_policy_effective_date(self):
         self.assertEqual(TENURE_GRACE_PERIOD, dt.timedelta(days=10))
         for pid, gap in enumerate((ZERO, dt.timedelta(days=8), dt.timedelta(days=10),
                                    dt.timedelta(days=10, seconds=1), dt.timedelta(days=11)), 1):
