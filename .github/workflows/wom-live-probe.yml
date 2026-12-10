@@ -1,0 +1,40 @@
+name: WOM live competition probe
+on:
+  push:
+    branches: [feature/wom-winner-claims]
+    paths: ['.github/workflows/wom-live-probe.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - name: Read current WOM competitions without modifying them
+        run: |
+          python - <<'PY'
+          import json
+          from urllib.request import Request, urlopen
+          from cogs.weekly_prize_claims import kind, winning_player
+          base = "https://api.wiseoldman.net/v2"
+          def get(path):
+              with urlopen(Request(base + path, headers={"User-Agent":"Novus-Sync API preflight","Accept":"application/json"}), timeout=30) as r:
+                  return json.load(r)
+          rows = get("/groups/25802/competitions?limit=50&offset=0")
+          assert isinstance(rows, list)
+          ids = {169312,169392}
+          found = {row["id"]:kind(row) for row in rows if row["id"] in ids}
+          assert found == {169312:"BOTW",169392:"ROTW"}, found
+          for cid in sorted(ids):
+              row = get(f"/competitions/{cid}")
+              assert row["id"] == cid
+              assert kind(row) == found[cid]
+              winner = winning_player(row)
+              print(f"competition={cid} type={found[cid]} title={row['title']} participants={row['participantCount']} end={row['endsAt']} unique_positive_leader={winner is not None}")
+          PY
