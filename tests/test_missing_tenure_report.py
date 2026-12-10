@@ -85,9 +85,10 @@ class DailyReportIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=100)))
         self.cog = TasksCog.__new__(TasksCog)
         self.rp = SimpleNamespace(ensure_daily_audit=AsyncMock(return_value=True), promotion_report=lambda *_: ([], "tenure minimum applied"))
-        self.cog.bot = SimpleNamespace(get_channel=lambda _: self.channel, get_cog=lambda name: self.rp if name == "RuneProfileCog" else None)
+        self.config = SimpleNamespace(run_autolink_for_guild=AsyncMock(return_value={}))
+        self.cog.bot = SimpleNamespace(get_channel=lambda _: self.channel, get_cog=lambda name: {"RuneProfileCog": self.rp, "ConfigCog": self.config}.get(name))
         self.cog._last_staff_report_message_ids = {}
-        self.cog.get_wom_group = AsyncMock(return_value=({"memberships": [{}]}, 200))
+        self.cog.get_wom_group = AsyncMock(return_value=({"id": 42, "memberships": [{"player": {"id": 2002, "username": "second"}, "role": "squire"}, {"player": {"id": 2003, "username": "third"}, "role": "squire"}]}, 200))
         self.cog.prepare_tenure_history = AsyncMock()
         self.cog.cleanup_inactive_trial_roles = AsyncMock(return_value={})
         self.cog.sync_one_member = AsyncMock(side_effect=[
@@ -129,7 +130,7 @@ class DailyReportIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ["<@42> • **Grandmaster CA** • 2,100 pts"],
             "1 members with verified CA data; staff review required; tenure minimum applied"
         ))
-        self.cog.bot.get_cog=lambda name: rp if name=="RuneProfileCog" else None
+        self.rp = rp
         report=await self.run_sync()
         self.assertEqual(report.fields[0].name,"Member Role Without Tenure (2)")
         self.assertEqual(report.fields[-1].name,"Automatic Discord CA Promotions (1)")
