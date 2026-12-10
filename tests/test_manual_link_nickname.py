@@ -47,7 +47,7 @@ class ManualLinkNicknameTests(unittest.IsolatedAsyncioTestCase):
             user=SimpleNamespace(roles=[
                 SimpleNamespace(id=COUNCIL_ROLE_ID, name="Council")
             ]),
-            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock(), is_done=lambda: False),
             followup=SimpleNamespace(send=AsyncMock()),
         )
         self.cog = ConfigCog.__new__(ConfigCog)
