@@ -288,6 +288,26 @@ class ActivityModal(discord.ui.Modal):
     async def on_submit(self, interaction):
         await self.cog.validate_selection(interaction, self.cid, self.activity.value)
 
+class ActivityPicker(discord.ui.View):
+    def __init__(self,cog,cid,metrics,page=0):
+        super().__init__(timeout=120)
+        self.cog,self.cid,self.metrics,self.page = cog,cid,metrics,page
+        picker = discord.ui.Select(placeholder="Select activity",options=[discord.SelectOption(label=m.replace("_"," ").title()[:100],value=m) for m in metrics[page*25:(page+1)*25]])
+        async def choose(interaction):
+            if cog.authorized_selection(interaction,cid) is None:
+                return
+            await cog.confirm_selection(interaction,cid,picker.values[0])
+        picker.callback=choose
+        self.add_item(picker)
+        for label,delta in (("Previous",-1),("Next",1)):
+            if 0 <= page+delta < (len(metrics)+24)//25:
+                button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary)
+                async def move(interaction,delta=delta):
+                    if cog.authorized_selection(interaction,cid) is not None:
+                        await interaction.response.edit_message(view=ActivityPicker(cog,cid,metrics,page+delta))
+                button.callback=move
+                self.add_item(button)
+
 class ConfirmSelection(discord.ui.View):
     def __init__(self, cog, cid, metric, winner):
         super().__init__(timeout=180)
@@ -556,7 +576,12 @@ class WeeklyPrizeClaims(commands.Cog):
         if selection_row(cid):
             await interaction.response.send_message("Your selection is already recorded.", ephemeral=True)
             return
-        await interaction.response.send_modal(ActivityModal(self,cid,category))
+        await interaction.response.defer(ephemeral=True)
+        try:
+            metrics = await self.available_metrics(row)
+            await interaction.followup.send("Choose next week's activity. Your selection is final.",view=ActivityPicker(self,cid,metrics),ephemeral=True)
+        except Exception:
+            await interaction.followup.send("Could not load activities.",ephemeral=True,delete_after=5)
 
     async def available_metrics(self, row):
         player = await self.get("/players/" + quote(row["rsn"], safe=""))
@@ -601,7 +626,7 @@ class WeeklyPrizeClaims(commands.Cog):
         return channel
 
     async def confirm_selection(self, interaction, cid, metric):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.edit_message(content="Recording selection…",view=None)
         async with self.lock:
             try:
                 row = self.authorized_selection(interaction,cid)
@@ -626,7 +651,9 @@ class WeeklyPrizeClaims(commands.Cog):
                 card.url = f"{BASE}{cid}"
                 message = await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
                 selection_posted(cid,message.id)
-                await interaction.followup.send(f"Confirmed: **{name}**.",ephemeral=True)
+                await interaction.edit_original_response(content=f"Confirmed: **{name}**.",view=None)
+                await asyncio.sleep(5)
+                await interaction.delete_original_response()
             except Exception:
                 log.exception("Weekly selection confirmation failed competition=%s",cid)
                 await interaction.followup.send("Could not confirm delivery. Contact staff before submitting again.",ephemeral=True)
