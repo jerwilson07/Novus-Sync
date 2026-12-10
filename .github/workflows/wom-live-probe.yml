@@ -21,7 +21,8 @@ jobs:
           python - <<'PY'
           import json
           from urllib.request import Request, urlopen
-          from cogs.weekly_prize_claims import kind, winning_player
+          from urllib.parse import quote
+          from cogs.weekly_prize_claims import kind, winning_player, eligible_metrics, resolve_metric
           base = "https://api.wiseoldman.net/v2"
           def get(path):
               with urlopen(Request(base + path, headers={"User-Agent":"Novus-Sync API preflight","Accept":"application/json"}), timeout=30) as r:
@@ -37,4 +38,12 @@ jobs:
               assert kind(row) == found[cid]
               winner = winning_player(row)
               print(f"competition={cid} type={found[cid]} title={row['title']} participants={row['participantCount']} end={row['endsAt']} unique_positive_leader={winner is not None}")
+              assert winner is not None
+              player = get("/players/" + quote(winner[2], safe=""))
+              assert player["id"] == winner[1]
+              eligible = eligible_metrics(player, found[cid])
+              assert eligible
+              example = "Phantom Muspah" if cid == 169312 else "TFA"
+              assert resolve_metric(example, eligible)
+              print(f"competition={cid} live_metric_catalog={len(eligible)} example_validated=True")
           PY
