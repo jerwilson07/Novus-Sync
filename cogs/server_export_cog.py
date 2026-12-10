@@ -1,4 +1,4 @@
-"""On-demand private inventory of Novus configuration, not user data."""
+"""Council-only private inventory of Novus server configuration and permissions."""
 import io
 import json
 from datetime import datetime, timezone
@@ -40,10 +40,10 @@ def role_record(role):
 
 
 def channel_record(channel):
-    # Individual member overrides can identify people. Never export them.
+    # Role and member overrides are configuration; never include message content.
     overwrites = []
     for target, overwrite in channel.overwrites.items():
-        if not isinstance(target, discord.Role):
+        if not (isinstance(target, discord.Role) or getattr(target, "type", None) is discord.Role):
             continue
         allow, deny = overwrite.pair()
         overwrites.append({
@@ -59,19 +59,19 @@ def channel_record(channel):
     }
 
 
-def build_export(guild, requester, bot_member):
+def build_export(guild, requester, bot_member, channels=None):
     # Only configuration visible to both the requester and the bot.
     channels = [
-        c for c in guild.channels
+        c for c in (guild.channels if channels is None else channels)
         if c.permissions_for(requester).view_channel
         and c.permissions_for(bot_member).view_channel
     ]
     bot_role_ids = {r.id for r in bot_member.roles}
     return {
-        "schema_version": 1,
+        "schema_version": 3,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "guild": {"id": str(guild.id), "name": guild.name},
-        "scope": "Configuration only; no member list, messages, threads, topics, or member permission overrides.",
+        "scope": "Council-only configuration, including explicit channel permission overwrites. No member directory, messages, threads, or topics.",
         "roles": [role_record(r) for r in reversed(guild.roles)],
         "channels": [channel_record(c) for c in channels],
         "emojis": [
@@ -95,45 +95,48 @@ def permission_summary(permissions):
 
 
 async def build_permission_audit(guild, requester, bot_member):
-    """Fresh channel configuration, limited to the three release-critical targets."""
+    """One complete configuration export from a fresh channel inventory."""
     channels = await guild.fetch_channels()
-    results = {}
+    data = build_export(guild, requester, bot_member, channels)
+    records = {record["id"]: record for record in data["channels"]}
     targets = {key: [c for c in channels if c.id == cid]
                for key, cid in AUDIT_CHANNEL_IDS.items()}
     targets["event_planning"] = [c for c in channels if c.name == "event-planning"
                                  and isinstance(c, discord.TextChannel)]
+    audit_ids = {c.id for matches in targets.values() if len(matches) == 1 for c in matches}
     staff_ids = STAFF_IDS | {ROLE_IDS["event coordinator"]}
-    for key, matches in targets.items():
-        if len(matches) != 1:
-            results[key] = {"status": "missing_or_ambiguous", "match_count": len(matches)}
+    resolved = {}
+    for channel in channels:
+        record = records.get(str(channel.id))
+        if record is None:
             continue
-        channel = matches[0]
-        if not (channel.permissions_for(requester).view_channel and channel.permissions_for(bot_member).view_channel):
-            results[key] = {"status": "not_visible"}
-            continue
-        record = channel_record(channel)
-        record["status"] = "ok"
         record["bot_effective_permissions"] = permission_summary(channel.permissions_for(bot_member))
+        record["bot_effective_permission_bits"] = str(channel.permissions_for(bot_member).value)
         record["role_effective_permissions"] = [
             {"role_id": str(role.id), "name": role.name, "managed": role.managed,
              "administrator": role.permissions.administrator,
+             "permission_bits": str(channel.permissions_for(role).value),
              **permission_summary(channel.permissions_for(role))}
             for role in guild.roles
         ]
         record["member_overwrites"] = []
         for target, overwrite in channel.overwrites.items():
-            if isinstance(target, discord.Role):
-                continue
-            # discord.py can return an Object for an uncached overwrite target.
-            # Only identify actual member targets; keep unknown types explicitly unresolved.
             target_type = getattr(target, "type", None)
+            if isinstance(target, discord.Role) or target_type is discord.Role:
+                continue
             allow, deny = overwrite.pair()
             member = target if isinstance(target, discord.Member) else None
             if member is None and target_type is discord.Member:
-                try:
-                    member = await guild.fetch_member(target.id)
-                except discord.HTTPException:
-                    pass
+                member = guild.get_member(target.id)
+                # Resolve explicit uncached targets on release-critical channels only.
+                # Avoid a server-wide member enumeration or many per-member requests.
+                if member is None and channel.id in audit_ids:
+                    if target.id not in resolved:
+                        try:
+                            resolved[target.id] = await guild.fetch_member(target.id)
+                        except discord.HTTPException:
+                            resolved[target.id] = None
+                    member = resolved[target.id]
             record["member_overwrites"].append({
                 "target_id": str(target.id),
                 "target_type": "member" if member is not None or target_type is discord.Member else "unresolved",
@@ -141,17 +144,21 @@ async def build_permission_audit(guild, requester, bot_member):
                 "is_sync_bot": target.id == bot_member.id,
                 "is_event_staff": (any(role.id in staff_ids for role in member.roles) if member is not None else None),
                 "effective_permissions": (permission_summary(channel.permissions_for(member)) if member is not None else None),
+                "effective_permission_bits": (str(channel.permissions_for(member).value) if member is not None else None),
             })
         record["member_overwrites"].sort(key=lambda item: item["target_id"])
-        results[key] = record
-    return {
-        "schema_version": 2,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "guild": {"id": str(guild.id), "name": guild.name},
-        "scope": "Council-only permission audit for general-chat, General-tickets and event-planning; includes explicit individual overwrites on these targets only. No member directory, messages, topics or private ticket contents.",
-        "sync_bot_id": str(bot_member.id),
-        "channels": results,
+    data["event_workflow_channels"] = {
+        key: ({"status": "missing_or_ambiguous", "match_count": len(matches)}
+              if len(matches) != 1 else
+              {"status": "ok" if str(matches[0].id) in records else "not_visible",
+               "channel_id": str(matches[0].id)})
+        for key, matches in targets.items()
     }
+    data["channel_inventory"] = {
+        "fetched": len(channels), "exported": len(records),
+        "not_visible_to_both": len(channels) - len(records),
+    }
+    return data
 
 
 class ServerExportCog(commands.Cog):
@@ -159,10 +166,9 @@ class ServerExportCog(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name="serverexport", description="Privately export Novus configuration IDs for Council maintenance.")
-    @app_commands.describe(permission_audit="Export only the three event workflow channels, including individual permission overwrites.")
     @app_commands.guild_only()
     @app_commands.checks.cooldown(1, 60.0, key=lambda i: (i.guild_id, i.user.id))
-    async def serverexport(self, interaction: discord.Interaction, permission_audit: bool = False):
+    async def serverexport(self, interaction: discord.Interaction):
         guild = interaction.guild
         member = interaction.user
         if (guild is None or not isinstance(member, discord.Member)
@@ -173,20 +179,14 @@ class ServerExportCog(commands.Cog):
             await interaction.response.send_message("Bot configuration is not available. Try again later.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        # Audit is opt-in, scoped to three channels and never enumerates members.
-        if permission_audit:
-            data = await build_permission_audit(guild, member, guild.me)
-            filename = "novus-permission-audit.json"
-            summary = "**Novus permission audit**\nCouncil only. Keep this file private."
-        else:
-            data = build_export(guild, member, guild.me)
-            filename = "novus-server-config.json"
-            summary = (
-                f"**Novus configuration export**\n"
-                f"{len(data['roles'])} roles • {len(data['channels'])} visible channels • "
-                f"{len(data['emojis'])} emojis • {len(data['stickers'])} stickers\n"
-                "Council only. Keep this file private; do not publish it or share it without appropriate authorization."
-            )
+        data = await build_permission_audit(guild, member, guild.me)
+        filename = "novus-server-config.json"
+        summary = (
+            f"**Novus configuration export**\n"
+            f"{len(data['roles'])} roles • {len(data['channels'])} visible channels • "
+            f"{len(data['emojis'])} emojis • {len(data['stickers'])} stickers\n"
+            "Council only. Keep this file private."
+        )
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
         with io.BytesIO(payload) as buffer:
             attachment = discord.File(buffer, filename=filename)
