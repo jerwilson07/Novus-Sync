@@ -315,10 +315,6 @@ class ConfirmSelection(discord.ui.View):
             await interaction.response.send_message("This selection belongs to another member.", ephemeral=True,delete_after=5)
             return
         await self.cog.confirm_selection(interaction, self.cid, self.metric)
-        try:
-            await interaction.delete_original_response()
-        except discord.HTTPException:
-            pass
 
 class WinnerTestClaims(commands.Cog):
     def __init__(self, bot):
@@ -343,7 +339,7 @@ class WinnerTestClaims(commands.Cog):
         if channel.category_id != CATEGORY or channel.permissions_for(guild.default_role).view_channel:
             raise RuntimeError("Test channel privacy check failed")
         now = dt.datetime.now(UTC)
-        for cid, category, title in [(900000005,"BOTW","Phantom Muspah"),(900000006,"ROTW","TFA")]:
+        for cid, category, title in [(900000007,"BOTW","Phantom Muspah"),(900000008,"ROTW","TFA")]:
             save_observation(cid,category,title,now,(100,1,"Vecs"),member.id,now)
             if not update_state(cid,"dm_state","pending","sending"):
                 continue
@@ -632,7 +628,7 @@ class WinnerTestClaims(commands.Cog):
         return channel
 
     async def confirm_selection(self, interaction, cid, metric):
-        await interaction.response.defer(ephemeral=True)
+        await interaction.response.edit_message(content="Recording selection…", view=None)
         async with self.lock:
             try:
                 row = self.authorized_selection(interaction,cid)
@@ -657,7 +653,9 @@ class WinnerTestClaims(commands.Cog):
                 card.set_footer(text="TEST ONLY")
                 message = await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
                 selection_posted(cid,message.id)
-                await interaction.followup.send(f"Confirmed: **{name}**.",ephemeral=True,delete_after=5)
+                await interaction.edit_original_response(content=f"Confirmed: **{name}**.",view=None)
+                await asyncio.sleep(5)
+                await interaction.delete_original_response()
             except Exception:
                 log.exception("Weekly selection confirmation failed competition=%s",cid)
                 await interaction.followup.send("Could not confirm delivery. Contact staff before submitting again.",ephemeral=True,delete_after=5)
