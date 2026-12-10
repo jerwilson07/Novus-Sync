@@ -343,7 +343,7 @@ class WinnerTestClaims(commands.Cog):
         if channel.category_id != CATEGORY or channel.permissions_for(guild.default_role).view_channel:
             raise RuntimeError("Test channel privacy check failed")
         now = dt.datetime.now(UTC)
-        for cid, category, title in [(900000001,"BOTW","Phantom Muspah"),(900000002,"ROTW","TFA")]:
+        for cid, category, title in [(900000003,"BOTW","Phantom Muspah"),(900000004,"ROTW","TFA")]:
             save_observation(cid,category,title,now,(100,1,"Vecs"),member.id,now)
             if not update_state(cid,"dm_state","pending","sending"):
                 continue
@@ -692,7 +692,7 @@ class WinnerTestClaims(commands.Cog):
             if not update_state(cid,"ticket_state","none","creating"):
                 await interaction.followup.send("Already claimed.",ephemeral=True,delete_after=5)
                 return
-            await channel.send(f"TEST ONLY | {row['kind']} claim recorded for Vecs. No payout.")
+            await channel.send(embed=discord.Embed(title=f"{row['kind']} | Winnings Claimed",description="Vecs · Simulated claim recorded. No payout.",color=0xC5A059).set_footer(text="TEST ONLY"))
             with sqlite3.connect(DB,timeout=15) as c:
                 c.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=? WHERE competition_id=?",(channel.id,cid))
             await interaction.followup.send(f"Test claim recorded in {channel.mention}.",ephemeral=True,delete_after=5)
