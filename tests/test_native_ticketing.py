@@ -1,0 +1,102 @@
+import tempfile
+import unittest
+from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+
+from native_ticket_policy import (
+    GENERAL_OPTIONS, TYPES, RAIDS, PANEL_TEXT, STAFF_FIELDS, GUILD_ID,
+    APPLICATION_CATEGORY_ID, DIARY_CATEGORY, STAFF_IDS, RAID_ELDER,
+    parse_topic, ticket_topic, channel_name, reviewer_roles, validate_answers,
+)
+from native_ticket_store import TicketStore
+
+OWNER = 123456789012345678
+CHANNEL = 223456789012345678
+TRANSCRIPT = 323456789012345678
+
+class PolicyTests(unittest.TestCase):
+    def test_options_and_branding(self):
+        self.assertEqual(GENERAL_OPTIONS, ("report","support","suggestions","feedback","staff"))
+        self.assertNotIn("donation", TYPES)
+        self.assertEqual(TYPES["staff"].emoji, "⚕️")
+        self.assertEqual(len(RAIDS), 6)
+        self.assertEqual(len(PANEL_TEXT), 5)
+        self.assertEqual(TYPES["pvm-diary"].bot, "Novus Apex")
+
+    def test_identity_requires_category_and_guild(self):
+        topic = ticket_topic("application", OWNER)
+        self.assertEqual(parse_topic(topic,GUILD_ID,APPLICATION_CATEGORY_ID),("application",OWNER))
+        self.assertIsNone(parse_topic(topic,GUILD_ID,DIARY_CATEGORY))
+        self.assertIsNone(parse_topic(topic,1,APPLICATION_CATEGORY_ID))
+        self.assertIsNone(parse_topic("Ticket #1 - Type: application",GUILD_ID,APPLICATION_CATEGORY_ID))
+        with self.assertRaises(ValueError):
+            ticket_topic("donation",OWNER)
+
+    def test_reviewer_roles(self):
+        self.assertEqual(reviewer_roles("report"),STAFF_IDS)
+        self.assertEqual(reviewer_roles("tob"),STAFF_IDS | {RAID_ELDER})
+        self.assertNotIn(RAID_ELDER,reviewer_roles("raid-elder"))
+        self.assertFalse(reviewer_roles("unknown"))
+
+    def test_form_validation(self):
+        self.assertEqual(len(STAFF_FIELDS),5)
+        self.assertEqual(validate_answers("staff",[" a ","b","c","d",""]),("a","b","c","d",""))
+        with self.assertRaises(ValueError):
+            validate_answers("staff",["","b","c","d",""])
+        with self.assertRaises(ValueError):
+            validate_answers("staff",["a","b","c","d","x"*4001])
+
+    def test_channel_name(self):
+        name=channel_name(5,"A Name!"*100,"support")
+        self.assertLessEqual(len(name),100)
+        self.assertTrue(name.startswith("5-a-name"))
+        self.assertTrue(name.endswith("-support"))
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path=Path(self.temp.name)/"test.db"
+        self.store=TicketStore(self.path)
+
+    def test_duplicate_reservation_across_restart(self):
+        row,created=self.store.reserve("support",OWNER)
+        self.assertTrue(created)
+        other,created=TicketStore(self.path).reserve("support",OWNER)
+        self.assertFalse(created)
+        self.assertEqual(row,other)
+        self.assertTrue(self.store.reserve("report",OWNER)[1])
+
+    def test_concurrent_reservations(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results=list(pool.map(lambda _:self.store.reserve("report",OWNER),range(8)))
+        self.assertEqual(sum(created for _,created in results),1)
+        self.assertEqual(len({row.number for row,_ in results}),1)
+
+    def test_transcript_required_before_deletion(self):
+        row,_=self.store.reserve("support",OWNER)
+        n=row.number
+        self.assertFalse(self.store.deletion_allowed(n,CHANNEL))
+        self.assertTrue(self.store.opened(n,CHANNEL))
+        self.assertFalse(self.store.confirm_deleted(n,CHANNEL))
+        self.assertTrue(self.store.begin_archive(n,CHANNEL))
+        self.assertFalse(self.store.deletion_allowed(n,CHANNEL))
+        self.assertFalse(self.store.confirm_archive(n,CHANNEL+1,TRANSCRIPT))
+        self.assertTrue(self.store.confirm_archive(n,CHANNEL,TRANSCRIPT))
+        other=TicketStore(self.path)
+        self.assertTrue(other.deletion_allowed(n,CHANNEL))
+        self.assertFalse(other.deletion_allowed(n,CHANNEL+1))
+        self.assertTrue(other.confirm_deleted(n,CHANNEL))
+        self.assertTrue(other.reserve("support",OWNER)[1])
+
+    def test_ambiguous_archive_blocks_duplicate(self):
+        row,_=self.store.reserve("support",OWNER)
+        self.store.opened(row.number,CHANNEL)
+        self.store.begin_archive(row.number,CHANNEL)
+        other=TicketStore(self.path)
+        self.assertFalse(other.deletion_allowed(row.number,CHANNEL))
+        self.assertFalse(other.reserve("support",OWNER)[1])
+        self.assertFalse(other.begin_archive(row.number,CHANNEL))
+
+if __name__=="__main__":
+    unittest.main()
