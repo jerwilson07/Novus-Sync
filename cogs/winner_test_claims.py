@@ -292,7 +292,7 @@ class TestActivityPicker(discord.ui.View):
         async def choose(interaction):
             if interaction.user.id != 534469721802670093:
                 return
-            await interaction.response.edit_message(content=f"Select **{picker.values[0].replace('_',' ').title()}** for next week?",view=ConfirmSelection(cog,cid,picker.values[0],interaction.user.id))
+            await cog.confirm_selection(interaction,cid,picker.values[0])
         picker.callback=choose
         self.add_item(picker)
         for label,delta in (("Previous",-1),("Next",1)):
@@ -339,7 +339,7 @@ class WinnerTestClaims(commands.Cog):
         if channel.category_id != CATEGORY or channel.permissions_for(guild.default_role).view_channel:
             raise RuntimeError("Test channel privacy check failed")
         now = dt.datetime.now(UTC)
-        for cid, category, title in [(900000007,"BOTW","Phantom Muspah"),(900000008,"ROTW","TFA")]:
+        for cid, category, title in [(900000009,"BOTW","Phantom Muspah"),(900000010,"ROTW","TFA")]:
             save_observation(cid,category,title,now,(100,1,"Vecs"),member.id,now)
             if not update_state(cid,"dm_state","pending","sending"):
                 continue
@@ -596,7 +596,7 @@ class WinnerTestClaims(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         try:
             metrics = await self.available_metrics(row)
-            await interaction.followup.send("Choose next week's activity:",view=TestActivityPicker(self,cid,metrics),ephemeral=True)
+            await interaction.followup.send("Choose next week's activity. Your selection is final.",view=TestActivityPicker(self,cid,metrics),ephemeral=True)
         except Exception:
             await interaction.followup.send("Could not load activities.",ephemeral=True,delete_after=5)
 
