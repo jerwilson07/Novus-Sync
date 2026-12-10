@@ -13,7 +13,7 @@ class MonthlyLeadersAndNoticeTests(unittest.TestCase):
     def test_rpp_notice_has_real_progress_command(self):
         notice=rpp_pathway_notice(123,dt.datetime(2027,1,1,tzinfo=dt.timezone.utc))
         self.assertIn("`/rpp` My progress",notice)
-        self.assertIn("`!rpp` Requirements",notice)
+        self.assertIn("`!trial` Trial pathways",notice)
         self.assertIn("`!reqs` Membership requirements",notice)
         self.assertNotIn("/top",notice)
         self.assertIn("CAs carry over.\n\n**New deadline:**",notice)
