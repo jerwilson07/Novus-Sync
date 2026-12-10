@@ -44,10 +44,11 @@ class ManualLinkNicknameTests(unittest.IsolatedAsyncioTestCase):
         )
         self.interaction = SimpleNamespace(
             guild_id=1,
+            type=discord.InteractionType.application_command,
             user=SimpleNamespace(roles=[
                 SimpleNamespace(id=COUNCIL_ROLE_ID, name="Council")
             ]),
-            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock(), is_done=lambda: False),
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock(), is_done=lambda: False, send_modal=AsyncMock(side_effect=ValueError('Client does not support modal'))),
             followup=SimpleNamespace(send=AsyncMock()),
         )
         self.cog = ConfigCog.__new__(ConfigCog)
