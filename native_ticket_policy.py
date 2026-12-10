@@ -1,0 +1,142 @@
+"""Native ticket configuration and identity primitives.
+
+Development only: no cog setup, Discord API calls, or production registration.
+Existing MEE6 listeners remain untouched until the approved cutover.
+"""
+from dataclasses import dataclass
+import re
+import unicodedata
+
+from novus_roles import ROLE_IDS, STAFF_IDS, GUILD_ID, APPLICATION_CATEGORY_ID
+
+JOIN_CHANNEL = 1537889319220551753
+SUPPORT_CHANNEL = 1533481323883401216
+ACADEMY_CHANNEL = 1558346492144656465
+GENERAL_CATEGORY = 1532957347507601419
+DIARY_CATEGORY = 1560643971623944203
+ELDER_CATEGORY = 1560644228420341770
+ACADEMY_CATEGORY = 1560642906518331402
+TRANSCRIPT_CHANNEL = 1533185114593427627
+CYAN = 0x55C9E9
+PING_STAFF = frozenset(ROLE_IDS[name] for name in ("council", "moderator", "trial moderator"))
+RAID_ELDER = ROLE_IDS["raid elder"]
+
+@dataclass(frozen=True)
+class TicketType:
+    label: str
+    category: int
+    panel_channel: int
+    description: str
+    intro: str
+    emoji: str = ""
+    bot: str = "Novus Sync"
+    fields: tuple = ()
+    ping_roles: frozenset = PING_STAFF
+
+STAFF_FIELDS = (
+    ("Why do you want to become staff?", True),
+    ("What would you bring to the staff team?", True),
+    ("How would you handle a conflict between members?", True),
+    ("Availability / Time Zone", True),
+    ("Additional Information (Optional)", False),
+)
+ELDER_FIELDS = (
+    ("Raids You Wish to Teach", True),
+    ("Raid Experience & Proficiency", True),
+    ("Raid Knowledge & Familiarity With Guides", True),
+    ("Teaching Experience", True),
+    ("Availability & Additional Information", True),
+)
+ACADEMY_FIELDS = (
+    ("Current KC / Experience", True),
+    ("Areas for Improvement", True),
+    ("Availability / Time Zone", True),
+    ("Have You Reviewed Our Raid Guide?", True),
+    ("Additional Information (Optional)", False),
+)
+RAIDS = {
+    "cox": "Chambers of Xeric",
+    "cmcox": "Chambers of Xeric (CM)",
+    "tob": "Theatre of Blood",
+    "hmt": "Theatre of Blood (HM)",
+    "toa": "Tombs of Amascut",
+    "tfa": "The Fractured Archive",
+}
+TYPES = {
+    "report": TicketType("Report an Issue", GENERAL_CATEGORY, SUPPORT_CHANNEL,
+        "Report member conduct or server issues.",
+        "Please describe the issue, including any members involved and relevant evidence.", "‼️"),
+    "support": TicketType("Request Help", GENERAL_CATEGORY, SUPPORT_CHANNEL,
+        "General questions or assistance.", "Please describe what you need assistance with.", "✉️"),
+    "suggestions": TicketType("Suggestion", GENERAL_CATEGORY, SUPPORT_CHANNEL,
+        "Ideas to improve Novus.", "Tell us your suggestion and how it could improve Novus.", "💡"),
+    "feedback": TicketType("Feedback", GENERAL_CATEGORY, SUPPORT_CHANNEL,
+        "Share your thoughts about the clan.", "Share your feedback with our staff team.", "💬"),
+    "staff": TicketType("Become Staff", GENERAL_CATEGORY, SUPPORT_CHANNEL,
+        "Apply to join the Novus staff team.", "Complete the application below for staff review.",
+        "⚕️", fields=STAFF_FIELDS),
+    "application": TicketType("Membership Application", APPLICATION_CATEGORY_ID, JOIN_CHANNEL,
+        "Apply to Novus.", "Complete your application below for staff review."),
+    "pvm-diary": TicketType("PvM Diary Application", DIARY_CATEGORY, SUPPORT_CHANNEL,
+        "Apply for a PvM rank.", "Select your desired rank on your diary card below for staff review.",
+        bot="Novus Apex"),
+    "raid-elder": TicketType("Raid Elder Application", ELDER_CATEGORY, ACADEMY_CHANNEL,
+        "Apply to become a Raid Elder.",
+        "Complete the application below. Selected applicants will participate in trial teaching runs.",
+        fields=ELDER_FIELDS),
+    **{key: TicketType("Raid Academy Request", ACADEMY_CATEGORY, ACADEMY_CHANNEL, label,
+        "Complete the form below to help our Raid Elders coordinate your session.",
+        fields=ACADEMY_FIELDS, ping_roles=frozenset({RAID_ELDER})) for key, label in RAIDS.items()},
+}
+GENERAL_OPTIONS = ("report", "support", "suggestions", "feedback", "staff")
+PANEL_TEXT = {
+    "application": ("NOVUS | Membership Application", "Ready to join Novus?", "Apply"),
+    "general": ("NOVUS | Support & Tickets", "Select a category below to open a private ticket with our staff team.", "Select a ticket category..."),
+    "pvm-diary": ("NOVUS | PvM Diary Applications", "Use `/diary` to check your progress.", "Apply"),
+    "academy": ("NOVUS | Raid Academy", "Learn raids, improve your mechanics and progress into advanced content with guidance from our Raid Elders.", "Select a raid..."),
+    "raid-elder": ("NOVUS | Become a Raid Elder", "Help members improve through the Novus Raid Academy.\n\nWe're seeking proficient raiders who can teach current strategies and uphold Novus standards. You do not need to teach every raid.", "Apply for Raid Elder"),
+}
+CONTROLS = ("Add Member", "Remove Member", "Transcript & Delete")
+TOPIC_RE = re.compile(r"novus-native-ticket:v1:([a-z0-9-]+):([1-9][0-9]{16,19})")
+
+def ticket_topic(kind, owner_id):
+    if kind not in TYPES or type(owner_id) is not int:
+        raise ValueError("Invalid ticket identity")
+    result = f"novus-native-ticket:v1:{kind}:{owner_id}"
+    if not TOPIC_RE.fullmatch(result):
+        raise ValueError("Invalid owner ID")
+    return result
+
+def parse_topic(topic, guild_id, category_id):
+    """Only recognize native markers in the canonical guild/category.
+    A topic alone is not authorization: runtime must verify persisted ownership.
+    """
+    match = TOPIC_RE.fullmatch(topic or "")
+    if guild_id != GUILD_ID or not match:
+        return None
+    kind, owner = match.groups()
+    if kind not in TYPES or TYPES[kind].category != category_id:
+        return None
+    return kind, int(owner)
+
+def channel_name(number, display_name, kind):
+    if kind not in TYPES or type(number) is not int or number < 1:
+        raise ValueError("Invalid ticket number or category")
+    slug = unicodedata.normalize("NFKD", display_name).encode("ascii", "ignore").decode().casefold()
+    slug = re.sub(r"[^a-z0-9]+", "-", slug).strip("-") or "member"
+    prefix, suffix = f"{number}-", f"-{kind}"
+    return prefix + slug[:100-len(prefix)-len(suffix)].rstrip("-") + suffix
+
+def reviewer_roles(kind):
+    """Staff retain management; Raid Elders additionally see mentorship tickets."""
+    return STAFF_IDS | ({RAID_ELDER} if kind in RAIDS else set()) if kind in TYPES else frozenset()
+
+def validate_answers(kind, answers):
+    fields = TYPES[kind].fields
+    if not fields or len(answers) != len(fields):
+        raise ValueError("Unexpected form fields")
+    normalized = tuple(value.strip() if isinstance(value, str) else "" for value in answers)
+    if any((required and not value) or len(value)>4000
+           for (_, required), value in zip(fields, normalized)):
+        raise ValueError("Incomplete or oversized form")
+    return normalized
