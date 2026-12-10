@@ -1,5 +1,6 @@
 """Noon report includes only new or weekly Discord Member-without-tenure flags."""
 
+import asyncio
 import datetime
 import json
 import os
@@ -83,7 +84,8 @@ class DailyReportIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=100)))
         self.cog = TasksCog.__new__(TasksCog)
-        self.cog.bot = SimpleNamespace(get_channel=lambda _: self.channel, get_cog=lambda _: None)
+        self.rp = SimpleNamespace(ensure_daily_audit=AsyncMock(return_value=True), promotion_report=lambda *_: ([], "tenure minimum applied"))
+        self.cog.bot = SimpleNamespace(get_channel=lambda _: self.channel, get_cog=lambda name: self.rp if name == "RuneProfileCog" else None)
         self.cog._last_staff_report_message_ids = {}
         self.cog.get_wom_group = AsyncMock(return_value=({"memberships": [{}]}, 200))
         self.cog.prepare_tenure_history = AsyncMock()
@@ -104,7 +106,7 @@ class DailyReportIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def run_sync(self):
         with patch("cogs.tasks_cog.sqlite3.connect", side_effect=lambda _: self.connect(self.path)):
-            await self.cog.sync_guild(self.guild, 42, NOVUS_MOD_CHAT_CHANNEL_ID, False, False)
+            await asyncio.wait_for(self.cog.sync_guild(self.guild, 42, NOVUS_MOD_CHAT_CHANNEL_ID, False, False), timeout=10)
         return self.channel.send.await_args.kwargs["embed"]
 
     def saved(self):
@@ -125,7 +127,7 @@ class DailyReportIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_ca_candidates_append_to_existing_report_and_remain_actionable(self):
         rp = SimpleNamespace(ensure_daily_audit=AsyncMock(return_value=True), promotion_report=lambda *_: (
             ["<@42> • **Grandmaster CA** • 2,100 pts"],
-            "1 members with verified CA data; staff review required."
+            "1 members with verified CA data; staff review required; tenure minimum applied"
         ))
         self.cog.bot.get_cog=lambda name: rp if name=="RuneProfileCog" else None
         report=await self.run_sync()
