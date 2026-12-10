@@ -41,3 +41,36 @@ class WinnerClaimsTests(unittest.TestCase):
             w.initialize()
             self.assertEqual(w.claim_row(123)["ticket_state"],"creating")
             self.assertFalse(w.update_state(123,"ticket_state","none","creating"))
+
+    def test_selection_catalog_uses_live_boss_keys_and_separates_raids(self):
+        metrics = ["phantom_muspah", "chambers_of_xeric", "chambers_of_xeric_challenge_mode",
+                   "the_fractured_archive", "tombs_of_amascut_expert", "theatre_of_blood_hard_mode",
+                   "future_boss"]
+        player = {"latestSnapshot":{"data":{"bosses":{m:{"metric":m,"kills":-1} for m in metrics}}}}
+        boss = w.eligible_metrics(player,"BOTW")
+        raid = w.eligible_metrics(player,"ROTW")
+        self.assertEqual(set(boss),{"phantom_muspah","future_boss"})
+        self.assertEqual(set(raid),set(metrics)-set(boss))
+        self.assertEqual(w.resolve_metric("CoX CM",raid),"chambers_of_xeric_challenge_mode")
+        self.assertEqual(w.resolve_metric("TFA",raid),"the_fractured_archive")
+        self.assertEqual(w.resolve_metric("Phantom Muspah",boss),"phantom_muspah")
+        self.assertIsNone(w.resolve_metric("TFA",boss))
+        self.assertIsNone(w.resolve_metric("Phantom Muspah",raid))
+        self.assertIsNone(w.resolve_metric("unknown",boss))
+        with self.assertRaises(ValueError):
+            w.eligible_metrics({},"BOTW")
+
+    def test_selection_deadline_and_duplicate_guard(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        self.assertEqual(w.selection_deadline(end).isoformat(),"2026-12-13T12:00:00-05:00")
+        summer = w.parse_time("2027-07-09T19:00:00Z")
+        self.assertEqual(w.selection_deadline(summer).isoformat(),"2027-07-11T12:00:00-04:00")
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            self.assertTrue(w.reserve_selection(123,55,"nex",end))
+            self.assertFalse(w.reserve_selection(123,55,"zulrah",end))
+            w.initialize()
+            self.assertEqual(w.selection_row(123)["metric"],"nex")
+            w.selection_posted(123,42)
+            self.assertEqual(w.selection_row(123)["post_state"],"sent")
+            self.assertEqual(w.selection_row(123)["message_id"],42)
