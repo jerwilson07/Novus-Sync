@@ -1023,20 +1023,20 @@ class WOMBot(
                         tester: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
                     }
                     for role in guild.roles:
-                        if role.name in {"Founder", "Council", "Mod", "Moderator", "Trial Mod"}:
+                        if role.name in {"Founder", "Council"}:
                             overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
                     categories = [c for c in guild.categories if c.name == "Novus Testing"]
                     if len(categories) > 1:
                         raise RuntimeError("Ambiguous test category")
                     category = categories[0] if categories else await guild.create_category("Novus Testing", overwrites=overwrites, reason="Authorized private winner workflow test")
                     if category.overwrites != overwrites:
-                        raise RuntimeError("Existing test category permissions differ; refusing to reuse")
+                        await category.edit(overwrites=overwrites, reason="Restrict authorized winner test category to Council and Founder")
                     channels = [c for c in category.text_channels if c.name == "winner-workflow-test"]
                     if len(channels) > 1:
                         raise RuntimeError("Ambiguous test channel")
                     channel = channels[0] if channels else await guild.create_text_channel("winner-workflow-test", category=category, overwrites=overwrites, reason="Authorized private winner workflow test")
                     if channel.overwrites != overwrites:
-                        raise RuntimeError("Existing test channel permissions differ")
+                        await channel.edit(overwrites=overwrites, reason="Restrict authorized winner test channel to Council and Founder")
                     logger.info("WINNER_TEST_SPACE_READY category=%s channel=%s", category.id, channel.id)
                 except Exception:
                     logger.exception("Winner test space provisioning failed")
