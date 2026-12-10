@@ -104,3 +104,29 @@ class WinnerClaimsTests(unittest.TestCase):
         self.assertIn("competitions/456",card.fields[1].value)
         self.assertNotIn("999",str(card.to_dict()))
         self.assertNotIn("888",str(card.to_dict()))
+
+    def test_weekend_followups_and_deadline(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        saturday = w.parse_time("2026-12-12T17:00:00Z")
+        sunday = w.parse_time("2026-12-13T17:00:00Z")
+        self.assertIsNone(w.due_followup(end,saturday-dt.timedelta(seconds=1),False,"sent"))
+        self.assertEqual(w.due_followup(end,saturday,False,"sent"),"reminder")
+        self.assertIsNone(w.due_followup(end,saturday,True,"sent"))
+        self.assertIsNone(w.due_followup(end,saturday,False,"review"))
+        self.assertEqual(w.due_followup(end,sunday,False,"sent"),"fallback")
+        self.assertEqual(w.due_followup(end,sunday,False,"review"),"fallback")
+        self.assertIsNone(w.due_followup(end,sunday,True,"sent"))
+        self.assertIsNone(w.due_followup(end,sunday+dt.timedelta(days=1),False,"sent"))
+
+    def test_followup_deduplication_survives_restart(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            self.assertTrue(w.reserve_followup(123,"reminder"))
+            self.assertFalse(w.reserve_followup(123,"reminder"))
+            w.followup_done(123,"reminder")
+            w.initialize()
+            self.assertFalse(w.reserve_followup(123,"reminder"))
+            self.assertTrue(w.reserve_followup(123,"fallback"))
+            self.assertFalse(w.reserve_followup(123,"fallback"))
+            with self.assertRaises(ValueError):
+                w.reserve_followup(123,"invalid")
