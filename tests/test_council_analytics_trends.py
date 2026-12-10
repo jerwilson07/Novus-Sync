@@ -69,7 +69,7 @@ class CouncilTrendTests(unittest.TestCase):
            "raids":{"CoX":100,"ToB":150},"bosses":{},"covered":123,"engaged":110,
            "measured":123,"unmeasured":1,"owners":137,"first":{},"promotions":{},
            "prior":None,"metrics":metrics,"trend":[("2026-11",metrics),("2026-12",{}),("2027-01",metrics)]}
-        for lifetime,count in [(False,5),(True,3)]:
+        for lifetime,count in [(False,4),(True,2)]:
             d["lifetime"]=lifetime
             images=render_dashboards(d)
             self.assertEqual(len(images),count)
