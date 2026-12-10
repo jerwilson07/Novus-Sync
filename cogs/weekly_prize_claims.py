@@ -22,6 +22,7 @@ log = logging.getLogger(__name__)
 GUILD = 1532817291048124466
 GROUP = 25802
 CATEGORY = 1532957347507601419
+GENERAL_CHAT_ID = 1532817292205883514
 API = "https://api.wiseoldman.net/v2"
 BASE = "https://wiseoldman.net/competitions/"
 UTC = dt.timezone.utc
@@ -124,6 +125,40 @@ def selection_posted(cid, message_id):
         c.execute("UPDATE weekly_activity_selections SET post_state='sent', message_id=? WHERE competition_id=? AND post_state='sending'",
                   (message_id,cid))
 
+def completed_pairs(rows, now):
+    """Only announce an unambiguous pair from the same completed competition window."""
+    windows = {}
+    for row in rows:
+        category = kind(row)
+        if not category:
+            continue
+        start, end = parse_time(row["startsAt"]), parse_time(row["endsAt"])
+        if end < CUTOFF or not start < end <= now or now-end > dt.timedelta(days=3):
+            continue
+        windows.setdefault((start,end), []).append((category,int(row["id"])))
+    return [(end, dict(entries)) for (_,end),entries in windows.items()
+            if len(entries) == 2 and {category for category,_ in entries} == {"BOTW","ROTW"}
+            and len({cid for _,cid in entries}) == 2]
+
+def public_winners_card(boss, raid):
+    card = discord.Embed(title="Weekly Winners", color=0xC5A059)
+    for row, label in ((boss,"Boss of the Week"),(raid,"Raid of the Week")):
+        # Escape untrusted WOM title text, while keeping the original competition link.
+        activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
+        activity = discord.utils.escape_markdown(activity or row["title"])
+        card.add_field(name=label,value=f"**{activity}**\n<@{row['discord_id']}> · **{row['gain']:,} KC**\n[Standings]({BASE}{row['competition_id']})",inline=False)
+    return card
+
+def reserve_announcement(boss_id, raid_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        return c.execute("INSERT OR IGNORE INTO weekly_winner_announcements (boss_id,raid_id,state) VALUES (?,?,'sending')",
+                         (boss_id,raid_id)).rowcount == 1
+
+def announcement_posted(boss_id, raid_id, message_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.execute("UPDATE weekly_winner_announcements SET state='sent',message_id=? WHERE boss_id=? AND raid_id=? AND state='sending'",
+                  (message_id,boss_id,raid_id))
+
 def initialize():
     with sqlite3.connect(DB, timeout=15) as c:
         c.execute("""CREATE TABLE IF NOT EXISTS weekly_prize_claims (
@@ -137,6 +172,11 @@ def initialize():
             competition_id INTEGER PRIMARY KEY, discord_id INTEGER NOT NULL,
             metric TEXT NOT NULL, selected_at TEXT NOT NULL,
             post_state TEXT NOT NULL, message_id INTEGER
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS weekly_winner_announcements (
+            boss_id INTEGER NOT NULL UNIQUE, raid_id INTEGER NOT NULL UNIQUE,
+            state TEXT NOT NULL, message_id INTEGER,
+            PRIMARY KEY (boss_id,raid_id)
         )""")
 
 def linked_discord_id(player_id):
@@ -324,6 +364,35 @@ class WeeklyPrizeClaims(commands.Cog):
             update_state(cid,"dm_state","sending","sent")
             log.info("Weekly prize DM sent competition=%s",cid)
 
+    async def announce_winners(self, guild, rows, now):
+        if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_ANNOUNCEMENTS_ENABLED")):
+            return
+        for end, pair in completed_pairs(rows,now):
+            boss, raid = claim_row(pair["BOTW"]), claim_row(pair["ROTW"])
+            if not all(row is not None and row["dm_state"] in ("sent","review")
+                       and parse_time(row["end_at"]) == end and linked_discord_id(row["player_id"]) == row["discord_id"]
+                       for row in (boss,raid)):
+                continue
+            if boss["kind"] != "BOTW" or raid["kind"] != "ROTW":
+                continue
+            channel = await guild.fetch_channel(GENERAL_CHAT_ID)
+            if not isinstance(channel,discord.TextChannel) or channel.guild.id != GUILD:
+                raise ValueError("General chat channel unavailable")
+            if not channel.permissions_for(guild.me).send_messages or not channel.permissions_for(guild.me).embed_links:
+                raise ValueError("General chat send or embed permission unavailable")
+            for row in (boss,raid):
+                member = await guild.fetch_member(row["discord_id"])
+                if member.bot or not has_novus_member_role(member):
+                    raise ValueError("Winner membership not verified")
+            if not reserve_announcement(pair["BOTW"],pair["ROTW"]):
+                continue
+            try:
+                message = await channel.send(embed=public_winners_card(boss,raid),
+                    allowed_mentions=discord.AllowedMentions.none())
+                announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
+            except Exception:
+                log.exception("Weekly winner announcement delivery uncertain ids=%s; staff review",pair)
+
     @tasks.loop(minutes=15)
     async def scan(self):
         async with self.lock:
@@ -341,6 +410,7 @@ class WeeklyPrizeClaims(commands.Cog):
                         await self.review_competition(guild,row,now)
                     except Exception:
                         log.exception("Weekly prize review failed competition=%s",row.get("id"))
+                await self.announce_winners(guild,rows,now)
             except Exception:
                 log.exception("Weekly prize scan failed; retry next interval")
 
