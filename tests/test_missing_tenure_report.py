@@ -123,7 +123,7 @@ class DailyReportIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([f.name for f in next_report.fields], ["No Action Needed"])
 
     async def test_ca_candidates_append_to_existing_report_and_remain_actionable(self):
-        rp = SimpleNamespace(promotion_report=lambda *_: (
+        rp = SimpleNamespace(ensure_daily_audit=AsyncMock(return_value=True), promotion_report=lambda *_: (
             ["<@42> • **Grandmaster CA** • 2,100 pts"],
             "1 members with verified CA data; staff review required."
         ))
