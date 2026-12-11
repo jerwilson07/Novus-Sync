@@ -153,7 +153,8 @@ def overview(raid):
                     "You'll be evaluated on raid mechanics, role proficiency, communication and teaching ability.\n\n"
                     "You can review the full evaluation criteria and scoring below so you know what to expect.")
     e.add_field(name="Next Step",value="Share your availability and preferred teaching roles in this ticket. Review the criteria below.",inline=False)
-    e.add_field(name="Resources",value="[Novus raid guides](https://discord.com/channels/1532817291048124466/1558346492144656465)",inline=False)
+    guide = "[Theatre of Blood / Hard Mode Guide](https://discord.com/channels/1532817291048124466/1545859377586511964)" if raid=="tob" else "[Novus raid guides](https://discord.com/channels/1532817291048124466/1558346492144656465)"
+    e.add_field(name="Resources",value=guide,inline=False)
     e.set_footer(text=marker(raid))
     return e
 
