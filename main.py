@@ -1545,6 +1545,7 @@ class WOMBot(
         # pilot publisher when its explicitly enabled cog is loaded.
         if os.environ.get("NATIVE_TICKET_PILOT_ENABLED") == "true" and self.get_cog("NativeTicketCog") is not None:
             allowed_commands.add("native_ticket_pilot")
+            allowed_commands.add("native_ticket_publish")
         registered_commands = self.tree.get_commands()
         registered_names = {command.name for command in registered_commands}
         missing_commands = allowed_commands - registered_names
@@ -1566,7 +1567,7 @@ class WOMBot(
 
             synced_commands = await self.tree.sync()
             for command in synced_commands:
-                if command.name in {"rsn", "approve", "native_ticket_pilot"}:
+                if command.name in {"rsn", "approve", "native_ticket_pilot", "native_ticket_publish"}:
                     logger.info("Novus command mention: </%s:%s>", command.name, command.id)
 
             logger.info(
