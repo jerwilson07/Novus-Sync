@@ -70,6 +70,13 @@ class StoreTests(unittest.TestCase):
         self.path=Path(self.temp.name)/"test.db"
         self.store=TicketStore(self.path)
 
+    def test_pilot_panel_bindings_are_channel_scoped_and_persistent(self):
+        self.store.save_pilot_panel(CHANNEL,"application",TRANSCRIPT)
+        self.store.save_pilot_panel(CHANNEL,"pvm-diary",TRANSCRIPT+1)
+        reopened=TicketStore(self.path)
+        self.assertEqual(reopened.pilot_panels(CHANNEL),{"application":TRANSCRIPT,"pvm-diary":TRANSCRIPT+1})
+        self.assertEqual(reopened.pilot_panels(CHANNEL+1),{})
+
     def test_duplicate_reservation_across_restart(self):
         row,created=self.store.reserve("support",OWNER)
         self.assertTrue(created)
