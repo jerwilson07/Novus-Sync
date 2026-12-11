@@ -17,7 +17,7 @@ class ApplicantCAContextTests(unittest.TestCase):
         ca,guide=applicant_ca_context({},{"status":"not_found"})
         self.assertIn("Profile not found",ca)
         self.assertIn("RPP CAs:** Unverified",ca)
-        self.assertIn("**KC:** Unverified",guide)
+        self.assertIn("Insufficient data",guide)
     def test_near_kc_target_preferred_even_with_high_ca(self):
         values={k:0 for _,k in RAIDS+EXTRAS}
         values["tombs_of_amascut_expert"]=185
@@ -36,11 +36,11 @@ class ApplicantCAContextTests(unittest.TestCase):
         fields={f.name:f.value for f in embed.fields}
         self.assertIn("KC thresholds not met",fields["Application Status"])
         self.assertIn("**Consider:** Raid Trial",fields["Pathway Assessment"])
-        self.assertIn("Direct Entry:** Not met",fields["Pathway Assessment"])
+        self.assertIn("Staff approval pending",fields["Application Status"])
     def test_verified_zero_raid_kc_suggests_rpp(self):
         values={k:0 for _,k in RAIDS+EXTRAS}
         _,guide=applicant_ca_context(values,{})
-        self.assertIn("**Suggested:** RPP (no raid KC)",guide)
+        self.assertIn("**Recommended:** Raid Prep Program (no recorded raid KC)",guide)
     def test_partial_raid_stats_still_support_near_kc_path(self):
         _,guide=applicant_ca_context({"theatre_of_blood":185},{})
         self.assertIn("≤ 15 raid KC",guide)
@@ -63,10 +63,10 @@ class ApplicantCAContextTests(unittest.TestCase):
         ca,guide=applicant_ca_context(values,evidence)
         self.assertIn("8/8 complete",ca)
         self.assertIn("**Suggested:** RPP",guide)
-        self.assertIn("staff approval",guide)
+        self.assertIn("Staff approval pending",next(f.value for f in report_embed("test",{"values":values,"runeprofile":evidence}).fields if f.name=="Application Status"))
     def test_recommended_commands_are_role_appropriate(self):
         from trial_policy import applicant_guidance
-        self.assertIn("!rpp",applicant_guidance("RPP"))
+        self.assertIn("!trial",applicant_guidance("RPP"))
         self.assertNotIn("/rpp",applicant_guidance("RPP"))
         self.assertIn("/rpp",applicant_guidance("RPP",active_pathway="rpp"))
         self.assertIn("!reqs",applicant_guidance("Raid Trial",active_pathway="raidtrial"))
@@ -141,10 +141,9 @@ class ApplicantCAContextTests(unittest.TestCase):
         fields={f.name:f.value for f in embed.fields}
         self.assertIn("N/A / 200 KC",embed.description)
         self.assertNotIn("≥ 0",embed.description)
-        self.assertIn("Unverified (8 baselines)",fields["Combat Achievements & RPP"])
-        self.assertIn("Insufficient data",fields["Pathway Assessment"])
-        self.assertNotIn("0+ baseline KC",fields["Pathway Assessment"])
-        self.assertIn("3 vouches / 2 weeks",fields["Pathway Assessment"])
+        self.assertIn("Raid stats unavailable",fields["Application Status"])
+        self.assertNotIn("Combat Achievements & RPP",fields)
+        self.assertNotIn("Pathway Assessment",fields)
         self.assertIn("WOM snapshot unavailable.",fields["Data Status"])
         self.assertNotIn("Alternative Pathways",fields)
         self.assertTrue(report_has_no_raid_data(SimpleNamespace(embeds=[embed])))

@@ -17,13 +17,17 @@ def wom(wom_id, display_name):
 
 
 def member(discord_id, nick, role_id, rank=2):
-    return SimpleNamespace(
+    target = SimpleNamespace(
         id=discord_id, name=nick, nick=nick, bot=False,
-        guild=SimpleNamespace(owner_id=99), top_role=rank,
-        roles=[SimpleNamespace(id=role_id)],
+        top_role=rank, roles=[SimpleNamespace(id=role_id)],
         edit=AsyncMock(), send=AsyncMock(), add_roles=AsyncMock(),
         remove_roles=AsyncMock(),
     )
+    target.guild = SimpleNamespace(owner_id=99, fetch_member=AsyncMock(return_value=target))
+    async def reflect_edit(*, nick, **_kwargs):
+        target.nick = nick
+    target.edit.side_effect = reflect_edit
+    return target
 
 
 class SilentNicknamePassTests(unittest.IsolatedAsyncioTestCase):
@@ -61,7 +65,7 @@ class SilentNicknamePassTests(unittest.IsolatedAsyncioTestCase):
         cases = [
             (member(7, "xaffluence", COUNCIL_ROLE_ID, 3), "council_or_higher"),
             (member(7, "xaffluence", 12, 4), "council_or_higher"),
-            (member(99, "xaffluence", 12), "council_or_higher"),
+            (member(99, "xaffluence", 12), "guild_owner"),
             (member(7, "xaffluence", CLAN_FRIEND_ROLE_ID), "excluded"),
         ]
         bot = member(7, "xaffluence", 12)

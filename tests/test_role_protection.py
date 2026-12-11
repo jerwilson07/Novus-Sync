@@ -195,13 +195,13 @@ class RoleEngineProtectionTests(unittest.IsolatedAsyncioTestCase):
             self.trial_mod_role, self.squire_role,
         ]
         self.guild = SimpleNamespace(
-            id=1, get_role=lambda role_id: next(
+            id=1, owner_id=999, me=SimpleNamespace(top_role=100), get_role=lambda role_id: next(
                 (r for r in all_roles if r.id == role_id), None
             )
         )
         self.user = SimpleNamespace(
             id=2, mention="<@2>", roles=[self.member_role, self.mod_role],
-            nick="Primary", display_name="Primary", 
+            nick="Primary", display_name="Primary", top_role=10, 
             add_roles=AsyncMock(), remove_roles=AsyncMock(), edit=AsyncMock(),
         )
         self.cog = TasksCog.__new__(TasksCog)
