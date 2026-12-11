@@ -28,6 +28,11 @@ class TicketStore:
             )""")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS native_ticket_active_v1
                 ON native_tickets_v1(kind,owner_id) WHERE state != 'deleted'""")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_participants_v1 (
+                number INTEGER NOT NULL, member_id INTEGER NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('adding','active','removing')),
+                PRIMARY KEY(number,member_id)
+            )""")
 
     @contextmanager
     def transaction(self):
@@ -75,7 +80,8 @@ class TicketStore:
     def begin_archive(self, number, channel_id):
         with self.transaction() as db:
             return db.execute("""UPDATE native_tickets_v1 SET state='archiving'
-                WHERE number=? AND channel_id=? AND state='open'""", (number,channel_id)).rowcount == 1
+                WHERE number=? AND channel_id=? AND state='open'
+                AND NOT EXISTS (SELECT 1 FROM native_ticket_participants_v1 WHERE number=? AND state!='active')""", (number,channel_id,number)).rowcount == 1
 
     def confirm_archive(self, number, channel_id, transcript_id):
         """Only after verifying successful delivery to the private archive."""
@@ -97,3 +103,31 @@ class TicketStore:
             return db.execute("""UPDATE native_tickets_v1 SET state='deleted'
                 WHERE number=? AND channel_id=? AND state='archived' AND transcript_id IS NOT NULL""",
                 (number,channel_id)).rowcount == 1
+
+
+    def participants(self, number):
+        """Return durable participant states, including uncertain operations."""
+        with self.transaction() as db:
+            return dict(db.execute("SELECT member_id,state FROM native_ticket_participants_v1 WHERE number=?", (number,)))
+
+    def begin_participant(self, number, channel_id, member_id, add):
+        if type(member_id) is not int or member_id <= 0:
+            raise ValueError("Invalid participant")
+        with self.transaction() as db:
+            row=db.execute("SELECT owner_id,state FROM native_tickets_v1 WHERE number=? AND channel_id=?", (number,channel_id)).fetchone()
+            if not row or row[1]!="open" or row[0]==member_id:
+                return False
+            if db.execute("SELECT 1 FROM native_ticket_participants_v1 WHERE number=? AND state!='active'",(number,)).fetchone():
+                return False
+            if add:
+                return db.execute("INSERT OR IGNORE INTO native_ticket_participants_v1 VALUES (?,?,'adding')",(number,member_id)).rowcount==1
+            return db.execute("UPDATE native_ticket_participants_v1 SET state='removing' WHERE number=? AND member_id=? AND state='active'",(number,member_id)).rowcount==1
+
+    def confirm_participant(self, number, channel_id, member_id, add):
+        """Call only after fetching the channel and verifying actual permissions."""
+        with self.transaction() as db:
+            if not db.execute("SELECT 1 FROM native_tickets_v1 WHERE number=? AND channel_id=? AND state='open'",(number,channel_id)).fetchone():
+                return False
+            if add:
+                return db.execute("UPDATE native_ticket_participants_v1 SET state='active' WHERE number=? AND member_id=? AND state='adding'",(number,member_id)).rowcount==1
+            return db.execute("DELETE FROM native_ticket_participants_v1 WHERE number=? AND member_id=? AND state='removing'",(number,member_id)).rowcount==1
