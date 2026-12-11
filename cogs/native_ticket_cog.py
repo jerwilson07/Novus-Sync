@@ -22,7 +22,7 @@ from native_ticket_policy import (
     GUILD_ID, TYPES, PANEL_TEXT, RAIDS, GENERAL_OPTIONS, CYAN, RED,
     STAFF_IDS, ROLE_IDS, ACADEMY_PROMPTS, ELDER_PROMPTS, panel_channel,
     panel_options, reviewer_roles, channel_name, ticket_topic, parse_topic,
-    validate_answers, intro_color, TRANSCRIPT_CHANNEL, primary_ticket_name,
+    validate_answers, intro_color, TRANSCRIPT_CHANNEL, primary_ticket_name, raid_guide_link,
 )
 from native_ticket_store import TicketStore
 from native_ticket_archive import history_snapshot, archive_bytes, digest
@@ -51,6 +51,9 @@ def intro_embed(kind,answers=()):
     for (label,_),answer in zip(spec.fields,answers):
         if answer:
             embed.add_field(name=label,value=answer,inline=False)
+    guide=raid_guide_link(kind)
+    if guide:
+        embed.add_field(name="Resources",value=guide,inline=False)
     return embed
 
 def ticket_owner_name(owner):
