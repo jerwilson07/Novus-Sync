@@ -47,6 +47,19 @@ class TicketStore:
                 number INTEGER PRIMARY KEY, answers TEXT NOT NULL
             )""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_pilot_panels_v1 (
+                channel_id INTEGER NOT NULL, panel TEXT NOT NULL, message_id INTEGER NOT NULL UNIQUE,
+                PRIMARY KEY(channel_id,panel)
+            )""")
+
+    def pilot_panels(self,channel_id):
+        with self.transaction() as db:
+            return dict(db.execute("SELECT panel,message_id FROM native_ticket_pilot_panels_v1 WHERE channel_id=?",(channel_id,)).fetchall())
+
+    def save_pilot_panel(self,channel_id,panel,message_id):
+        with self.transaction() as db:
+            db.execute("INSERT INTO native_ticket_pilot_panels_v1 VALUES (?,?,?)",(channel_id,panel,message_id))
+
     def save_form(self,number,answers):
         with self.transaction() as db:
             row=db.execute("SELECT kind,state FROM native_tickets_v1 WHERE number=?",(number,)).fetchone()
