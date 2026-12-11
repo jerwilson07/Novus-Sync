@@ -124,6 +124,8 @@ SPECIAL_ICONS = {
 }
 
 TYPES = {
+    "winnings": TicketType("Competition Winnings", GENERAL_CATEGORY, SUPPORT_CHANNEL,
+        "Competition prize claim.", "Staff will coordinate your payout.", "🏆"),
     "report": TicketType("Report an Issue", GENERAL_CATEGORY, SUPPORT_CHANNEL,
         "Report member conduct or server issues.",
         "Please describe the issue, including any members involved and relevant evidence.", "‼️"),
@@ -246,7 +248,7 @@ def public_panel_authorized(kind,guild_id,channel_id,message_id,bindings,*,enabl
     Membership applications can be opened before RSN verification. Diary is
     member-only; the other panels follow existing channel access policy.
     """
-    if enabled is not True or bot or not can_view or guild_id!=GUILD_ID or kind not in TYPES:
+    if enabled is not True or bot or not can_view or guild_id!=GUILD_ID or kind not in TYPES or kind=="winnings":
         return False
     panel=panel_for_kind(kind)
     if channel_id!=panel_channel(panel) or bindings.get(panel)!=(channel_id,message_id):
