@@ -38,11 +38,11 @@ def is_staff(member):
 
 def panel_embed(panel):
     title,description,_=PANEL_TEXT[panel]
-    return discord.Embed(title=title,description=description,color=CYAN)
+    return discord.Embed(title=title,description=description,color=RED if panel=="raid-elder" else CYAN)
 
 def intro_title(kind):
     spec=TYPES[kind]
-    return "NOVUS | "+(spec.emoji+" " if kind in GENERAL_OPTIONS and spec.emoji else "")+spec.label
+    return "NOVUS | "+(spec.emoji+" " if spec.emoji else "")+spec.label
 
 def intro_embed(kind,answers=()):
     spec=TYPES[kind]
@@ -172,7 +172,7 @@ class PanelView(discord.ui.View):
                 options=[discord.SelectOption(
                     label=RAIDS[k] if k in RAIDS else TYPES[k].label,
                     value=k,description=None if k in RAIDS else TYPES[k].description,
-                    emoji=(raid_emojis or {}).get(k) if k in RAIDS else TYPES[k].emoji or None)
+                    emoji=TYPES[k].emoji or None)
                     for k in options])
             async def choose(interaction):
                 await self.choose(interaction,menu.values[0])
@@ -181,7 +181,7 @@ class PanelView(discord.ui.View):
         else:
             button=discord.ui.Button(label=PANEL_TEXT[panel][2],
                 style=discord.ButtonStyle.danger if panel=="raid-elder" else discord.ButtonStyle.success,
-                custom_id=f"novus:ticket:v1:{panel}")
+                custom_id=f"novus:ticket:v1:{panel}",emoji=TYPES[options[0]].emoji or None)
             async def apply(interaction):
                 await self.choose(interaction,options[0])
             button.callback=apply
@@ -349,13 +349,11 @@ class NativeTicketCog(commands.Cog):
             raise ValueError("Academy pilot menu identity mismatch")
         desired=panel_options("academy")
         actual=tuple(o.value for o in menus[0].options)
-        if actual==desired:
+        if actual==desired and all(str(o.emoji)==TYPES[o.value].emoji for o in menus[0].options):
             return
         if set(actual)!=set(desired) or len(actual)!=len(desired):
             raise ValueError("Unexpected academy pilot options")
-        # Preserve any already configured custom raid emojis while reordering.
-        emojis={o.value:o.emoji for o in menus[0].options if o.emoji}
-        view=PanelView(self,"academy",raid_emojis=emojis)
+        view=PanelView(self,"academy")
         await message.edit(view=view,allowed_mentions=NO_MENTIONS)
         fresh=await channel.fetch_message(message_id)
         updated=[c for row in fresh.components for c in row.children
@@ -393,17 +391,22 @@ class NativeTicketCog(commands.Cog):
                 if fresh.name!=desired or not await self.verified_owner(fresh,kind):
                     raise ValueError("Pilot ticket name readback mismatch")
                 logger.info("Native pilot primary RSN ticket name verified channel=%s name=%s",channel.id,desired)
-            if kind in GENERAL_OPTIONS and TYPES[kind].emoji:
+            if TYPES[kind].emoji:
                 old_title="NOVUS | "+TYPES[kind].label
                 async for msg in channel.history(limit=30,oldest_first=True):
-                    if msg.author.id!=guild.me.id or not any(e.title==old_title for e in msg.embeds):
+                    if msg.author.id!=guild.me.id or not any(e.title in (old_title,intro_title(kind)) for e in msg.embeds):
                         continue
                     if not any(getattr(c,"custom_id",None)=="novus:ticket:v1:archive" for row in msg.components for c in row.children):
                         continue
                     embeds=[e.copy() for e in msg.embeds]
                     for embed in embeds:
-                        if embed.title==old_title:
+                        if embed.title in (old_title,intro_title(kind)):
                             embed.title=intro_title(kind)
+                            guide=raid_guide_link(kind)
+                            if guide and not any(f.name=="Resources" for f in embed.fields):
+                                embed.add_field(name="Resources",value=guide,inline=False)
+                    if [e.to_dict() for e in embeds]==[e.to_dict() for e in msg.embeds]:
+                        break
                     await msg.edit(embeds=embeds,allowed_mentions=NO_MENTIONS)
                     fresh=await channel.fetch_message(msg.id)
                     if not any(e.title==intro_title(kind) for e in fresh.embeds):
