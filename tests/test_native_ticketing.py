@@ -126,6 +126,16 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(reopened.begin_archive(row.number,CHANNEL))
         self.assertFalse(reopened.begin_participant(row.number,CHANNEL,other,True))
 
+    def test_native_form_persists_across_restart(self):
+        row,_=self.store.reserve("raid-elder",OWNER)
+        answers=("CoX and ToB","Experience","Teaching","Approach","Weekends")
+        self.store.save_form(row.number,answers)
+        self.assertEqual(TicketStore(self.path).form_answers(row.number),answers)
+        self.assertTrue(self.store.opened(row.number,CHANNEL))
+        with self.assertRaises(ValueError):
+            self.store.save_form(row.number,answers)
+        self.assertIsNone(self.store.form_answers(row.number+1))
+
     def test_reopen_requires_confirmed_deletion_and_preserves_archive(self):
         original,_=self.store.reserve("support",OWNER)
         self.store.opened(original.number,CHANNEL)
