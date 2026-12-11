@@ -351,7 +351,7 @@ class VerifyCog(commands.Cog):
             guild = self.bot.get_guild(NOVUS_GUILD_ID)
             if guild is None:
                 return
-            channels = [c for c in guild.text_channels if c.name == "welcome-and-verify"]
+            channels = [c for c in guild.text_channels if c.id == 1533538493714792539]
             if len(channels) != 1:
                 logger.warning("Verification panel: expected one welcome-and-verify channel, found %s", len(channels))
                 return
