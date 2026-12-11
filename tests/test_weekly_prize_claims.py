@@ -189,7 +189,7 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=45))
             self.assertEqual(general.send.await_count,1)
             view=general.send.await_args.kwargs["view"]
-            self.assertEqual([item.item.label for item in view.children],
+            self.assertEqual([item.item.label for item in view.walk_children() if isinstance(item,w.discord.ui.DynamicItem)],
                              ["Select Next Boss","Claim Winnings","Select Next Raid","Claim Winnings"])
             for member in members.values():
                 member.send.assert_not_awaited()
@@ -211,6 +211,8 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             general.fetch_message.assert_awaited_once_with(999)
             edited = general.fetch_message.return_value.edit
             edited.assert_awaited_once()
-            self.assertEqual(edited.await_args.kwargs["embed"].title,"Weekly Winners #1")
-            buttons = [item.item for item in edited.await_args.kwargs["view"].children]
+            layout = edited.await_args.kwargs["view"]
+            self.assertIsInstance(layout,w.discord.ui.LayoutView)
+            self.assertEqual(layout.children[0].children[0].content,"## Weekly Winners #1")
+            buttons = [item.item for item in layout.walk_children() if isinstance(item,w.discord.ui.DynamicItem)]
             self.assertEqual([b.disabled for b in buttons],[False,True,True,False])
