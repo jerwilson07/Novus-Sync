@@ -320,6 +320,9 @@ class NativeTicketCog(commands.Cog):
         self.viewer_origin=None
         self.viewer_runner=None
     async def cog_load(self):
+        # Production never registers the private pilot publishing command.
+        if not self.pilot_channel_id:
+            self.bot.tree.remove_command("native_ticket_pilot")
         if os.environ.get("NATIVE_TRANSCRIPT_VIEWER_ENABLED")=="true":
             origin=valid_origin(os.environ["NATIVE_TRANSCRIPT_ORIGIN"])
             app=create_app(origin,os.environ["NATIVE_TRANSCRIPT_CLIENT_ID"],
