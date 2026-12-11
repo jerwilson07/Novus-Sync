@@ -23,6 +23,8 @@ GUILD = 1532817291048124466
 GROUP = 25802
 CATEGORY = 1532957347507601419
 EVENTS_CHANNEL_ID = 1541481139204784208
+WOM_CHANNEL_ID = 1533333404286718043
+WOM_BOT_ID = 719720369241718837
 PLANNING_CHANNEL_ID = 1532825814679289996
 HOKAGE_ID = 496478768462954497
 API = "https://api.wiseoldman.net/v2"
@@ -131,6 +133,24 @@ def selection_posted(cid, message_id):
     with sqlite3.connect(DB, timeout=15) as c:
         c.execute("UPDATE weekly_activity_selections SET post_state='sent', message_id=? WHERE competition_id=? AND post_state='sending'",
                   (message_id,cid))
+
+def ended_notice_ids(message, now):
+    """Trust only the official WOM app in the configured guild and channel."""
+    if (getattr(message.guild, "id", None) != GUILD
+            or getattr(message.channel, "id", None) != WOM_CHANNEL_ID
+            or getattr(message.author, "id", None) != WOM_BOT_ID
+            or not message.author.bot or message.webhook_id
+            or not CUTOFF <= message.created_at <= now
+            or now-message.created_at > dt.timedelta(days=3)):
+        return {}
+    notices = {}
+    for embed in message.embeds:
+        title = embed.title or ""
+        match = re.fullmatch(r"https://wiseoldman\.net/competitions/([1-9][0-9]*)/?", embed.url or "")
+        if match and title.lower().endswith("has ended!"):
+            notices[int(match.group(1))] = message.created_at
+    return notices
+
 
 def completed_pairs(rows, now):
     """Only announce an unambiguous pair from the same completed competition window."""
@@ -425,7 +445,7 @@ class WeeklyPrizeClaims(commands.Cog):
             response.raise_for_status()
             return await response.json()
 
-    async def review_competition(self, guild, row, now):
+    async def review_competition(self, guild, row, now, *, ended_notice=None):
         category = kind(row)
         if not category:
             return
@@ -436,7 +456,8 @@ class WeeklyPrizeClaims(commands.Cog):
         prior = claim_row(cid)
         if prior and prior["dm_state"] != "pending":
             return
-        if now-end < dt.timedelta(minutes=30):
+        confirmed_end = ended_notice is not None and end <= ended_notice <= now and ended_notice-end <= dt.timedelta(hours=2)
+        if not confirmed_end and now-end < dt.timedelta(minutes=30):
             return
         detail = await self.get(f"/competitions/{cid}")
         if detail["id"] != cid or kind(detail) != category or parse_time(detail["endsAt"]) != end:
@@ -455,10 +476,10 @@ class WeeklyPrizeClaims(commands.Cog):
             log.warning("Weekly prize competition=%s member eligibility unverified; staff review", cid)
             return
         stable = save_observation(cid,category,detail["title"],end,winner,discord_id,now)
-        if not stable:
+        if not stable and not confirmed_end:
             return
         saved = claim_row(cid)
-        if now-parse_time(saved["observed_at"]) < dt.timedelta(minutes=15):
+        if not confirmed_end and now-parse_time(saved["observed_at"]) < dt.timedelta(minutes=15):
             return
         if not flag("WOM_WINNER_CLAIMS_WRITE"):
             log.info("Weekly prize dry-run: competition=%s kind=%s unique winner linked; events post eligible", cid, category)
@@ -497,6 +518,7 @@ class WeeklyPrizeClaims(commands.Cog):
                 if fresh:
                     message = await channel.send(view=view,allowed_mentions=discord.AllowedMentions.none())
                     announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
+                    log.info("Weekly winner announcement published message=%s competitions=%s",message.id,pair)
                 elif record["state"] == "sent" and record["message_id"]:
                     message = await channel.fetch_message(record["message_id"])
                     if message.author.id != self.bot.user.id:
@@ -628,6 +650,23 @@ class WeeklyPrizeClaims(commands.Cog):
                     pass
             log.info("Weekly winner preflight competition=%s unique_link=%s eligible_member=%s",cid,discord_id is not None,eligible)
 
+    async def recent_ended_notices(self, guild, now):
+        channel = await guild.fetch_channel(WOM_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD:
+            raise ValueError("WOM notification channel identity mismatch")
+        notices = {}
+        async for message in channel.history(limit=100, after=now-dt.timedelta(hours=3)):
+            notices.update(ended_notice_ids(message, now))
+        return notices
+
+    @commands.Cog.listener()
+    async def on_message(self, message):
+        if not flag("WOM_WINNER_CLAIMS_ENABLED") or not os.getenv("NOVUS_DATA_DIR"):
+            return
+        now = dt.datetime.now(UTC)
+        if ended_notice_ids(message, now):
+            await self.scan()
+
     @tasks.loop(minutes=15)
     async def scan(self):
         async with self.lock:
@@ -643,9 +682,14 @@ class WeeklyPrizeClaims(commands.Cog):
                 if flag("WOM_WINNER_PREFLIGHT_ONLY"):
                     await self.live_preflight(guild, rows, now)
                     return
+                try:
+                    notices = await self.recent_ended_notices(guild, now)
+                except Exception:
+                    log.warning("WOM notification history unavailable; using polling safeguards", exc_info=True)
+                    notices = {}
                 for row in rows:
                     try:
-                        await self.review_competition(guild,row,now)
+                        await self.review_competition(guild,row,now,ended_notice=notices.get(int(row["id"])))
                     except Exception:
                         log.exception("Weekly prize review failed competition=%s",row.get("id"))
                 await self.announce_winners(guild,rows,now)
