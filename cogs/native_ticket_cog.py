@@ -6,6 +6,7 @@ review adapters have been verified. No MEE6 messages are impersonated.
 import asyncio
 import copy
 import io
+import hashlib
 import logging
 import os
 import sqlite3
@@ -47,25 +48,30 @@ PUBLIC_ARTWORK_ENV={
     "application":"NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL",
     "pvm-diary":"NATIVE_DIARY_PANEL_IMAGE_URL",
 }
-# Jeremy explicitly confirmed the existing diary artwork, and requested no Academy artwork.
+# Exact original PNGs uploaded by Jeremy. Pin the Git blob identity and
+# size; read back the same bytes from Discord after publication.
 CONFIRMED_ARTWORK_MESSAGES={"pvm-diary":1565518684263293022}
-MEMBERSHIP_ARTWORK_FILENAME="novus-requirements.webp"
-MEMBERSHIP_ARTWORK_PATH=Path(__file__).resolve().parents[1]/"assets"/MEMBERSHIP_ARTWORK_FILENAME
-MEMBERSHIP_ARTWORK_SHA256="7cae054235b352b5d0769b3659bc7390ffa2aa97bfb27b3869a1a1b6d5a67f36"
-MEMBERSHIP_ARTWORK_SIZE=231900
+PANEL_ARTWORK={
+    "application":("reqs.png",2701881,"a271995184353d0d7c962b8b3f9bb54fedc2a1f6"),
+    "pvm-diary":("pvm-diary.png",2244173,"73da65126439468eebc7f905cf6747046113cd2f"),
+}
+ARTWORK_ROOT=Path(__file__).resolve().parents[1]
 
-def membership_artwork():
-    if not MEMBERSHIP_ARTWORK_PATH.is_file():
-        return None
-    if MEMBERSHIP_ARTWORK_PATH.stat().st_size!=MEMBERSHIP_ARTWORK_SIZE:
-        raise ValueError("Membership artwork size differs from approved original")
-    data=MEMBERSHIP_ARTWORK_PATH.read_bytes()
-    if (data[:4]!=b"RIFF" or data[8:12]!=b"WEBP" or digest(data)!=MEMBERSHIP_ARTWORK_SHA256):
-        raise ValueError("Membership artwork differs from approved original")
+def panel_artwork(panel):
+    filename,size,blob=PANEL_ARTWORK[panel]
+    path=ARTWORK_ROOT/filename
+    if not path.is_file():
+        raise ValueError(f"Original artwork missing: {filename}")
+    if path.stat().st_size!=size:
+        raise ValueError(f"Original artwork size mismatch: {filename}")
+    data=path.read_bytes()
+    if (not data.startswith(b"\x89PNG\r\n\x1a\n") or
+            hashlib.sha1(f"blob {len(data)}\0".encode()+data).hexdigest()!=blob):
+        raise ValueError(f"Original artwork identity mismatch: {filename}")
     return data
 
-def membership_artwork_file(data):
-    return discord.File(io.BytesIO(data),filename=MEMBERSHIP_ARTWORK_FILENAME)
+def panel_artwork_file(panel,data):
+    return discord.File(io.BytesIO(data),filename=PANEL_ARTWORK[panel][0])
 
 
 def artwork_source_url(message):
@@ -90,7 +96,7 @@ def public_panel_embed(panel,guild,artwork_url=None):
     if panel in PUBLIC_ARTWORK_ENV:
         url=artwork_url or os.environ.get(PUBLIC_ARTWORK_ENV[panel],"")
         parsed=urlsplit(url)
-        local=(panel=="application" and url=="attachment://"+MEMBERSHIP_ARTWORK_FILENAME)
+        local=(panel in PANEL_ARTWORK and url=="attachment://"+PANEL_ARTWORK[panel][0])
         if not local and (parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password):
             raise ValueError(f"Approved original artwork is not configured for {panel}")
         embed.set_image(url=url)
@@ -711,7 +717,8 @@ class NativeTicketCog(commands.Cog):
             return []
         lines=[]
         for panel,variable in PUBLIC_ARTWORK_ENV.items():
-            if panel=="application" and await asyncio.to_thread(membership_artwork):
+            if panel in PANEL_ARTWORK:
+                await asyncio.to_thread(panel_artwork,panel)
                 continue
             if os.environ.get(variable) or panel in CONFIRMED_ARTWORK_MESSAGES:
                 continue
@@ -783,14 +790,9 @@ class NativeTicketCog(commands.Cog):
         for panel,channel in channels.items():
             artwork_url=None
             artwork_bytes=None
-            if panel=="application":
-                artwork_bytes=await asyncio.to_thread(membership_artwork)
-                if artwork_bytes:
-                    artwork_url="attachment://"+MEMBERSHIP_ARTWORK_FILENAME
-            if panel in CONFIRMED_ARTWORK_MESSAGES:
-                original=await channel.fetch_message(CONFIRMED_ARTWORK_MESSAGES[panel])
-                artwork_url=artwork_source_url(original)
-                logger.info("Confirmed native artwork source verified panel=%s message=%s",panel,original.id)
+            if panel in PANEL_ARTWORK:
+                artwork_bytes=await asyncio.to_thread(panel_artwork,panel)
+                artwork_url="attachment://"+PANEL_ARTWORK[panel][0]
             result[panel]=(channel,public_panel_embed(panel,guild,artwork_url),artwork_bytes)
         return result
 
@@ -836,7 +838,7 @@ class NativeTicketCog(commands.Cog):
                         message=await channel.fetch_message(existing[1])
                         if not matches(message):
                             raise ValueError("Existing public panel identity mismatch")
-                        kwargs={"attachments":[membership_artwork_file(artwork_bytes)]} if artwork_bytes else {}
+                        kwargs={"attachments":[panel_artwork_file(panel,artwork_bytes)]} if artwork_bytes else {}
                         await message.edit(embed=embed,view=view,allowed_mentions=NO_MENTIONS,**kwargs)
                     else:
                         found=[msg async for msg in channel.history(limit=100) if matches(msg)]
@@ -844,10 +846,10 @@ class NativeTicketCog(commands.Cog):
                             raise ValueError("Ambiguous public panel recovery")
                         if found:
                             message=found[0]
-                            kwargs={"attachments":[membership_artwork_file(artwork_bytes)]} if artwork_bytes else {}
+                            kwargs={"attachments":[panel_artwork_file(panel,artwork_bytes)]} if artwork_bytes else {}
                             await message.edit(embed=embed,view=view,allowed_mentions=NO_MENTIONS,**kwargs)
                         else:
-                            kwargs={"file":membership_artwork_file(artwork_bytes)} if artwork_bytes else {}
+                            kwargs={"file":panel_artwork_file(panel,artwork_bytes)} if artwork_bytes else {}
                             message=await channel.send(embed=embed,view=view,allowed_mentions=NO_MENTIONS,**kwargs)
                         if not matches(await channel.fetch_message(message.id)):
                             raise ValueError("Public panel readback mismatch")
@@ -857,11 +859,11 @@ class NativeTicketCog(commands.Cog):
                     if not matches(verified):
                         raise ValueError("Public panel verification failed")
                     if artwork_bytes and (len(verified.attachments)!=1
-                            or verified.attachments[0].filename!=MEMBERSHIP_ARTWORK_FILENAME
-                            or verified.attachments[0].size!=MEMBERSHIP_ARTWORK_SIZE
-                            or digest(await verified.attachments[0].read())!=MEMBERSHIP_ARTWORK_SHA256
+                            or verified.attachments[0].filename!=PANEL_ARTWORK[panel][0]
+                            or verified.attachments[0].size!=len(artwork_bytes)
+                            or digest(await verified.attachments[0].read())!=digest(artwork_bytes)
                             or not any(e.image and e.image.url for e in verified.embeds)):
-                        raise ValueError("Published original membership artwork failed verification")
+                        raise ValueError("Published original panel artwork failed verification")
                     self.bot.add_view(view,message_id=message.id)
                     self.views.append(view)
                     logger.info("Native public panel verified panel=%s channel=%s message=%s",panel,channel.id,message.id)
