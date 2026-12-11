@@ -327,3 +327,24 @@ class PublicArtworkTests(unittest.TestCase):
         msg.embeds.append(SimpleNamespace(image=SimpleNamespace(url="https://example.com/other.png")))
         with self.assertRaises(ValueError):
             artwork_source_url(msg)
+
+class RepositoryArtworkTests(unittest.TestCase):
+    def test_exact_repository_artwork_and_attachment_embed(self):
+        import hashlib
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from cogs import native_ticket_cog as cog
+        data=b"RIFF1234WEBPexample"
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"novus-requirements.webp"
+            with patch.object(cog,"MEMBERSHIP_ARTWORK_PATH",path),patch.object(cog,"MEMBERSHIP_ARTWORK_SIZE",len(data)),patch.object(cog,"MEMBERSHIP_ARTWORK_SHA256",hashlib.sha256(data).hexdigest()):
+                self.assertIsNone(cog.membership_artwork())
+                path.write_bytes(data)
+                self.assertEqual(cog.membership_artwork(),data)
+                path.write_bytes(data[:-1]+b"x")
+                with self.assertRaises(ValueError):
+                    cog.membership_artwork()
+        guild=SimpleNamespace(icon=None)
+        self.assertEqual(cog.public_panel_embed("application",guild,"attachment://novus-requirements.webp").image.url,"attachment://novus-requirements.webp")
+        with self.assertRaises(ValueError):
+            cog.public_panel_embed("application",guild,"attachment://other.webp")

@@ -49,6 +49,24 @@ PUBLIC_ARTWORK_ENV={
 }
 # Jeremy explicitly confirmed the existing diary artwork, and requested no Academy artwork.
 CONFIRMED_ARTWORK_MESSAGES={"pvm-diary":1565518684263293022}
+MEMBERSHIP_ARTWORK_FILENAME="novus-requirements.webp"
+MEMBERSHIP_ARTWORK_PATH=Path(__file__).resolve().parents[1]/"assets"/MEMBERSHIP_ARTWORK_FILENAME
+MEMBERSHIP_ARTWORK_SHA256="7cae054235b352b5d0769b3659bc7390ffa2aa97bfb27b3869a1a1b6d5a67f36"
+MEMBERSHIP_ARTWORK_SIZE=231900
+
+def membership_artwork():
+    if not MEMBERSHIP_ARTWORK_PATH.is_file():
+        return None
+    if MEMBERSHIP_ARTWORK_PATH.stat().st_size!=MEMBERSHIP_ARTWORK_SIZE:
+        raise ValueError("Membership artwork size differs from approved original")
+    data=MEMBERSHIP_ARTWORK_PATH.read_bytes()
+    if (data[:4]!=b"RIFF" or data[8:12]!=b"WEBP" or digest(data)!=MEMBERSHIP_ARTWORK_SHA256):
+        raise ValueError("Membership artwork differs from approved original")
+    return data
+
+def membership_artwork_file(data):
+    return discord.File(io.BytesIO(data),filename=MEMBERSHIP_ARTWORK_FILENAME)
+
 
 def artwork_source_url(message):
     if not (message.author.bot or message.webhook_id):
@@ -72,7 +90,8 @@ def public_panel_embed(panel,guild,artwork_url=None):
     if panel in PUBLIC_ARTWORK_ENV:
         url=artwork_url or os.environ.get(PUBLIC_ARTWORK_ENV[panel],"")
         parsed=urlsplit(url)
-        if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password:
+        local=(panel=="application" and url=="attachment://"+MEMBERSHIP_ARTWORK_FILENAME)
+        if not local and (parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password):
             raise ValueError(f"Approved original artwork is not configured for {panel}")
         embed.set_image(url=url)
     return embed
@@ -610,6 +629,11 @@ class NativeTicketCog(commands.Cog):
                         logger.info("Native panel artwork inventory %s",line)
                 except Exception:
                     logger.warning("Native panel artwork inventory unavailable",exc_info=True)
+                try:
+                    channels=await self.public_permissions_preflight(self.bot.get_guild(GUILD_ID))
+                    logger.info("Native public permissions preflight passed panels=%s",",".join(channels))
+                except Exception:
+                    logger.warning("Native public permissions preflight blocked",exc_info=True)
         if not self.panel_ids.get("academy"):
             return
         async with self.panel_lock:
@@ -687,6 +711,8 @@ class NativeTicketCog(commands.Cog):
             return []
         lines=[]
         for panel,variable in PUBLIC_ARTWORK_ENV.items():
+            if panel=="application" and await asyncio.to_thread(membership_artwork):
+                continue
             if os.environ.get(variable) or panel in CONFIRMED_ARTWORK_MESSAGES:
                 continue
             channel=await guild.fetch_channel(panel_channel(panel))
@@ -710,7 +736,7 @@ class NativeTicketCog(commands.Cog):
             lines.append(f"{panel}: "+(" | ".join(candidates) if candidates else "No bot image candidates in latest 100 messages"))
         return lines
 
-    async def public_release_preflight(self,guild):
+    async def public_permissions_preflight(self,guild):
         if not guild or guild.id!=GUILD_ID or not guild.chunked or not guild.me:
             raise ValueError("Full Novus guild membership unavailable")
         await self.private_archive_channel(guild)
@@ -742,16 +768,30 @@ class NativeTicketCog(commands.Cog):
             perms=channel.permissions_for(guild.me)
             if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
                 raise ValueError(f"Cannot publish {panel} in its intended channel")
-            artwork_url=None
-            if panel in CONFIRMED_ARTWORK_MESSAGES:
-                original=await channel.fetch_message(CONFIRMED_ARTWORK_MESSAGES[panel])
-                artwork_url=artwork_source_url(original)
-                logger.info("Confirmed native artwork source verified panel=%s message=%s",panel,original.id)
-            result[panel]=(channel,public_panel_embed(panel,guild,artwork_url))
+            if panel=="application" and not perms.attach_files:
+                raise ValueError("Cannot attach membership artwork")
+            result[panel]=channel
         # Opening pings are never sent by this preflight.
         ping_ids=set().union(*(opening_ping_roles(kind,public=True) for kind in TYPES))
         if not guild.me.guild_permissions.mention_everyone and any(not guild.get_role(rid).mentionable for rid in ping_ids):
             raise ValueError("Sync cannot notify all configured ticket reviewer roles")
+        return result
+
+    async def public_release_preflight(self,guild):
+        channels=await self.public_permissions_preflight(guild)
+        result={}
+        for panel,channel in channels.items():
+            artwork_url=None
+            artwork_bytes=None
+            if panel=="application":
+                artwork_bytes=await asyncio.to_thread(membership_artwork)
+                if artwork_bytes:
+                    artwork_url="attachment://"+MEMBERSHIP_ARTWORK_FILENAME
+            if panel in CONFIRMED_ARTWORK_MESSAGES:
+                original=await channel.fetch_message(CONFIRMED_ARTWORK_MESSAGES[panel])
+                artwork_url=artwork_source_url(original)
+                logger.info("Confirmed native artwork source verified panel=%s message=%s",panel,original.id)
+            result[panel]=(channel,public_panel_embed(panel,guild,artwork_url),artwork_bytes)
         return result
 
     @app_commands.command(name="native_ticket_publish",description="Preflight or explicitly publish the five public ticket panels")
@@ -769,10 +809,11 @@ class NativeTicketCog(commands.Cog):
                     raise ValueError("Staff authorization unavailable")
                 await self.private_release_channel(guild,actor)
                 if not confirm:
+                    await self.public_permissions_preflight(guild)
                     missing=await self.public_artwork_inventory(guild)
                     if missing:
                         return await interaction.followup.send(
-                            "Original artwork configuration is missing. Candidate source messages (staff must verify the exact artwork):\n"
+                            "Bot permissions and panel destinations passed. Original artwork configuration remains missing:\n"
                             +"\n".join(missing)[:1750],ephemeral=True,allowed_mentions=NO_MENTIONS,
                             suppress_embeds=True)
                 targets=await self.public_release_preflight(guild)
@@ -782,7 +823,7 @@ class NativeTicketCog(commands.Cog):
                     raise ValueError("Public publication gates are disabled")
                 if not self.production:
                     raise ValueError("Pilot store cannot publish public panels")
-                for panel,(channel,embed) in targets.items():
+                for panel,(channel,embed,artwork_bytes) in targets.items():
                     def matches(message):
                         return (message.author.id==guild.me.id and not message.webhook_id
                             and any(e.title==embed.title for e in message.embeds)
@@ -795,18 +836,32 @@ class NativeTicketCog(commands.Cog):
                         message=await channel.fetch_message(existing[1])
                         if not matches(message):
                             raise ValueError("Existing public panel identity mismatch")
-                        await message.edit(embed=embed,view=view,allowed_mentions=NO_MENTIONS)
+                        kwargs={"attachments":[membership_artwork_file(artwork_bytes)]} if artwork_bytes else {}
+                        await message.edit(embed=embed,view=view,allowed_mentions=NO_MENTIONS,**kwargs)
                     else:
                         found=[msg async for msg in channel.history(limit=100) if matches(msg)]
                         if len(found)>1:
                             raise ValueError("Ambiguous public panel recovery")
-                        message=found[0] if found else await channel.send(embed=embed,view=view,allowed_mentions=NO_MENTIONS)
+                        if found:
+                            message=found[0]
+                            kwargs={"attachments":[membership_artwork_file(artwork_bytes)]} if artwork_bytes else {}
+                            await message.edit(embed=embed,view=view,allowed_mentions=NO_MENTIONS,**kwargs)
+                        else:
+                            kwargs={"file":membership_artwork_file(artwork_bytes)} if artwork_bytes else {}
+                            message=await channel.send(embed=embed,view=view,allowed_mentions=NO_MENTIONS,**kwargs)
                         if not matches(await channel.fetch_message(message.id)):
                             raise ValueError("Public panel readback mismatch")
                         await asyncio.to_thread(self.store.save_public_panel,panel,channel.id,message.id)
                         self.public_panels[panel]=(channel.id,message.id)
-                    if not matches(await channel.fetch_message(message.id)):
+                    verified=await channel.fetch_message(message.id)
+                    if not matches(verified):
                         raise ValueError("Public panel verification failed")
+                    if artwork_bytes and (len(verified.attachments)!=1
+                            or verified.attachments[0].filename!=MEMBERSHIP_ARTWORK_FILENAME
+                            or verified.attachments[0].size!=MEMBERSHIP_ARTWORK_SIZE
+                            or digest(await verified.attachments[0].read())!=MEMBERSHIP_ARTWORK_SHA256
+                            or not any(e.image and e.image.url for e in verified.embeds)):
+                        raise ValueError("Published original membership artwork failed verification")
                     self.bot.add_view(view,message_id=message.id)
                     self.views.append(view)
                     logger.info("Native public panel verified panel=%s channel=%s message=%s",panel,channel.id,message.id)
