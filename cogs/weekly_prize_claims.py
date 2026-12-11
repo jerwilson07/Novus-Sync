@@ -1,4 +1,4 @@
-"""Opt-in BOTW/ROTW winner DMs and private prize claim channels.
+"""Opt-in BOTW/ROTW winner posts and private prize claim channels.
 
 Uses the existing persistent WOM-ID links in Novus Sync. Never transfers prizes.
 """
@@ -22,7 +22,8 @@ log = logging.getLogger(__name__)
 GUILD = 1532817291048124466
 GROUP = 25802
 CATEGORY = 1532957347507601419
-GENERAL_CHAT_ID = 1532817292205883514
+EVENTS_CHANNEL_ID = 1541481139204784208
+PLANNING_CHANNEL_ID = 1532825814679289996
 API = "https://api.wiseoldman.net/v2"
 BASE = "https://wiseoldman.net/competitions/"
 UTC = dt.timezone.utc
@@ -51,7 +52,7 @@ def kind(row):
     b = bool(re.search(r"\b(?:ROTW|raid of the week)\b", title, re.I))
     return ("BOTW" if a else "ROTW") if a != b else None
 
-def winning_player(row):
+def ranked_players(row):
     """Use WOM's ranked metric, including the combined total for multi-metric raids."""
     metrics = row.get("metrics") or [{"metric": row.get("metric")}]
     names = [m["metric"] for m in metrics]
@@ -75,6 +76,10 @@ def winning_player(row):
                 raise ValueError("Mismatched WOM player")
             result.append((int(gain), int(player["id"]), str(player.get("displayName") or player["username"])))
     result.sort(reverse=True)
+    return result
+
+def winning_player(row):
+    result = ranked_players(row)
     if not result or (len(result) > 1 and result[0][0] == result[1][0]):
         return None
     return result[0]
@@ -140,14 +145,56 @@ def completed_pairs(rows, now):
             if len(entries) == 2 and {category for category,_ in entries} == {"BOTW","ROTW"}
             and len({cid for _,cid in entries}) == 2]
 
-def public_winners_card(boss, raid):
-    card = discord.Embed(title="Weekly Winners", color=0xC5A059)
+def public_winners_card(boss, raid, standings=None, number=None):
+    title = "Weekly Winners" if number is None else f"Weekly Winners #{number}"
+    card = discord.Embed(title=title, color=0x4CADD0)
     for row, label in ((boss,"Boss of the Week"),(raid,"Raid of the Week")):
         # Escape untrusted WOM title text, while keeping the original competition link.
         activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
         activity = discord.utils.escape_markdown(activity or row["title"])
-        card.add_field(name=label,value=f"**{activity}**\n<@{row['discord_id']}> · **{row['gain']:,} KC**\n[Standings]({BASE}{row['competition_id']})",inline=False)
+        podium = f"<@{row['discord_id']}> · **{row['gain']:,} KC**"
+        if standings is not None:
+            entries = standings[row["competition_id"]][:3]
+            lines = []
+            for index, (gain, pid, rsn) in enumerate(entries):
+                name = discord.utils.escape_markdown(discord.utils.escape_mentions(rsn))
+                if index == 0:
+                    name = f"<@{row['discord_id']}>"
+                lines.append(f"{('<:pb1:1572259759548272752>','<:pb2:1572259827885940928>','<:pb3:1572260053191491634>')[index]} {name} · **{gain:,} KC**")
+            podium = "\n".join(lines)
+        card.add_field(name=label,value=f"**{activity}**\n{podium}\n[Standings]({BASE}{row['competition_id']})",inline=False)
     return card
+
+def announcement_row(boss_id, raid_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.row_factory = sqlite3.Row
+        return c.execute("SELECT rowid AS number, * FROM weekly_winner_announcements WHERE boss_id=? AND raid_id=?", (boss_id, raid_id)).fetchone()
+
+def winner_view(boss, raid, standings=None, number=None):
+    card = public_winners_card(boss, raid, standings, number)
+    view = discord.ui.LayoutView(timeout=None)
+    container = discord.ui.Container(accent_colour=0x4CADD0)
+    container.add_item(discord.ui.TextDisplay(f"## {card.title}"))
+    for row, field in zip((boss, raid), card.fields):
+        container.add_item(discord.ui.Separator())
+        container.add_item(discord.ui.TextDisplay(f"### {field.name}\n{field.value}"))
+        cid = row["competition_id"]
+        buttons = discord.ui.ActionRow()
+        if flag("WOM_WINNER_SELECTION_ENABLED"):
+            button = SelectButton(row["kind"], cid)
+            selection = selection_row(cid)
+            if selection and selection["post_state"] == "sent":
+                button.item.disabled = True
+                button.item.label = "Selection Confirmed"
+            buttons.add_item(button)
+        button = ClaimButton(cid)
+        if row["ticket_state"] == "created":
+            button.item.disabled = True
+            button.item.label = "Winnings Claimed"
+        buttons.add_item(button)
+        container.add_item(buttons)
+    view.add_item(container)
+    return view
 
 def reserve_announcement(boss_id, raid_id):
     with sqlite3.connect(DB, timeout=15) as c:
@@ -384,60 +431,82 @@ class WeeklyPrizeClaims(commands.Cog):
         if now-parse_time(saved["observed_at"]) < dt.timedelta(minutes=15):
             return
         if not flag("WOM_WINNER_CLAIMS_WRITE"):
-            log.info("Weekly prize dry-run: competition=%s kind=%s unique winner linked; DM eligible", cid, category)
+            log.info("Weekly prize dry-run: competition=%s kind=%s unique winner linked; events post eligible", cid, category)
             return
-        # Mark before delivery. Ambiguous send failures require staff review rather
-        # than repeating a congratulatory DM automatically.
-        if not update_state(cid,"dm_state","pending","sending"):
-            return
-        title = "Boss of the Week" if category == "BOTW" else "Raid of the Week"
-        embed = discord.Embed(title=f"Congratulations, {rsn}!", color=0xC5A059,
-            description=f"**{detail['title'].rstrip('~ ').strip()}**\n🏆 1st place · **{gain:,} KC gained**\n\n" +
-                        ("Choose next week’s activity by Sunday at noon ET, and claim your winnings."
-                         if flag("WOM_WINNER_SELECTION_ENABLED") else "Claim your winnings below."))
-        embed.set_author(name=f"{title} Winner")
-        embed.url = f"{BASE}{cid}"
-        view = discord.ui.View(timeout=None)
-        if flag("WOM_WINNER_SELECTION_ENABLED"):
-            view.add_item(SelectButton(category, cid))
-        view.add_item(ClaimButton(cid))
-        try:
-            await member.send(embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            update_state(cid,"dm_state","sending","review")
-            log.exception("Weekly prize DM not confirmed competition=%s; staff review",cid)
-        else:
-            update_state(cid,"dm_state","sending","sent")
-            log.info("Weekly prize DM sent competition=%s",cid)
+        # A stable observation is ready for the paired announcement.
+        update_state(cid,"dm_state","pending","ready")
 
     async def announce_winners(self, guild, rows, now):
         if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_ANNOUNCEMENTS_ENABLED")):
             return
         for end, pair in completed_pairs(rows,now):
             boss, raid = claim_row(pair["BOTW"]), claim_row(pair["ROTW"])
-            if not all(row is not None and row["dm_state"] in ("sent","review")
+            if not all(row is not None and row["dm_state"] in ("ready", "sent")
                        and parse_time(row["end_at"]) == end and linked_discord_id(row["player_id"]) == row["discord_id"]
                        for row in (boss,raid)):
                 continue
-            if boss["kind"] != "BOTW" or raid["kind"] != "ROTW":
-                continue
-            channel = await guild.fetch_channel(GENERAL_CHAT_ID)
-            if not isinstance(channel,discord.TextChannel) or channel.guild.id != GUILD:
-                raise ValueError("General chat channel unavailable")
-            if not channel.permissions_for(guild.me).send_messages or not channel.permissions_for(guild.me).embed_links:
-                raise ValueError("General chat send or embed permission unavailable")
+            channel = await self.events_channel(guild)
             for row in (boss,raid):
                 member = await guild.fetch_member(row["discord_id"])
                 if member.bot or not has_novus_member_role(member):
                     raise ValueError("Winner membership not verified")
-            if not reserve_announcement(pair["BOTW"],pair["ROTW"]):
+            standings = {}
+            for row in (boss,raid):
+                cid = row["competition_id"]
+                detail = await self.get(f"/competitions/{cid}")
+                ranked = ranked_players(detail)
+                if winning_player(detail) != (row["gain"],row["player_id"],row["rsn"]):
+                    break
+                standings[cid] = ranked
+            if len(standings) != 2:
                 continue
+            fresh = reserve_announcement(pair["BOTW"],pair["ROTW"])
+            record = announcement_row(pair["BOTW"],pair["ROTW"])
+            view = winner_view(boss, raid, standings, record["number"])
             try:
-                message = await channel.send(embed=public_winners_card(boss,raid),
-                    allowed_mentions=discord.AllowedMentions.none())
-                announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
+                if fresh:
+                    message = await channel.send(view=view,allowed_mentions=discord.AllowedMentions.none())
+                    announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
+                elif record["state"] == "sent" and record["message_id"]:
+                    message = await channel.fetch_message(record["message_id"])
+                    if message.author.id != self.bot.user.id:
+                        raise ValueError("Announcement ownership mismatch")
+                    await message.edit(content=None,embeds=[],view=view,allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    continue
+                for row in (boss,raid):
+                    update_state(row["competition_id"],"dm_state","ready","sent")
             except Exception:
                 log.exception("Weekly winner announcement delivery uncertain ids=%s; staff review",pair)
+
+    async def refresh_announcement(self, guild, cid):
+        # Rebuild from persisted state; never create another public message here.
+        try:
+            with sqlite3.connect(DB, timeout=15) as c:
+                c.row_factory = sqlite3.Row
+                record = c.execute(
+                    "SELECT rowid AS number, * FROM weekly_winner_announcements WHERE state='sent' AND (boss_id=? OR raid_id=?)",
+                    (cid, cid)).fetchone()
+            if not record or not record["message_id"]:
+                return
+            boss, raid = claim_row(record["boss_id"]), claim_row(record["raid_id"])
+            if not boss or not raid:
+                return
+            standings = {}
+            for row in (boss, raid):
+                detail = await self.get(f"/competitions/{row['competition_id']}")
+                if winning_player(detail) != (row["gain"], row["player_id"], row["rsn"]):
+                    raise ValueError("Winner standings changed; staff review required")
+                standings[row["competition_id"]] = ranked_players(detail)
+            channel = await self.events_channel(guild)
+            message = await channel.fetch_message(record["message_id"])
+            if message.author.id != self.bot.user.id:
+                raise ValueError("Announcement ownership mismatch")
+            await message.edit(content=None, embeds=[],
+                view=winner_view(boss, raid, standings, record["number"]),
+                allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            log.exception("Weekly announcement refresh failed competition=%s; scan will retry", cid)
 
     async def selection_followups(self, guild, now):
         if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_SELECTION_ENABLED")):
@@ -466,7 +535,8 @@ class WeeklyPrizeClaims(commands.Cog):
                         description=f"Choose next week's activity by <t:{int(selection_deadline(parse_time(row['end_at'])).timestamp())}:f>.")
                     view = discord.ui.View(timeout=None)
                     view.add_item(SelectButton(row["kind"],cid))
-                    await member.send(embed=card,view=view,allowed_mentions=discord.AllowedMentions.none())
+                    channel = await self.events_channel(guild)
+                    await channel.send(content=member.mention,embed=card,view=view,allowed_mentions=discord.AllowedMentions(users=[member]))
                 else:
                     channel = await self.planning_channel(guild)
                     if not reserve_followup(cid,action):
@@ -490,7 +560,7 @@ class WeeklyPrizeClaims(commands.Cog):
             for table in ("links","alt_links"):
                 c.execute(f"SELECT guild_id,discord_id,wom_id FROM {table} LIMIT 1").fetchall()
         category = await guild.fetch_channel(CATEGORY)
-        general = await guild.fetch_channel(GENERAL_CHAT_ID)
+        general = await guild.fetch_channel(EVENTS_CHANNEL_ID)
         me = guild.me
         if me is None or not isinstance(category,discord.CategoryChannel) or category.guild.id != GUILD:
             raise RuntimeError("General ticket category or bot membership not verified")
@@ -500,12 +570,12 @@ class WeeklyPrizeClaims(commands.Cog):
         if not perms.manage_channels or not perms.manage_roles:
             raise RuntimeError("Missing ticket creation or overwrite permissions")
         if not isinstance(general,discord.TextChannel) or general.guild.id != GUILD:
-            raise RuntimeError("General chat missing")
+            raise RuntimeError("Events channel missing")
         perms = general.permissions_for(me)
         if not (perms.view_channel and perms.send_messages and perms.embed_links):
-            raise RuntimeError("Missing general chat permissions")
+            raise RuntimeError("Missing events channel permissions")
         await self.planning_channel(guild)
-        log.info("Weekly winner preflight: database, general chat, planning and ticket permissions verified")
+        log.info("Weekly winner preflight: database, events channel, planning and ticket permissions verified")
         for row in rows:
             category = kind(row)
             if not category or not parse_time(row["startsAt"]) <= now <= parse_time(row["endsAt"]) + dt.timedelta(days=3):
@@ -606,11 +676,19 @@ class WeeklyPrizeClaims(commands.Cog):
             log.exception("Weekly selection validation failed competition=%s",cid)
             await interaction.followup.send("Could not verify the activity. Try again or contact staff.",ephemeral=True)
 
+    async def events_channel(self, guild):
+        channel = await guild.fetch_channel(EVENTS_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD:
+            raise ValueError("Events channel unavailable")
+        perms = channel.permissions_for(guild.me)
+        if not (perms.view_channel and perms.send_messages and perms.embed_links):
+            raise ValueError("Events channel permissions unavailable")
+        return channel
+
     async def planning_channel(self, guild):
-        candidates = [c for c in guild.text_channels if c.name == "event-planning"]
-        if len(candidates) != 1:
-            raise ValueError("Unique event-planning channel unavailable")
-        channel = await guild.fetch_channel(candidates[0].id)
+        channel = await guild.fetch_channel(PLANNING_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD:
+            raise ValueError("Event planning channel unavailable")
         if channel.permissions_for(guild.default_role).view_channel:
             raise ValueError("Event planning channel is public")
         for role in guild.roles:
@@ -651,6 +729,7 @@ class WeeklyPrizeClaims(commands.Cog):
                 card.url = f"{BASE}{cid}"
                 message = await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
                 selection_posted(cid,message.id)
+                await self.refresh_announcement(guild, cid)
                 await interaction.edit_original_response(content=f"Confirmed: **{name}**.",view=None)
                 await asyncio.sleep(5)
                 await interaction.delete_original_response()
@@ -720,6 +799,7 @@ class WeeklyPrizeClaims(commands.Cog):
 
                 await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
                 await interaction.followup.send(f"Your winnings ticket: {channel.mention}",ephemeral=True)
+                await self.refresh_announcement(guild, cid)
             except Exception:
                 log.exception("Weekly prize ticket creation incomplete competition=%s; staff review",cid)
                 await interaction.followup.send("Your claim may have been created. Please contact staff rather than opening another.",ephemeral=True)
