@@ -33,22 +33,12 @@ def remember(cursor, guild_id, discord_id, names):
                        (guild_id, discord_id, key(name), name, by_name.get(key(name))))
 
 def choose_display_spelling(confirmed, chat, display, username):
-    """Count independent capitalization sources, not duplicate bot records.
-
-    A member's deliberate spelling wins an unresolved conflict. The actual
-    clan-chat sender and WOM displayName can corroborate an alternative.
-    A lowercase WOM lookup key is not an independent capitalization vote.
-    Two lowercase readings alone cannot erase deliberate member capitals.
-    """
-    if confirmed:
-        if chat and display and chat == display and chat != confirmed and any(c.isupper() for c in chat):
-            return chat
-        return confirmed
-    return chat or display or username or ""
+    """Prefer verified in-game chat, then member input; WOM is fallback only."""
+    return chat or confirmed or display or username or ""
 
 
 def resolve(cursor, guild_id, discord_id, player, fallback=None, *, read_only=False):
-    """Resolve spelling from corroboration, favoring member input on ties.
+    """Resolve spelling from verified clan chat, then member submission, then WOM.
 
     Identity is verified by the caller independently of capitalization.
     Retire old preferences on genuine renames. Clan-chat observations must
@@ -60,15 +50,16 @@ def resolve(cursor, guild_id, discord_id, player, fallback=None, *, read_only=Fa
     username = player.get("username")
     pid = player.get("id")
     name_key = key(username or display)
-    # Council-confirmed display spelling, scoped to a verified Novus link.
+    # Council-confirmed legacy fallback, scoped to a verified Novus link.
     # Never use this as an identity lookup or apply it after a real rename.
+    legacy_confirmed = None
     if guild_id == 1532817291048124466 and name_key == "itssully" and type(pid) is int:
         linked = cursor.execute(
             """SELECT rsn FROM links WHERE guild_id=? AND discord_id=? AND wom_id=?
                UNION ALL SELECT rsn FROM alt_links WHERE guild_id=? AND discord_id=? AND wom_id=?""",
             (guild_id,discord_id,pid,guild_id,discord_id,pid)).fetchall()
         if any(key(row[0]) == name_key for row in linked):
-            return "ItsSully"
+            legacy_confirmed = "ItsSully"
     confirmed = None
     chat_spelling = None
     if pid is not None and name_key:
@@ -98,7 +89,7 @@ def resolve(cursor, guild_id, discord_id, player, fallback=None, *, read_only=Fa
         if row and row[1] in (None, pid) and key(row[0]) == name_key:
             confirmed = row[0]
     display_spelling = display.strip() if isinstance(display,str) and display.strip() and key(display)==name_key else None
-    return choose_display_spelling(confirmed,chat_spelling,display_spelling,
+    return choose_display_spelling(confirmed or legacy_confirmed,chat_spelling,display_spelling,
                                    wom_display_rsn({"username":username}) or fallback)
 
 def save_chat_spelling(cursor, guild_id, player, spelling, seen_at):
