@@ -440,21 +440,32 @@ class ActivityModal(discord.ui.Modal):
 
 class ActivityPicker(discord.ui.View):
     def __init__(self,cog,cid,metrics,page=0):
-        super().__init__(timeout=120)
+        super().__init__(timeout=300)
+        if not metrics:
+            raise ValueError("No eligible activities")
+        total_pages=(len(metrics)+24)//25
+        if not 0 <= page < total_pages:
+            raise ValueError("Activity page out of range")
         self.cog,self.cid,self.metrics,self.page = cog,cid,metrics,page
-        picker = discord.ui.Select(placeholder="Select activity",options=[discord.SelectOption(label=m.replace("_"," ").title()[:100],value=m) for m in metrics[page*25:(page+1)*25]])
+        picker = discord.ui.Select(placeholder=f"Select activity (Page {page+1} of {total_pages})",options=[discord.SelectOption(label=m.replace("_"," ").title()[:100],value=m) for m in metrics[page*25:(page+1)*25]])
         async def choose(interaction):
             if cog.authorized_selection(interaction,cid) is None:
+                await interaction.response.send_message("Selection unavailable or expired. Contact staff.",ephemeral=True)
                 return
             await cog.confirm_selection(interaction,cid,picker.values[0])
         picker.callback=choose
         self.add_item(picker)
-        for label,delta in (("Previous",-1),("Next",1)):
-            if 0 <= page+delta < (len(metrics)+24)//25:
-                button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary)
+        if total_pages>1:
+            for label,delta in (("Previous Page",-1),("Next Page",1)):
+                button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary,disabled=not 0 <= page+delta < total_pages,row=1)
                 async def move(interaction,delta=delta):
-                    if cog.authorized_selection(interaction,cid) is not None:
-                        await interaction.response.edit_message(view=ActivityPicker(cog,cid,metrics,page+delta))
+                    if cog.authorized_selection(interaction,cid) is None:
+                        await interaction.response.send_message("Selection unavailable or expired. Contact staff.",ephemeral=True)
+                        return
+                    if not 0 <= page+delta < total_pages:
+                        await interaction.response.defer()
+                        return
+                    await interaction.response.edit_message(view=ActivityPicker(cog,cid,metrics,page+delta))
                 button.callback=move
                 self.add_item(button)
 
