@@ -30,7 +30,7 @@ CUTOFF = dt.datetime(2026, 12, 10, tzinfo=UTC)
 DB = "wom_multi.db"
 ET = ZoneInfo("America/New_York")
 RAID_PREFIXES = ("chambers_of_xeric", "theatre_of_blood", "tombs_of_amascut", "the_fractured_archive")
-PLANNING_STAFF = STAFF_IDS | {ROLE_IDS["event coordinator"]}
+PLANNING_STAFF = STAFF_IDS | {ROLE_IDS["event coordinator"], ROLE_IDS["raid elder"]}
 
 
 
