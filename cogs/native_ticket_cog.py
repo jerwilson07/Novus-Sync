@@ -361,13 +361,18 @@ class NativeTicketCog(commands.Cog):
 
     async def refresh_open_pilot_tickets(self,guild):
         # Only persisted, currently open pilot tickets. Never rename legacy MEE6 channels.
-        for channel in await guild.fetch_channels():
+        records=await asyncio.to_thread(self.store.open_for_owner,self.owner_id)
+        for record in records:
+            try:
+                channel=await guild.fetch_channel(record.channel_id)
+            except discord.NotFound:
+                continue
             if not isinstance(channel,discord.TextChannel):
                 continue
             identity=parse_topic(channel.topic,guild.id,channel.category_id)
-            if not identity or identity[1]!=self.owner_id:
+            if identity!=(record.kind,self.owner_id):
                 continue
-            kind=identity[0]
+            kind=record.kind
             owner=await self.verified_owner(channel,kind)
             if not owner:
                 continue
