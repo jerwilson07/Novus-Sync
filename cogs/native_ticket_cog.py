@@ -11,6 +11,7 @@ import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import discord
 from discord.ext import commands
@@ -40,6 +41,26 @@ def is_staff(member):
 def panel_embed(panel):
     title,description,_=PANEL_TEXT[panel]
     return discord.Embed(title=title,description=description,color=RED if panel=="raid-elder" else CYAN)
+
+PUBLIC_ARTWORK_ENV={
+    "application":"NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL",
+    "pvm-diary":"NATIVE_DIARY_PANEL_IMAGE_URL",
+    "academy":"NATIVE_ACADEMY_PANEL_IMAGE_URL",
+}
+
+def public_panel_embed(panel,guild):
+    embed=panel_embed(panel)
+    symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
+    embed.title="NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
+    if guild.icon:
+        embed.set_thumbnail(url=guild.icon.url)
+    if panel in PUBLIC_ARTWORK_ENV:
+        url=os.environ.get(PUBLIC_ARTWORK_ENV[panel],"")
+        parsed=urlsplit(url)
+        if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError(f"Approved original artwork is not configured for {panel}")
+        embed.set_image(url=url)
+    return embed
 
 def intro_title(kind):
     spec=TYPES[kind]
@@ -537,6 +558,97 @@ class NativeTicketCog(commands.Cog):
             except Exception:
                 logger.exception("Native ticket pilot publication withheld")
                 await interaction.followup.send("Pilot panel publication could not be verified; check private channel and logs.",ephemeral=True)
+    async def public_release_preflight(self,guild):
+        if not guild or guild.id!=GUILD_ID or not guild.chunked or not guild.me:
+            raise ValueError("Full Novus guild membership unavailable")
+        await self.private_archive_channel(guild)
+        if not guild.me.guild_permissions.manage_channels or not guild.me.guild_permissions.manage_roles:
+            raise ValueError("Sync channel/role management permission unavailable")
+        required=set().union(*(reviewer_roles(kind) for kind in TYPES))
+        if any(guild.get_role(rid) is None for rid in required):
+            raise ValueError("Required reviewer role unavailable")
+        for role_name in ("verified","member","squire","trial member","clan friend","raid elder"):
+            role=guild.get_role(ROLE_IDS[role_name])
+            if not role or not role.is_assignable():
+                raise ValueError(f"Sync cannot manage {role_name}")
+        apex=diary_bot(guild,"pvm-diary")
+        if not apex.guild_permissions.manage_roles:
+            raise ValueError("Apex cannot manage ranks")
+        for rank in ("challenger","vanguard","paragon"):
+            role=guild.get_role(ROLE_IDS[rank])
+            if not role or role.managed or role>=apex.top_role:
+                raise ValueError(f"Apex cannot assign {rank}")
+        for category_id in {spec.category for spec in TYPES.values()}:
+            category=await guild.fetch_channel(category_id)
+            if not isinstance(category,discord.CategoryChannel) or not category.permissions_for(guild.me).manage_channels:
+                raise ValueError(f"Ticket category {category_id} unavailable")
+        result={}
+        for panel in PANEL_TEXT:
+            channel=await guild.fetch_channel(panel_channel(panel))
+            if not isinstance(channel,discord.TextChannel):
+                raise ValueError(f"Public panel destination unavailable: {panel}")
+            perms=channel.permissions_for(guild.me)
+            if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
+                raise ValueError(f"Cannot publish {panel} in its intended channel")
+            result[panel]=(channel,public_panel_embed(panel,guild))
+        # Opening pings are never sent by this preflight.
+        ping_ids=set().union(*(opening_ping_roles(kind,public=True) for kind in TYPES))
+        if not guild.me.guild_permissions.mention_everyone and any(not guild.get_role(rid).mentionable for rid in ping_ids):
+            raise ValueError("Sync cannot notify all configured ticket reviewer roles")
+        return result
+
+    @app_commands.command(name="native_ticket_publish",description="Preflight or explicitly publish the five public ticket panels")
+    @app_commands.guild_only()
+    @app_commands.describe(confirm="False checks readiness only. True publishes after all release gates are enabled.")
+    async def publish_public_panels(self,interaction:discord.Interaction,confirm:bool=False):
+        if interaction.guild_id!=GUILD_ID or interaction.channel_id!=self.pilot_channel_id or not is_staff(interaction.user):
+            return await interaction.response.send_message("Private release staff only.",ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        async with self.panel_lock:
+            try:
+                guild=interaction.guild
+                actor=await guild.fetch_member(interaction.user.id)
+                if not is_staff(actor):
+                    raise ValueError("Staff authorization unavailable")
+                await self.private_pilot_channel(guild)
+                targets=await self.public_release_preflight(guild)
+                if not confirm:
+                    return await interaction.followup.send("Public destinations, artwork and bot permissions passed preflight. No panels published or changed.",ephemeral=True)
+                if not (self.public_enabled and self.public_grants_enabled and os.environ.get("NATIVE_TICKET_PUBLIC_PUBLISH_ENABLED")=="true"):
+                    raise ValueError("Public publication gates are disabled")
+                for panel,(channel,embed) in targets.items():
+                    def matches(message):
+                        return (message.author.id==guild.me.id and not message.webhook_id
+                            and any(e.title==embed.title for e in message.embeds)
+                            and any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" for row in message.components for c in row.children))
+                    view=PanelView(self,panel)
+                    existing=self.public_panels.get(panel)
+                    if existing:
+                        if existing[0]!=channel.id:
+                            raise ValueError("Saved public destination mismatch")
+                        message=await channel.fetch_message(existing[1])
+                        if not matches(message):
+                            raise ValueError("Existing public panel identity mismatch")
+                        await message.edit(embed=embed,view=view,allowed_mentions=NO_MENTIONS)
+                    else:
+                        found=[msg async for msg in channel.history(limit=100) if matches(msg)]
+                        if len(found)>1:
+                            raise ValueError("Ambiguous public panel recovery")
+                        message=found[0] if found else await channel.send(embed=embed,view=view,allowed_mentions=NO_MENTIONS)
+                        if not matches(await channel.fetch_message(message.id)):
+                            raise ValueError("Public panel readback mismatch")
+                        await asyncio.to_thread(self.store.save_public_panel,panel,channel.id,message.id)
+                        self.public_panels[panel]=(channel.id,message.id)
+                    if not matches(await channel.fetch_message(message.id)):
+                        raise ValueError("Public panel verification failed")
+                    self.bot.add_view(view,message_id=message.id)
+                    self.views.append(view)
+                    logger.info("Native public panel verified panel=%s channel=%s message=%s",panel,channel.id,message.id)
+                await interaction.followup.send("All five native public panels verified. Existing MEE6 messages and controls were not modified.",ephemeral=True)
+            except Exception:
+                logger.exception("Native public panel preflight/publication stopped")
+                await interaction.followup.send("Public release stopped. Check staff logs before retrying. MEE6 was not changed.",ephemeral=True)
+
     async def verified_owner(self,channel,kind):
         """Trusted ownership bridge for existing review cogs; no topic-only trust."""
         if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID:
