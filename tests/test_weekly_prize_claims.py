@@ -116,9 +116,9 @@ class WinnerClaimsTests(unittest.TestCase):
         raid = dict(boss,competition_id=456,title="TFA ROTW")
         card = w.public_winners_card(boss,raid,{123:ranked,456:ranked})
         for field in card.fields:
-            self.assertIn("🥇 <@55> · **30 KC**",field.value)
-            self.assertIn("🥈 player3 · **20 KC**",field.value)
-            self.assertIn("🥉 player1 · **10 KC**",field.value)
+            self.assertIn("<:pb1:1572259759548272752> <@55> · **30 KC**",field.value)
+            self.assertIn("<:pb2:1572259827885940928> player3 · **20 KC**",field.value)
+            self.assertIn("<:pb3:1572260053191491634> player1 · **10 KC**",field.value)
             self.assertNotIn("player4",field.value)
 
     def test_weekend_followups_and_deadline(self):
