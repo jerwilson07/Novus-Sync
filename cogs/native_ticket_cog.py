@@ -203,9 +203,13 @@ class ArchiveView(discord.ui.View):
         await self.cog.reopen_ticket(interaction)
 
 class TicketControlView(discord.ui.View):
-    def __init__(self,cog):
+    def __init__(self,cog,kind=None):
         super().__init__(timeout=None)
         self.cog=cog
+        # kind=None registers all persistent callbacks; actual ticket views are scoped.
+        if kind is not None and kind!="report":
+            self.remove_item(self.add)
+            self.remove_item(self.remove)
     @discord.ui.button(label="Add Member",style=discord.ButtonStyle.secondary,
                        custom_id="novus:ticket:v1:add")
     async def add(self,interaction,button):
@@ -307,9 +311,11 @@ class NativeTicketCog(commands.Cog):
     async def open_participant_select(self,interaction,add):
         await interaction.response.defer(ephemeral=True,thinking=True)
         try:
-            await self.verified_staff_context(interaction)
+            record,*_=await self.verified_staff_context(interaction)
+            if record.kind!="report":
+                raise ValueError("Participant controls are restricted to reports")
         except Exception:
-            await interaction.followup.send("Staff only, inside a verified open native ticket.",ephemeral=True)
+            await interaction.followup.send("Staff only, inside a verified open report ticket.",ephemeral=True)
             return
         await interaction.followup.send(
             "Choose a member. Added members can read previous messages." if add else "Choose a participant to remove.",
@@ -319,6 +325,8 @@ class NativeTicketCog(commands.Cog):
         await interaction.response.defer(ephemeral=True,thinking=True)
         try:
             record,actor,channel,owner,states=await self.verified_staff_context(interaction)
+            if record.kind!="report":
+                raise ValueError("Participant controls are restricted to reports")
             guild=channel.guild
             member=await guild.fetch_member(member_id)
             if (member.id in (owner.id,guild.owner_id,guild.me.id) or member.bot
@@ -544,7 +552,7 @@ class NativeTicketCog(commands.Cog):
                 raise ValueError("Reopened ticket state not recorded")
             embed=discord.Embed(title="NOVUS | "+TYPES[record.kind].label,
                 description=f"Ticket #{original.number} has been reopened. Please continue the conversation here.",color=intro_color(record.kind))
-            await channel.send(embed=embed,view=TicketControlView(self),allowed_mentions=NO_MENTIONS)
+            await channel.send(embed=embed,view=TicketControlView(self,record.kind),allowed_mentions=NO_MENTIONS)
             # Prior transcript stays staff-only. Previous invitees are not restored.
             await receipt.edit(view=ArchiveView(self,original.number,reopen=False) if self.viewer_origin else None)
             await archive.send(f"Ticket #{original.number} reopened as {channel.mention}.",allowed_mentions=NO_MENTIONS)
@@ -587,7 +595,7 @@ class NativeTicketCog(commands.Cog):
             if not await asyncio.to_thread(self.store.opened,record.number,channel.id):
                 raise ValueError("Ticket state could not be recorded")
             # Test observations only. No role pings during the isolated pilot.
-            await channel.send(embed=intro_embed(kind,answers),view=TicketControlView(self),allowed_mentions=NO_MENTIONS)
+            await channel.send(embed=intro_embed(kind,answers),view=TicketControlView(self,kind),allowed_mentions=NO_MENTIONS)
             await interaction.followup.send(f"Ticket created: {channel.mention}",ephemeral=True)
         except Exception:
             logger.exception("Native ticket pilot failed; reservation retained for reconciliation")
