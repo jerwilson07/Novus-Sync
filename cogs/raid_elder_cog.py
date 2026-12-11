@@ -495,7 +495,20 @@ class Confirm(discord.ui.View):
             applicant=await owner(i.channel,self.cog.bot)
             if not r or r["decision"] or r["attempt"]!=self.attempt or r["ratings"]!=self.values or not applicant or applicant.id!=r["applicant"]:
                 return await deny(i,"Evaluation changed or ticket closed. Resume and review again.")
-            details=dict(self.details,test=is_staff(applicant) or (i.channel.topic or "").startswith("novus-native-ticket:"))
+            native=(i.channel.topic or "").startswith("novus-native-ticket:")
+            test=is_staff(applicant) or native
+            if native:
+                adapter=self.cog.bot.get_cog("NativeTicketCog")
+                ticket=await asyncio.to_thread(adapter.store.by_channel,i.channel.id) if adapter else None
+                if not ticket or ticket.kind!="raid-elder" or ticket.owner_id!=applicant.id:
+                    return await deny(i,"Native application identity is unavailable.")
+                if await asyncio.to_thread(adapter.store.is_public_ticket,ticket.number):
+                    verified=await adapter.production_ticket_owner(i.channel,"raid-elder")
+                    reviewer=await i.guild.fetch_member(i.user.id)
+                    if not verified or verified.id!=applicant.id or not is_staff(reviewer) or reviewer.id==applicant.id:
+                        return await deny(i,"Production approval requires a different authorized staff reviewer.")
+                    test=False
+            details=dict(self.details,test=test)
             with closing(reminder_db()) as conn,conn:
                 conn.execute("UPDATE elder_eval SET decision=?,details=? WHERE channel_id=? AND raid=? AND decision IS NULL",(self.decision,json.dumps(details),self.channel,self.raid))
             try:
@@ -578,7 +591,11 @@ class ElderCog(commands.Cog):
         score=tally(raid,r["ratings"])
         d=r["details"]
         if (channel.topic or "").startswith("novus-native-ticket:") and d.get("test") is not True:
-            raise ValueError("Native pilot evaluations cannot grant roles")
+            adapter=self.bot.get_cog("NativeTicketCog")
+            verified=await adapter.production_ticket_owner(channel,"raid-elder") if adapter else None
+            reviewer=await channel.guild.fetch_member(d["evaluator"])
+            if not verified or verified.id!=r["applicant"] or not is_staff(reviewer) or reviewer.id==verified.id:
+                raise ValueError("Native production evaluation authorization unavailable")
         if r["decision"]=="Approve":
             if not score or score[3]!="Approve" or not isinstance(d.get("test"),bool):
                 raise ValueError("Approval score or test status could not be validated")
