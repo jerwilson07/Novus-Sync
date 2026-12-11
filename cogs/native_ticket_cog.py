@@ -835,99 +835,105 @@ class NativeTicketCog(commands.Cog):
         await interaction.response.defer(ephemeral=True,thinking=True)
         try:
             record,actor,channel,owner,states=await self.verified_staff_context(interaction)
-            guild=channel.guild
-            destination=await self.private_archive_channel(guild)
-            await self.require_no_threads(channel)
-            # Preflight the complete history before changing permissions.
-            messages,snapshot=await history_snapshot(channel)
-            data=await archive_bytes(record,messages,copy.deepcopy(snapshot),guild.filesize_limit)
-            if not await asyncio.to_thread(self.store.begin_archive,record.number,channel.id):
-                raise ValueError("Archive already in progress")
-            # Freeze ordinary participants and reviewer roles while retaining read access.
-            # Administrators bypass Discord overwrites; re-read history before deletion.
-            overwrites=channel.overwrites
-            for target,overwrite in overwrites.items():
-                if target.id!=guild.me.id:
-                    overwrite.send_messages=False
-                    overwrite.create_public_threads=False
-                    overwrite.create_private_threads=False
-                    overwrite.send_messages_in_threads=False
-                    overwrite.add_reactions=False
-            await channel.edit(overwrites=overwrites,reason=f"Native ticket archive by {actor.id}")
-            fresh=await guild.fetch_channel(channel.id)
-            if parse_topic(fresh.topic,guild.id,fresh.category_id)!=(record.kind,record.owner_id):
-                raise ValueError("Ticket identity changed")
-            for member in guild.members:
-                if member.id in (guild.me.id,guild.owner_id) or member.guild_permissions.administrator:
-                    continue
-                if fresh.permissions_for(member).view_channel and fresh.permissions_for(member).send_messages:
-                    raise ValueError("Ticket could not be frozen")
-            await self.require_no_threads(fresh)
-            _,current=await history_snapshot(fresh)
-            if current!=snapshot:
-                raise ValueError("Ticket changed during archive")
-            destination=await self.private_archive_channel(guild)
-            filename=f"novus-ticket-{record.number}.zip"
-            counts={}
-            for message in messages:
-                if not message.author.bot:
-                    counts[message.author.id]=counts.get(message.author.id,0)+1
-            participants=[f"{count} message{'s' if count!=1 else ''} by <@{uid}>"
-                          for uid,count in sorted(counts.items(),key=lambda item:(-item[1],item[0]))]
-            listed=[]
-            for line in participants:
-                if len("\n".join([*listed,line]))>950:
-                    break
-                listed.append(line)
-            if len(listed)<len(participants):
-                listed.append(f"+{len(participants)-len(listed)} more in transcript")
-            embed=discord.Embed(title=f"Ticket #{record.number} | {fresh.name.removeprefix(str(record.number)+'-')}",
-                description=intro_title(record.kind),color=CYAN)
-            embed.add_field(name="Created by",value=f"<@{record.owner_id}> · <t:{int(fresh.created_at.timestamp())}:R>",inline=False)
-            embed.add_field(name="Closed by",value=f"<@{actor.id}> · <t:{int(discord.utils.utcnow().timestamp())}:R>",inline=False)
-            embed.add_field(name="Participants",value="\n".join(listed) or "No participant messages",inline=False)
-            if guild.icon:
-                embed.set_thumbnail(url=guild.icon.url)
-            receipt=await destination.send(embed=embed,file=discord.File(io.BytesIO(data),filename=filename),
-                view=ArchiveView(self,record.number,reopen=record.kind in REOPEN_KINDS),allowed_mentions=NO_MENTIONS)
-            destination=await self.private_archive_channel(guild)
-            verified=await destination.fetch_message(receipt.id)
-            if (verified.author.id!=guild.me.id or len(verified.attachments)!=1
-                    or verified.attachments[0].filename!=filename
-                    or digest(await verified.attachments[0].read())!=digest(data)):
-                raise ValueError("Archive delivery not verified")
-            await self.require_no_threads(fresh)
-            _,current=await history_snapshot(fresh)
-            if current!=snapshot:
-                raise ValueError("Ticket changed after archival")
-            if not await asyncio.to_thread(self.store.confirm_archive,record.number,channel.id,receipt.id,digest(data)):
-                raise ValueError("Archive receipt not recorded")
-            if not await asyncio.to_thread(self.store.deletion_allowed,record.number,channel.id):
-                raise ValueError("Deletion is not authorized")
-            await self.private_archive_channel(guild)
-            await self.require_no_threads(fresh)
-            _,current=await history_snapshot(fresh)
-            if current!=snapshot:
-                raise ValueError("Ticket changed before deletion")
-            await fresh.delete(reason=f"Verified native archive {receipt.id}")
-            try:
-                await guild.fetch_channel(channel.id)
-            except discord.NotFound:
-                pass
-            else:
-                raise ValueError("Channel deletion not confirmed")
-            if not await asyncio.to_thread(self.store.confirm_deleted,record.number,channel.id):
-                raise ValueError("Deletion receipt not recorded")
-            # Deleting the channel invalidates its interaction webhook.
-            # Confirm durable success in logs instead of attempting a reply in it.
-            logger.info("Native ticket archive and deletion verified number=%s channel=%s receipt=%s",
-                        record.number,channel.id,receipt.id)
+            if record.kind == "winnings":
+                raise ValueError("Winnings tickets must be closed through payout confirmation")
+            await self.archive_verified_ticket(record,actor,channel)
         except Exception:
             logger.exception("Native archive stopped; reconcile uncertain archive or deletion")
             try:
                 await interaction.followup.send("Archive or deletion could not be fully verified. Staff must reconcile before retrying.",ephemeral=True)
             except discord.NotFound:
                 logger.warning("Native archive status could not be delivered: interaction channel unavailable")
+
+    async def archive_verified_ticket(self,record,actor,channel):
+        guild=channel.guild
+        destination=await self.private_archive_channel(guild)
+        await self.require_no_threads(channel)
+        # Preflight the complete history before changing permissions.
+        messages,snapshot=await history_snapshot(channel)
+        data=await archive_bytes(record,messages,copy.deepcopy(snapshot),guild.filesize_limit)
+        if not await asyncio.to_thread(self.store.begin_archive,record.number,channel.id):
+            raise ValueError("Archive already in progress")
+        # Freeze ordinary participants and reviewer roles while retaining read access.
+        # Administrators bypass Discord overwrites; re-read history before deletion.
+        overwrites=channel.overwrites
+        for target,overwrite in overwrites.items():
+            if target.id!=guild.me.id:
+                overwrite.send_messages=False
+                overwrite.create_public_threads=False
+                overwrite.create_private_threads=False
+                overwrite.send_messages_in_threads=False
+                overwrite.add_reactions=False
+        await channel.edit(overwrites=overwrites,reason=f"Native ticket archive by {actor.id}")
+        fresh=await guild.fetch_channel(channel.id)
+        if parse_topic(fresh.topic,guild.id,fresh.category_id)!=(record.kind,record.owner_id):
+            raise ValueError("Ticket identity changed")
+        for member in guild.members:
+            if member.id in (guild.me.id,guild.owner_id) or member.guild_permissions.administrator:
+                continue
+            if fresh.permissions_for(member).view_channel and fresh.permissions_for(member).send_messages:
+                raise ValueError("Ticket could not be frozen")
+        await self.require_no_threads(fresh)
+        _,current=await history_snapshot(fresh)
+        if current!=snapshot:
+            raise ValueError("Ticket changed during archive")
+        destination=await self.private_archive_channel(guild)
+        filename=f"novus-ticket-{record.number}.zip"
+        counts={}
+        for message in messages:
+            if not message.author.bot:
+                counts[message.author.id]=counts.get(message.author.id,0)+1
+        participants=[f"{count} message{'s' if count!=1 else ''} by <@{uid}>"
+                      for uid,count in sorted(counts.items(),key=lambda item:(-item[1],item[0]))]
+        listed=[]
+        for line in participants:
+            if len("\n".join([*listed,line]))>950:
+                break
+            listed.append(line)
+        if len(listed)<len(participants):
+            listed.append(f"+{len(participants)-len(listed)} more in transcript")
+        embed=discord.Embed(title=f"Ticket #{record.number} | {fresh.name.removeprefix(str(record.number)+'-')}",
+            description=intro_title(record.kind),color=CYAN)
+        embed.add_field(name="Created by",value=f"<@{record.owner_id}> · <t:{int(fresh.created_at.timestamp())}:R>",inline=False)
+        embed.add_field(name="Closed by",value=f"<@{actor.id}> · <t:{int(discord.utils.utcnow().timestamp())}:R>",inline=False)
+        embed.add_field(name="Participants",value="\n".join(listed) or "No participant messages",inline=False)
+        if guild.icon:
+            embed.set_thumbnail(url=guild.icon.url)
+        receipt=await destination.send(embed=embed,file=discord.File(io.BytesIO(data),filename=filename),
+            view=ArchiveView(self,record.number,reopen=record.kind in REOPEN_KINDS),allowed_mentions=NO_MENTIONS)
+        destination=await self.private_archive_channel(guild)
+        verified=await destination.fetch_message(receipt.id)
+        if (verified.author.id!=guild.me.id or len(verified.attachments)!=1
+                or verified.attachments[0].filename!=filename
+                or digest(await verified.attachments[0].read())!=digest(data)):
+            raise ValueError("Archive delivery not verified")
+        await self.require_no_threads(fresh)
+        _,current=await history_snapshot(fresh)
+        if current!=snapshot:
+            raise ValueError("Ticket changed after archival")
+        if not await asyncio.to_thread(self.store.confirm_archive,record.number,channel.id,receipt.id,digest(data)):
+            raise ValueError("Archive receipt not recorded")
+        if not await asyncio.to_thread(self.store.deletion_allowed,record.number,channel.id):
+            raise ValueError("Deletion is not authorized")
+        await self.private_archive_channel(guild)
+        await self.require_no_threads(fresh)
+        _,current=await history_snapshot(fresh)
+        if current!=snapshot:
+            raise ValueError("Ticket changed before deletion")
+        await fresh.delete(reason=f"Verified native archive {receipt.id}")
+        try:
+            await guild.fetch_channel(channel.id)
+        except discord.NotFound:
+            pass
+        else:
+            raise ValueError("Channel deletion not confirmed")
+        if not await asyncio.to_thread(self.store.confirm_deleted,record.number,channel.id):
+            raise ValueError("Deletion receipt not recorded")
+        # Deleting the channel invalidates its interaction webhook.
+        # Confirm durable success in logs instead of attempting a reply in it.
+        logger.info("Native ticket archive and deletion verified number=%s channel=%s receipt=%s",
+                    record.number,channel.id,receipt.id)
+
 
     async def reopen_ticket(self,interaction):
         await interaction.response.defer(ephemeral=True,thinking=True)
