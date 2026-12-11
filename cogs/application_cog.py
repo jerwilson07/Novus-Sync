@@ -1333,7 +1333,7 @@ class ApplicationCog(commands.Cog):
         if channel.guild.icon:
             card.set_thumbnail(url=channel.guild.icon.url)
         else:
-            card.remove_thumbnail()
+            card.set_thumbnail(url=None)
         if submitted or approved:
             # Keep the meaningful approved/trial state, but remove the redundant
             # neutral submitted status; staff eligibility stays private and intact.
@@ -1646,7 +1646,7 @@ class ApplicationCog(commands.Cog):
                 if channel.guild.icon:
                     card.set_thumbnail(url=channel.guild.icon.url)
                 else:
-                    card.remove_thumbnail()
+                    card.set_thumbnail(url=None)
             view = ApplicationView(self, rsn, verified=bool(reviewer), approved=approved, submitted=bool(form_submission(channel.id,report_id)), separate_prompt=True, trial=bool(trial), graduation=trial["approval_pathway"] if graduation_ready(trial) else False, private_report_id=report_id)
             view.review_message=await interaction.followup.send(embed=card,view=view,ephemeral=True,wait=True,allowed_mentions=discord.AllowedMentions.none())
 
@@ -1966,7 +1966,7 @@ class ApplicationCog(commands.Cog):
             if self.uses_native_ticket_marker(message.channel):
                 for detail in embeds[1:]:
                     detail.color=discord.Color(CYAN)
-                    detail.remove_thumbnail()
+                    detail.set_thumbnail(url=None)
                     for i in reversed(range(len(detail.fields))):
                         if detail.fields[i].name=="Gear Screenshots":
                             detail.remove_field(i)
@@ -3367,7 +3367,7 @@ class ApplicationCog(commands.Cog):
                                 cards[0]=self.applicant_card(channel,private_eligibility(report),submitted=bool(len(cards)>1 or form_submission(cid,rid)),approved=bool(final_approval(cid,rid)))
                                 for detail in cards[1:]:
                                     detail.color=discord.Color(CYAN)
-                                    detail.remove_thumbnail()
+                                    detail.set_thumbnail(url=None)
                                     for i in reversed(range(len(detail.fields))):
                                         if detail.fields[i].name=="Gear Screenshots":
                                             detail.remove_field(i)
