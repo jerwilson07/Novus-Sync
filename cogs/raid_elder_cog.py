@@ -152,7 +152,7 @@ def overview(raid):
                     "Staff will review your application and, if selected, coordinate a trial teaching run. "
                     "You'll be evaluated on raid mechanics, role proficiency, communication and teaching ability.\n\n"
                     "You can review the full evaluation criteria and scoring below so you know what to expect.")
-    guide = "[Theatre of Blood / Hard Mode Guide](https://discord.com/channels/1532817291048124466/1545859377586511964)" if raid=="tob" else "[Novus raid guides](https://discord.com/channels/1532817291048124466/1558346492144656465)"
+    guide = "[Theatre of Blood / Hard Mode Guide](https://discord.com/channels/1532817291048124466/1545859377586511964)" if raid=="tob" else "[Chambers of Xeric / CM Guide](https://discord.com/channels/1532817291048124466/1537471262962491464) (work in progress)"
     e.add_field(name="Resources",value=guide,inline=False)
     e.set_footer(text=marker(raid))
     return e
