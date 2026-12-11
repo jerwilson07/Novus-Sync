@@ -1497,6 +1497,8 @@ class WOMBot(
                 )
                 and filename != "__init__.py"
                 and filename != "api_cog.py"
+                # Retired winner workflow test harnesses must not load in production.
+                and filename not in {"winner_test_claims.py", "winner_test_cog.py"}
                 # Imported by trial_progress_cog; not a standalone Discord cog.
                 and filename != "trial_reminder_actions.py"
             ):
@@ -1540,8 +1542,6 @@ class WOMBot(
             "rsn",
             "approve",
             "verificationreminder",
-            "winnertest",
-            "winnerbackendtest",
         }
         registered_commands = self.tree.get_commands()
         registered_names = {command.name for command in registered_commands}
