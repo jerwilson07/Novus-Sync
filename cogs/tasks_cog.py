@@ -1524,13 +1524,16 @@ class TasksCog(commands.Cog):
                     continue
                 alts = alts_by_member.get(discord_id, ())
                 spellings = {}
-                with sqlite3.connect("wom_multi.db") as conn:
+                conn = sqlite3.connect("wom_multi.db")
+                try:
                     for name, player_id in [(rsn, wom_id), *alts]:
                         entry = find_primary_wom_membership(name, player_id, memberships)
                         if entry is not None:
                             player = entry["player"]
                             spellings[player.get("id")] = resolve_rsn_spelling(
-                                conn.cursor(), guild.id, member.id, player, name)
+                                conn.cursor(), guild.id, member.id, player, name, read_only=True)
+                finally:
+                    conn.close()
                 status = await self._sync_nickname_only(
                     member, council_role, rsn, wom_id, memberships,
                     alts, spellings=spellings,
