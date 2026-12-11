@@ -103,7 +103,8 @@ def privacy_ok(channel,owner,kind,participants=()):
     guild=channel.guild
     if guild.me is None or not guild.chunked or channel.category_id!=TYPES[kind].category:
         return False
-    if channel.permissions_for(guild.default_role).view_channel:
+    if (channel.overwrites_for(guild.default_role).view_channel is not False
+            or channel.permissions_for(guild.default_role).view_channel):
         return False
     if not channel.permissions_for(owner).view_channel or not channel.permissions_for(owner).send_messages:
         return False
@@ -685,8 +686,7 @@ class NativeTicketCog(commands.Cog):
                 raise ValueError("Archive receipt invalid")
             owner=await guild.fetch_member(original.owner_id)
             category=await guild.fetch_channel(TYPES[original.kind].category)
-            if (owner.bot or not isinstance(category,discord.CategoryChannel)
-                    or category.permissions_for(guild.default_role).view_channel):
+            if owner.bot or not guild.chunked or not isinstance(category,discord.CategoryChannel):
                 raise ValueError("Owner or category unavailable")
             for existing in category.text_channels:
                 if owner in existing.overwrites and existing.permissions_for(owner).view_channel:
@@ -727,8 +727,9 @@ class NativeTicketCog(commands.Cog):
             category=await guild.fetch_channel(TYPES[kind].category)
             if owner.bot or not guild.chunked or not isinstance(category,discord.CategoryChannel):
                 raise ValueError("Pilot preflight failed")
-            if category.permissions_for(guild.default_role).view_channel:
-                raise ValueError("Category is not private")
+            # A category can be visible while its unsynced child tickets are private.
+            # Supply explicit overwrites atomically at creation; never inherit or
+            # change category permissions. Verify actual child visibility before posting.
             overwrites=ticket_overwrites(guild,owner,kind)
             # Do not create a native ticket while an existing ticket owned by
             # this user is visible in that category. Ambiguous legacy ownership
