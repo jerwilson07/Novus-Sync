@@ -190,7 +190,7 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(general.send.await_count,1)
             view=general.send.await_args.kwargs["view"]
             self.assertEqual([item.item.label for item in view.walk_children() if isinstance(item,w.discord.ui.DynamicItem)],
-                             ["Select Next Boss","Claim Winnings","Select Next Raid","Claim Winnings"])
+                             ["Select Next Boss","Claim Reward","Select Next Raid","Claim Reward"])
             for member in members.values():
                 member.send.assert_not_awaited()
             self.assertEqual(w.claim_row(123)["dm_state"],"sent")
