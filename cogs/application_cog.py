@@ -2485,6 +2485,8 @@ class ApplicationCog(commands.Cog):
                     file.close()
 
     async def open_trial_offer(self, interaction, *, report_id=None, parent=None):
+        if self.uses_native_ticket_marker(interaction.channel):
+            return await notice(interaction,False,"Native ticket pilot: real trial membership grants are disabled.",ephemeral=True)
         channel=interaction.channel
         if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.category_id!=CATEGORY or not is_staff(interaction.user):
             return await notice(interaction,False,"Only staff may offer trial membership.",ephemeral=True)
@@ -2499,6 +2501,9 @@ class ApplicationCog(commands.Cog):
         await notice(interaction,False,"Select a pathway to grant Trial Member access now. This starts the trial, not full membership. Gear verification stays unchanged.",view=TrialOfferChoice(self,interaction.user.id,row[2],interaction,parent=parent),ephemeral=True)
 
     async def complete_trial_offer(self,interaction,report_id,pathway):
+        if self.uses_native_ticket_marker(interaction.channel):
+            await notice(interaction,False,"Native ticket pilot: real trial membership grants are disabled.",ephemeral=True)
+            return False
         channel=interaction.channel
         if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.category_id!=CATEGORY or not is_staff(interaction.user) or pathway not in TRIAL_OFFER_PATHWAYS:
             await notice(interaction,False,"Only authorized staff may offer a trial.",ephemeral=True)
@@ -2779,6 +2784,8 @@ class ApplicationCog(commands.Cog):
             return confirmed,already,logged,delivery
 
     async def confirm_approval(self, interaction, *, report_id=None):
+        if self.uses_native_ticket_marker(interaction.channel):
+            return await notice(interaction,False,"Native ticket pilot: real membership grants are disabled.",ephemeral=True)
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user):
             await notice(interaction, False, "Only staff may approve applications.", ephemeral=True)
@@ -2804,6 +2811,8 @@ class ApplicationCog(commands.Cog):
         )
 
     async def complete_approval(self, interaction, message_id, pathway):
+        if self.uses_native_ticket_marker(interaction.channel):
+            return await notice(interaction,False,"Native ticket pilot: real membership grants are disabled.",ephemeral=True)
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user) or pathway not in ("standard","alternative","rpp","raidtrial"):
             await notice(interaction, False, "Only authorized staff may approve applications.", ephemeral=True)
@@ -3593,6 +3602,8 @@ class ApplicationCog(commands.Cog):
                 logger.exception("Application ticket recovery failed channel=%s", channel.id)
 
     async def notify_application_staff(self,channel,report_id):
+        if self.uses_native_ticket_marker(channel):
+            return
         """One notice per new application, after gear evidence and submission are saved."""
         try:
             if channel.id==TEST_CHANNEL or final_approval(channel.id,report_id) or trial_offer(channel.id,report_id):
