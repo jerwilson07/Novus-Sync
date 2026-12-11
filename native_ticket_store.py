@@ -33,6 +33,10 @@ class TicketStore:
                 state TEXT NOT NULL CHECK(state IN ('adding','active','removing')),
                 PRIMARY KEY(number,member_id)
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_reopens_v1 (
+                previous_number INTEGER PRIMARY KEY,
+                new_number INTEGER UNIQUE NOT NULL
+            )""")
 
     @contextmanager
     def transaction(self):
@@ -131,3 +135,29 @@ class TicketStore:
             if add:
                 return db.execute("UPDATE native_ticket_participants_v1 SET state='active' WHERE number=? AND member_id=? AND state='adding'",(number,member_id)).rowcount==1
             return db.execute("DELETE FROM native_ticket_participants_v1 WHERE number=? AND member_id=? AND state='removing'",(number,member_id)).rowcount==1
+
+
+    def by_transcript(self, transcript_id):
+        with self.transaction() as db:
+            row=db.execute("SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE transcript_id=?",(transcript_id,)).fetchone()
+            return TicketRecord(*row) if row else None
+
+    def reserve_reopen(self, previous_number, transcript_id):
+        """Create a linked successor exactly once, only for a confirmed deletion.
+        The archived row and attachment receipt are never overwritten.
+        """
+        with self.transaction() as db:
+            row=db.execute("SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE number=? AND transcript_id=? AND state='deleted'",(previous_number,transcript_id)).fetchone()
+            if not row:
+                raise ValueError("Original ticket is not confirmed deleted")
+            original=TicketRecord(*row)
+            linked=db.execute("SELECT new_number FROM native_ticket_reopens_v1 WHERE previous_number=?",(previous_number,)).fetchone()
+            if linked:
+                existing=db.execute("SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE number=?",(linked[0],)).fetchone()
+                return TicketRecord(*existing),False
+            active=db.execute("SELECT 1 FROM native_tickets_v1 WHERE kind=? AND owner_id=? AND state!='deleted'",(original.kind,original.owner_id)).fetchone()
+            if active:
+                raise ValueError("An active ticket already exists")
+            cur=db.execute("INSERT INTO native_tickets_v1(kind,owner_id,state) VALUES (?,?,'creating')",(original.kind,original.owner_id))
+            db.execute("INSERT INTO native_ticket_reopens_v1 VALUES (?,?)",(previous_number,cur.lastrowid))
+            return TicketRecord(cur.lastrowid,original.kind,original.owner_id,None,"creating",None),True
