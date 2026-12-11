@@ -23,6 +23,7 @@ from native_ticket_policy import (
     STAFF_IDS, ROLE_IDS, ACADEMY_PROMPTS, ELDER_PROMPTS, panel_channel,
     panel_options, reviewer_roles, channel_name, ticket_topic, parse_topic,
     validate_answers, intro_color, TRANSCRIPT_CHANNEL, primary_ticket_name, raid_guide_link,
+    panel_for_kind, public_panel_authorized, opening_ping_roles,
 )
 from novus_logging import notice, start_logged_task, _dismiss_private
 from native_ticket_store import TicketStore
@@ -279,6 +280,11 @@ class NativeTicketCog(commands.Cog):
         self.owner_id=owner_id
         self.panel_ids=panel_ids
         self.pilot_channel_id=pilot_channel_id
+        # Public creation is a separate explicit gate; never infer it from
+        # pilot activation, a panel title, or a channel topic.
+        self.public_enabled=os.environ.get("NATIVE_TICKET_PUBLIC_ENABLED")=="true"
+        self.public_grants_enabled=os.environ.get("NATIVE_TICKET_PUBLIC_GRANTS_ENABLED")=="true"
+        self.public_panels=store.public_panels()
         self.panel_lock=asyncio.Lock()
         self.store=store
         self.views=[]
@@ -308,17 +314,69 @@ class NativeTicketCog(commands.Cog):
             view=PanelView(self,panel)
             self.bot.add_view(view,message_id=message_id)
             self.views.append(view)
+        if self.public_enabled:
+            for panel,(channel_id,message_id) in self.public_panels.items():
+                if channel_id!=panel_channel(panel):
+                    raise ValueError("Public panel binding has wrong destination")
+                view=PanelView(self,panel)
+                self.bot.add_view(view,message_id=message_id)
+                self.views.append(view)
     async def cog_unload(self):
         for view in self.views:
             view.stop()
         if self.viewer_runner:
             await self.viewer_runner.cleanup()
+    def is_pilot_request(self,interaction,kind,message_id):
+        return (kind in PILOT_KINDS and interaction.guild_id==GUILD_ID
+                and interaction.user.id==self.owner_id
+                and interaction.channel_id==self.pilot_channel_id
+                and self.panel_ids.get(panel_for_kind(kind))==message_id)
+
     def authorized(self,interaction,kind,message_id):
-        if kind not in PILOT_KINDS or interaction.guild_id!=GUILD_ID or interaction.user.id!=self.owner_id:
+        if self.is_pilot_request(interaction,kind,message_id):
+            return True
+        member=interaction.user
+        channel=interaction.channel
+        return (isinstance(member,discord.Member) and isinstance(channel,discord.TextChannel)
+                and public_panel_authorized(kind,interaction.guild_id,channel.id,message_id,self.public_panels,
+                    enabled=self.public_enabled,bot=member.bot,can_view=channel.permissions_for(member).view_channel,
+                    role_ids={role.id for role in member.roles}))
+
+    async def record_in_scope(self,record):
+        if not record:
             return False
-        panel="academy" if kind in RAIDS else "general" if kind in GENERAL_OPTIONS else kind
-        return (self.panel_ids.get(panel)==message_id and
-                interaction.channel_id==self.pilot_channel_id)
+        return record.owner_id==self.owner_id or await asyncio.to_thread(self.store.is_public_ticket,record.number)
+
+    async def production_ticket_owner(self,channel,kind):
+        # A verified persisted production-origin ticket, never a pilot or
+        # topic-only match, is required before any real role mutation.
+        if not self.public_grants_enabled:
+            return None
+        owner=await self.verified_owner(channel,kind)
+        if not owner:
+            return None
+        record=await asyncio.to_thread(self.store.by_channel,channel.id)
+        if not record or record.state!="open" or record.kind!=kind or record.owner_id!=owner.id:
+            return None
+        return owner if await asyncio.to_thread(self.store.is_public_ticket,record.number) else None
+
+    async def public_request_owner(self,guild,interaction,kind,message_id):
+        if not self.public_enabled or not guild or guild.id!=GUILD_ID or not guild.chunked:
+            raise ValueError("Public creation is disabled")
+        panel=panel_for_kind(kind)
+        channel=await guild.fetch_channel(panel_channel(panel))
+        owner=await guild.fetch_member(interaction.user.id)
+        if (not isinstance(channel,discord.TextChannel) or interaction.channel_id!=channel.id
+                or not public_panel_authorized(kind,guild.id,channel.id,message_id,self.public_panels,
+                    enabled=self.public_enabled,bot=owner.bot,can_view=channel.permissions_for(owner).view_channel,
+                    role_ids={role.id for role in owner.roles})):
+            raise ValueError("Public panel access not verified")
+        message=await channel.fetch_message(message_id)
+        if (message.author.id!=guild.me.id or message.webhook_id
+                or not any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" and not getattr(c,"disabled",True)
+                           for row in message.components for c in row.children)):
+            raise ValueError("Public panel identity not verified")
+        return owner
 
     async def private_pilot_channel(self,guild):
         if guild.id!=GUILD_ID or not guild.chunked:
@@ -472,7 +530,7 @@ class NativeTicketCog(commands.Cog):
             return None
         try:
             record=await asyncio.to_thread(self.store.by_channel,channel.id)
-            if not record or record.kind!=kind or record.state!="open" or record.owner_id!=self.owner_id:
+            if not record or record.kind!=kind or record.state!="open" or not await self.record_in_scope(record):
                 return None
             fresh=await channel.guild.fetch_channel(channel.id)
             owner=await fresh.guild.fetch_member(record.owner_id)
@@ -504,7 +562,7 @@ class NativeTicketCog(commands.Cog):
         if guild is None or guild.id!=GUILD_ID:
             raise ValueError("Not a Novus ticket")
         record=await asyncio.to_thread(self.store.by_channel,interaction.channel_id)
-        if not record or record.state!="open" or record.owner_id!=self.owner_id:
+        if not record or record.state!="open" or not await self.record_in_scope(record):
             raise ValueError("Not an open native pilot ticket")
         actor=await guild.fetch_member(interaction.user.id)
         channel=await guild.fetch_channel(record.channel_id)
@@ -755,11 +813,11 @@ class NativeTicketCog(commands.Cog):
             archive=await self.private_archive_channel(guild)
             message_id=getattr(interaction.message,"id",None)
             original=await asyncio.to_thread(self.store.by_transcript,message_id)
-            if original and original.state=="deleted" and original.owner_id==self.owner_id and original.kind not in REOPEN_KINDS:
+            if original and original.state=="deleted" and await self.record_in_scope(original) and original.kind not in REOPEN_KINDS:
                 await interaction.followup.send("This ticket type does not support reopening during the pilot.",ephemeral=True)
                 return
             if (not original or original.state!="deleted" or original.kind not in REOPEN_KINDS
-                    or original.owner_id!=self.owner_id):
+                    or not await self.record_in_scope(original)):
                 raise ValueError("No verified deleted pilot ticket")
             receipt=await archive.fetch_message(message_id)
             if (receipt.author.id!=guild.me.id or len(receipt.attachments)!=1
@@ -803,8 +861,12 @@ class NativeTicketCog(commands.Cog):
         await interaction.response.defer(ephemeral=True,thinking=True)
         guild=interaction.guild
         try:
-            await self.private_pilot_channel(guild)
-            owner=await guild.fetch_member(interaction.user.id)
+            public=not self.is_pilot_request(interaction,kind,message_id)
+            if public:
+                owner=await self.public_request_owner(guild,interaction,kind,message_id)
+            else:
+                await self.private_pilot_channel(guild)
+                owner=await guild.fetch_member(interaction.user.id)
             category=await guild.fetch_channel(TYPES[kind].category)
             if owner.bot or not guild.chunked or not isinstance(category,discord.CategoryChannel):
                 raise ValueError("Pilot preflight failed")
@@ -819,7 +881,7 @@ class NativeTicketCog(commands.Cog):
                 if existing.permissions_for(owner).view_channel and owner in existing.overwrites:
                     await interaction.followup.send("An existing ticket needs to be reviewed first.",ephemeral=True)
                     return
-            record,created=await asyncio.to_thread(self.store.reserve,kind,owner.id)
+            record,created=await asyncio.to_thread(self.store.reserve,kind,owner.id,public=public)
             if not created:
                 await interaction.followup.send("A request already exists or is pending reconciliation.",ephemeral=True)
                 return
@@ -833,13 +895,21 @@ class NativeTicketCog(commands.Cog):
                 raise ValueError("Created channel privacy could not be verified")
             if not await asyncio.to_thread(self.store.opened,record.number,channel.id):
                 raise ValueError("Ticket state could not be recorded")
-            # Test observations only. No role pings during the isolated pilot.
+            # Ping only the intended roles, once, on actual production creation.
             embed=intro_embed(kind,answers)
             if kind=="pvm-diary":
                 # Apex checks this actual Sync-authored opening message, not
                 # a user-provided topic or impersonated legacy ticket.
                 embed.add_field(name="Applicant",value=f"<@{owner.id}>",inline=False)
-            await channel.send(embed=embed,view=TicketControlView(self,kind),allowed_mentions=NO_MENTIONS)
+            role_ids=opening_ping_roles(kind,public=public)
+            roles=[guild.get_role(rid) for rid in sorted(role_ids)]
+            if any(role is None for role in roles):
+                raise ValueError("Required notification role unavailable")
+            if roles and any(not role.mentionable for role in roles) and not channel.permissions_for(guild.me).mention_everyone:
+                raise ValueError("Bot cannot notify configured roles")
+            await channel.send(content=" ".join(role.mention for role in roles) or None,
+                embed=embed,view=TicketControlView(self,kind),
+                allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False,replied_user=False) if roles else NO_MENTIONS)
             if kind=="application":
                 adapter=self.bot.get_cog("ApplicationCog")
                 if adapter:
