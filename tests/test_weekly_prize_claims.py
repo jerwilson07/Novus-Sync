@@ -27,6 +27,19 @@ class WinnerClaimsTests(unittest.TestCase):
                           {"embeds":[SimpleNamespace(title="Nex BOTW has started!",url="https://wiseoldman.net/competitions/123")]}):
             self.assertEqual(w.ended_notice_ids(SimpleNamespace(**(vars(message)|overrides)),now),{})
 
+    def test_reward_claim_opening_card_and_scoped_notifications(self):
+        row = dict(kind="ROTW",title="TFA~ ROTW",gain=57,competition_id=123)
+        card = w.reward_claim_card(row,"<@55>")
+        self.assertIn("<:pb1:1572259759548272752>",card.title)
+        self.assertIn("**TFA**",card.description)
+        self.assertIn("**57 KC gained**",card.description)
+        self.assertIn("Staff will coordinate reward delivery here.",card.description)
+        roles = {rid:SimpleNamespace(id=rid,mentionable=True) for rid in w.REWARD_PING_STAFF}
+        guild = SimpleNamespace(me=object(),get_role=roles.get)
+        blocked = min(roles)
+        channel = SimpleNamespace(permissions_for=lambda role: SimpleNamespace(view_channel=getattr(role,"id",None)!=blocked,mention_everyone=False))
+        self.assertEqual({r.id for r in w.reward_notification_roles(guild,channel)},set(roles)-{blocked})
+
     def test_classification(self):
         row = {"groupId":w.GROUP,"type":"classic","title":"Maggot King - BOTW"}
         self.assertEqual(w.kind(row),"BOTW")

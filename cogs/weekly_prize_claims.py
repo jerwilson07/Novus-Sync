@@ -39,6 +39,23 @@ PLANNING_STAFF = STAFF_IDS | {ROLE_IDS["event coordinator"], ROLE_IDS["raid elde
 
 
 
+REWARD_PING_STAFF = frozenset(ROLE_IDS[n] for n in ("council", "moderator", "trial moderator"))
+
+def reward_claim_card(row, mention):
+    activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
+    activity = discord.utils.escape_markdown(discord.utils.escape_mentions(activity or row["title"]))
+    return discord.Embed(title=f"<:pb1:1572259759548272752> {row['kind']} | Competition Rewards", color=0xC5A059,
+        description=f"{mention} · **{activity}**\n"
+                    f"<:pb1:1572259759548272752> 1st place · **{row['gain']:,} KC gained**\n\n"
+                    "Staff will coordinate reward delivery here.\n\n"
+                    f"[View WOM standings]({BASE}{row['competition_id']})")
+
+def reward_notification_roles(guild, channel):
+    perms = channel.permissions_for(guild.me)
+    roles = [guild.get_role(rid) for rid in sorted(REWARD_PING_STAFF)]
+    return [role for role in roles if role is not None and channel.permissions_for(role).view_channel
+            and (role.mentionable or perms.mention_everyone)]
+
 def flag(name):
     return os.getenv(name, "").lower() == "true"
 
@@ -922,14 +939,16 @@ class WeeklyPrizeClaims(commands.Cog):
                 with sqlite3.connect(DB,timeout=15) as c:
                     c.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=? WHERE competition_id=?",
                               (channel.id,cid))
-                embed = discord.Embed(title=f"{row['kind']} | Competition Rewards",color=0xC5A059,
-                    description=f"{member.mention} · **{row['title'].rstrip('~ ').strip()}**\n"
-                                f"🏆 1st place · **{row['gain']:,} KC gained**\n\n"
-                                f"[View WOM standings]({BASE}{cid})")
-
+                embed = reward_claim_card(row, member.mention)
                 payout_view = discord.ui.View(timeout=None)
                 payout_view.add_item(PayoutButton(cid))
-                await channel.send(embed=embed,view=payout_view,allowed_mentions=discord.AllowedMentions.none())
+                # Match native ticket opening notifications without widening access.
+                roles = reward_notification_roles(guild, channel)
+                if len(roles) != len(REWARD_PING_STAFF):
+                    log.warning("Weekly reward staff notification partially unavailable competition=%s",cid)
+                await channel.send(content=" ".join(role.mention for role in roles) or None,
+                    embed=embed,view=payout_view,
+                    allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False,replied_user=False))
                 await interaction.followup.send(f"Your reward claim: {channel.mention}",ephemeral=True)
                 await self.refresh_announcement(guild, cid)
             except Exception:
