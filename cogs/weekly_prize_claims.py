@@ -24,6 +24,7 @@ GROUP = 25802
 CATEGORY = 1532957347507601419
 EVENTS_CHANNEL_ID = 1541481139204784208
 PLANNING_CHANNEL_ID = 1532825814679289996
+HOKAGE_ID = 496478768462954497
 API = "https://api.wiseoldman.net/v2"
 BASE = "https://wiseoldman.net/competitions/"
 UTC = dt.timezone.utc
@@ -724,11 +725,15 @@ class WeeklyPrizeClaims(commands.Cog):
                     await interaction.followup.send("Your selection is already recorded.",ephemeral=True)
                     return
                 name = metric.replace("_"," ").title()
-                card = discord.Embed(title=f"Next {row['kind']} | {name}",color=0xC5A059,
+                card = discord.Embed(title=f"Next {row['kind']} | {name}",color=0x4CADD0,
                     description=f"Selected by {member.mention}")
                 card.url = f"{BASE}{cid}"
-                message = await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+                recipient = await guild.fetch_member(HOKAGE_ID)
+                if not channel.permissions_for(recipient).view_channel:
+                    raise ValueError("Hokage cannot view event planning")
+                message = await channel.send(content=f"<@{HOKAGE_ID}> Please create the upcoming WOM competition.",embed=card,allowed_mentions=discord.AllowedMentions(users=[recipient],roles=False,everyone=False,replied_user=False))
                 selection_posted(cid,message.id)
+                log.info("Weekly selection handoff delivered competition=%s message=%s recipient=%s",cid,message.id,HOKAGE_ID)
                 await self.refresh_announcement(guild, cid)
                 await interaction.edit_original_response(content=f"Confirmed: **{name}**.",view=None)
                 await asyncio.sleep(5)
