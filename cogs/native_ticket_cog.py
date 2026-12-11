@@ -28,6 +28,7 @@ from native_ticket_policy import (
 )
 from novus_logging import notice, start_logged_task, _dismiss_private
 from native_ticket_store import TicketStore
+from novus_roles import MOD_CHAT_ID
 from native_ticket_archive import history_snapshot, archive_bytes, digest
 
 logger=logging.getLogger("WOMBot")
@@ -309,6 +310,8 @@ class NativeTicketCog(commands.Cog):
         self.owner_id=owner_id
         self.panel_ids=panel_ids
         self.pilot_channel_id=pilot_channel_id
+        self.production=not bool(pilot_channel_id)
+        self.release_channel_id=MOD_CHAT_ID
         # Public creation is a separate explicit gate; never infer it from
         # pilot activation, a panel title, or a channel topic.
         self.public_enabled=os.environ.get("NATIVE_TICKET_PUBLIC_ENABLED")=="true"
@@ -561,6 +564,27 @@ class NativeTicketCog(commands.Cog):
             except Exception:
                 logger.exception("Native ticket pilot publication withheld")
                 await interaction.followup.send("Pilot panel publication could not be verified; check private channel and logs.",ephemeral=True)
+    async def private_release_channel(self,guild,actor):
+        if not guild or guild.id!=GUILD_ID or not guild.chunked or not guild.me:
+            raise ValueError("Full guild membership unavailable")
+        if not is_staff(actor):
+            raise ValueError("Release staff authorization unavailable")
+        channel=await guild.fetch_channel(self.release_channel_id)
+        if (not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID
+                or channel.permissions_for(guild.default_role).view_channel
+                or not channel.permissions_for(actor).view_channel):
+            raise ValueError("Private staff release channel required")
+        for member in guild.members:
+            if member.id in (guild.me.id,guild.owner_id) or member.guild_permissions.administrator:
+                continue
+            if channel.permissions_for(member).view_channel and not is_staff(member):
+                raise ValueError("Release channel is visible outside staff")
+        return channel
+
+    def release_request_allowed(self,interaction,confirm):
+        return (interaction.guild_id==GUILD_ID and interaction.channel_id==self.release_channel_id
+                and is_staff(interaction.user) and (self.production or not confirm))
+
     async def public_release_preflight(self,guild):
         if not guild or guild.id!=GUILD_ID or not guild.chunked or not guild.me:
             raise ValueError("Full Novus guild membership unavailable")
@@ -604,7 +628,7 @@ class NativeTicketCog(commands.Cog):
     @app_commands.guild_only()
     @app_commands.describe(confirm="False checks readiness only. True publishes after all release gates are enabled.")
     async def publish_public_panels(self,interaction:discord.Interaction,confirm:bool=False):
-        if interaction.guild_id!=GUILD_ID or interaction.channel_id!=self.pilot_channel_id or not is_staff(interaction.user):
+        if not self.release_request_allowed(interaction,confirm):
             return await interaction.response.send_message("Private release staff only.",ephemeral=True)
         await interaction.response.defer(ephemeral=True,thinking=True)
         async with self.panel_lock:
@@ -613,12 +637,14 @@ class NativeTicketCog(commands.Cog):
                 actor=await guild.fetch_member(interaction.user.id)
                 if not is_staff(actor):
                     raise ValueError("Staff authorization unavailable")
-                await self.private_pilot_channel(guild)
+                await self.private_release_channel(guild,actor)
                 targets=await self.public_release_preflight(guild)
                 if not confirm:
                     return await interaction.followup.send("Public destinations, artwork and bot permissions passed preflight. No panels published or changed.",ephemeral=True)
                 if not (self.public_enabled and self.public_grants_enabled and os.environ.get("NATIVE_TICKET_PUBLIC_PUBLISH_ENABLED")=="true"):
                     raise ValueError("Public publication gates are disabled")
+                if not self.production:
+                    raise ValueError("Pilot store cannot publish public panels")
                 for panel,(channel,embed) in targets.items():
                     def matches(message):
                         return (message.author.id==guild.me.id and not message.webhook_id

@@ -247,3 +247,27 @@ class StoreTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+class ReleaseAuthorizationTests(unittest.TestCase):
+    def test_production_release_does_not_depend_on_pilot_channel(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from cogs import native_ticket_cog as cog
+        from novus_roles import MOD_CHAT_ID
+        with tempfile.TemporaryDirectory() as directory:
+            store=TicketStore(Path(directory)/"native.db")
+            prod=cog.NativeTicketCog(None,0,{},store,0)
+            pilot=cog.NativeTicketCog(None,OWNER,{},store,CHANNEL)
+            interaction=SimpleNamespace(guild_id=GUILD_ID,channel_id=MOD_CHAT_ID,user=object())
+            with patch.object(cog,"is_staff",return_value=True):
+                self.assertTrue(prod.release_request_allowed(interaction,True))
+                self.assertTrue(pilot.release_request_allowed(interaction,False))
+                self.assertFalse(pilot.release_request_allowed(interaction,True))
+                interaction.channel_id=CHANNEL
+                self.assertFalse(prod.release_request_allowed(interaction,True))
+                interaction.channel_id=MOD_CHAT_ID
+                interaction.guild_id=1
+                self.assertFalse(prod.release_request_allowed(interaction,True))
+            interaction.guild_id=GUILD_ID
+            with patch.object(cog,"is_staff",return_value=False):
+                self.assertFalse(prod.release_request_allowed(interaction,False))
