@@ -197,6 +197,7 @@ def winner_view(boss, raid, standings=None, number=None):
     view = discord.ui.LayoutView(timeout=None)
     container = discord.ui.Container(accent_colour=0x4CADD0)
     container.add_item(discord.ui.TextDisplay(f"## {card.title}"))
+    container.add_item(discord.ui.TextDisplay("First-place winners: claim your reward and select next week\'s activity below."))
     for row, field in zip((boss, raid), card.fields):
         container.add_item(discord.ui.Separator())
         container.add_item(discord.ui.TextDisplay(f"### {field.name}\n{field.value}"))

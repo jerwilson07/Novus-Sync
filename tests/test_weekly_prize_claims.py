@@ -250,5 +250,6 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             layout = edited.await_args.kwargs["view"]
             self.assertIsInstance(layout,w.discord.ui.LayoutView)
             self.assertEqual(layout.children[0].children[0].content,"## Weekly Winners #1")
+            self.assertEqual(layout.children[0].children[1].content,"First-place winners: claim your reward and select next week\'s activity below.")
             buttons = [item.item for item in layout.walk_children() if isinstance(item,w.discord.ui.DynamicItem)]
             self.assertEqual([b.disabled for b in buttons],[False,True,True,False])
