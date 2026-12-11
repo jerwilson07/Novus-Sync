@@ -338,19 +338,23 @@ class WinnerTestClaims(commands.Cog):
         channel = await guild.fetch_channel(GENERAL_CHAT_ID)
         if channel.category_id != CATEGORY or channel.permissions_for(guild.default_role).view_channel:
             raise RuntimeError("Test channel privacy check failed")
+        log.info("WINNER_BACKEND_TEST_READY")
+
+    @discord.app_commands.command(name="winnerbackendtest",description="Run isolated persistent winner workflow test")
+    async def backend_test(self, interaction: discord.Interaction):
+        if interaction.guild_id != GUILD or interaction.channel_id != GENERAL_CHAT_ID or interaction.user.id != 534469721802670093:
+            await interaction.response.send_message("Test restricted.",ephemeral=True)
+            return
+        await self.planning_channel(interaction.guild)
         now = dt.datetime.now(UTC)
-        for cid, category, title in [(900000009,"BOTW","Phantom Muspah"),(900000010,"ROTW","TFA")]:
-            save_observation(cid,category,title,now,(100,1,"Vecs"),member.id,now)
-            if not update_state(cid,"dm_state","pending","sending"):
-                continue
-            view = discord.ui.View(timeout=None)
-            view.add_item(SelectButton(category,cid))
-            view.add_item(ClaimButton(cid))
-            card = discord.Embed(title="Congratulations, Vecs!",description=f"**TEST ONLY | {category}: {title}**\n1st place · 100 simulated KC",color=0xC5A059)
-            await member.send(embed=card,view=view)
-            update_state(cid,"dm_state","sending","sent")
-            await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
-            log.info("WINNER_TEST_DM_SENT %s",category)
+        cid = int(interaction.id)
+        save_observation(cid,"BOTW","TEST Phantom Muspah",now,(100,1,"Vecs"),interaction.user.id,now)
+        update_state(cid,"dm_state","pending","sent")
+        view = discord.ui.View(timeout=None)
+        view.add_item(SelectButton("BOTW",cid))
+        view.add_item(ClaimButton(cid))
+        await interaction.response.send_message("**TEST ONLY | Persistent backend test**",view=view,allowed_mentions=discord.AllowedMentions.none())
+        log.info("WINNER_BACKEND_TEST_POSTED cid=%s",cid)
 
     def cog_unload(self):
         self.scan.cancel()
@@ -653,6 +657,7 @@ class WinnerTestClaims(commands.Cog):
                 card.set_footer(text="TEST ONLY")
                 message = await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
                 selection_posted(cid,message.id)
+                log.info("WINNER_BACKEND_TEST_SELECTION_VERIFIED cid=%s message=%s",cid,message.id)
                 await interaction.edit_original_response(content=f"Confirmed: **{name}**.",view=None)
                 await asyncio.sleep(5)
                 await interaction.delete_original_response()
@@ -690,10 +695,27 @@ class WinnerTestClaims(commands.Cog):
             if not update_state(cid,"ticket_state","none","creating"):
                 await interaction.followup.send("Already claimed.",ephemeral=True,delete_after=5)
                 return
-            await channel.send(embed=discord.Embed(title=f"{row['kind']} | Winnings Claimed",description="Vecs · Simulated claim recorded. No payout.",color=0xC5A059).set_footer(text="TEST ONLY"))
-            with sqlite3.connect(DB,timeout=15) as c:
-                c.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=? WHERE competition_id=?",(channel.id,cid))
-            await interaction.followup.send(f"Test claim recorded in {channel.mention}.",ephemeral=True,delete_after=5)
+            try:
+                me = guild.me
+                perms = {guild.default_role:discord.PermissionOverwrite(view_channel=False),
+                         member:discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True),
+                         me:discord.PermissionOverwrite(view_channel=True,send_messages=True,manage_channels=True,read_message_history=True)}
+                for rid in STAFF_IDS:
+                    role = guild.get_role(rid)
+                    if role is not None:
+                        perms[role] = discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True)
+                ticket = await guild.create_text_channel(f"test-winnings-{cid}",category=category,overwrites=perms,topic=f"TEST ONLY {cid}")
+                ticket = await guild.fetch_channel(ticket.id)
+                if not private_ticket(ticket,member):
+                    raise RuntimeError("Test ticket privacy verification failed")
+                await ticket.send("**TEST ONLY** · No payout authorized.")
+                with sqlite3.connect(DB,timeout=15) as c:
+                    c.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=? WHERE competition_id=?",(ticket.id,cid))
+                log.info("WINNER_BACKEND_TEST_TICKET_VERIFIED cid=%s channel=%s",cid,ticket.id)
+                await interaction.followup.send(f"Test ticket: {ticket.mention}",ephemeral=True)
+            except Exception:
+                log.exception("WINNER_BACKEND_TEST_TICKET_FAILED cid=%s",cid)
+                await interaction.followup.send("Test ticket failed; staff review required.",ephemeral=True)
 
 async def setup(bot):
     await bot.add_cog(WinnerTestClaims(bot))
