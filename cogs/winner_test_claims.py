@@ -602,7 +602,7 @@ class WinnerTestClaims(commands.Cog):
             metrics = await self.available_metrics(row)
             await interaction.followup.send("Choose next week's activity. Your selection is final.",view=TestActivityPicker(self,cid,metrics),ephemeral=True)
         except Exception:
-            await interaction.followup.send("Could not load activities.",ephemeral=True,delete_after=5)
+            await interaction.followup.send("Could not load activities.",ephemeral=True)
 
     async def available_metrics(self, row):
         player = await self.get("/players/Vecs")
@@ -613,17 +613,17 @@ class WinnerTestClaims(commands.Cog):
         try:
             row = self.authorized_selection(interaction,cid)
             if row is None or selection_row(cid):
-                await interaction.followup.send("Selection unavailable or already recorded.",ephemeral=True,delete_after=5)
+                await interaction.followup.send("Selection unavailable or already recorded.",ephemeral=True)
                 return
             metric = resolve_metric(value, await self.available_metrics(row))
             if not metric:
-                await interaction.followup.send("That activity is not eligible. Use the WOM activity name and try again.",ephemeral=True,delete_after=5)
+                await interaction.followup.send("That activity is not eligible. Use the WOM activity name and try again.",ephemeral=True)
                 return
             name = metric.replace("_"," ").title()
             await interaction.followup.send(f"Select **{name}** for next week?",view=ConfirmSelection(self,cid,metric,row["discord_id"]),ephemeral=True)
         except Exception:
             log.exception("Weekly selection validation failed competition=%s",cid)
-            await interaction.followup.send("Could not verify the activity. Try again or contact staff.",ephemeral=True,delete_after=5)
+            await interaction.followup.send("Could not verify the activity. Try again or contact staff.",ephemeral=True)
 
     async def planning_channel(self, guild):
         channel = await guild.fetch_channel(GENERAL_CHAT_ID)
@@ -637,7 +637,7 @@ class WinnerTestClaims(commands.Cog):
             try:
                 row = self.authorized_selection(interaction,cid)
                 if row is None or selection_row(cid):
-                    await interaction.followup.send("Selection unavailable or already recorded.",ephemeral=True,delete_after=5)
+                    await interaction.followup.send("Selection unavailable or already recorded.",ephemeral=True)
                     return
                 guild = self.bot.get_guild(GUILD)
                 if guild is None:
@@ -649,7 +649,7 @@ class WinnerTestClaims(commands.Cog):
                     raise ValueError("Activity no longer eligible")
                 channel = await self.planning_channel(guild)
                 if not reserve_selection(cid,row["discord_id"],metric,dt.datetime.now(UTC)):
-                    await interaction.followup.send("Your selection is already recorded.",ephemeral=True,delete_after=5)
+                    await interaction.followup.send("Your selection is already recorded.",ephemeral=True)
                     return
                 name = metric.replace("_"," ").title()
                 card = discord.Embed(title=f"Next {row['kind']} | {name}",color=0xC5A059,
@@ -663,37 +663,37 @@ class WinnerTestClaims(commands.Cog):
                 await interaction.delete_original_response()
             except Exception:
                 log.exception("Weekly selection confirmation failed competition=%s",cid)
-                await interaction.followup.send("Could not confirm delivery. Contact staff before submitting again.",ephemeral=True,delete_after=5)
+                await interaction.followup.send("Could not confirm delivery. Contact staff before submitting again.",ephemeral=True)
 
     async def claim(self, interaction, cid):
         await interaction.response.defer(ephemeral=True)
         async with self.lock:
             row = claim_row(cid)
             if flag("WOM_WINNER_PREFLIGHT_ONLY") or not flag("WOM_WINNER_CLAIMS_ENABLED") or not flag("WOM_WINNER_CLAIMS_WRITE") or row is None or row["discord_id"] != interaction.user.id or row["dm_state"] not in ("sending","sent"):
-                await interaction.followup.send("This prize claim is unavailable or does not belong to you.",ephemeral=True,delete_after=5)
+                await interaction.followup.send("This prize claim is unavailable or does not belong to you.",ephemeral=True)
                 return
             if row["ticket_state"] != "none":
                 link = f"https://discord.com/channels/{GUILD}/{row['ticket_id']}" if row["ticket_id"] else ""
-                await interaction.followup.send("A claim is already recorded. "+(link or "Contact staff if you need help."),ephemeral=True,delete_after=5)
+                await interaction.followup.send("A claim is already recorded. "+(link or "Contact staff if you need help."),ephemeral=True)
                 return
             guild = self.bot.get_guild(GUILD)
             if guild is None:
-                await interaction.followup.send("Server unavailable. Please contact staff.",ephemeral=True,delete_after=5)
+                await interaction.followup.send("Server unavailable. Please contact staff.",ephemeral=True)
                 return
             category = await guild.fetch_channel(CATEGORY)
             if not isinstance(category,discord.CategoryChannel) or category.guild.id != GUILD:
-                await interaction.followup.send("Ticket category unavailable. Please contact staff.",ephemeral=True,delete_after=5)
+                await interaction.followup.send("Ticket category unavailable. Please contact staff.",ephemeral=True)
                 return
             member = await guild.fetch_member(interaction.user.id)
             if not has_novus_member_role(member) or linked_discord_id(row["player_id"]) != member.id:
-                await interaction.followup.send("Your clan membership or account link needs staff verification.",ephemeral=True,delete_after=5)
+                await interaction.followup.send("Your clan membership or account link needs staff verification.",ephemeral=True)
                 return
             if interaction.user.id != 534469721802670093:
-                await interaction.followup.send("Test restricted.",ephemeral=True,delete_after=5)
+                await interaction.followup.send("Test restricted.",ephemeral=True)
                 return
             channel = await self.planning_channel(guild)
             if not update_state(cid,"ticket_state","none","creating"):
-                await interaction.followup.send("Already claimed.",ephemeral=True,delete_after=5)
+                await interaction.followup.send("Already claimed.",ephemeral=True)
                 return
             try:
                 me = guild.me
