@@ -12,6 +12,7 @@ from pathlib import Path
 
 import discord
 from discord.ext import commands
+from discord import app_commands
 from aiohttp import web
 from native_ticket_viewer_web import create_app, valid_origin
 
@@ -25,7 +26,8 @@ from native_ticket_store import TicketStore
 from native_ticket_archive import history_snapshot, archive_bytes, digest
 
 logger=logging.getLogger("WOMBot")
-PILOT_KINDS=frozenset(GENERAL_OPTIONS)|frozenset(RAIDS)
+REOPEN_KINDS=frozenset(GENERAL_OPTIONS)|frozenset(RAIDS)
+PILOT_KINDS=frozenset(TYPES)
 NO_MENTIONS=discord.AllowedMentions.none()
 
 def is_staff(member):
@@ -247,10 +249,12 @@ class TicketControlView(discord.ui.View):
         await self.cog.open_archive_confirmation(interaction)
 
 class NativeTicketCog(commands.Cog):
-    def __init__(self,bot,owner_id,panel_ids,store):
+    def __init__(self,bot,owner_id,panel_ids,store,pilot_channel_id):
         self.bot=bot
         self.owner_id=owner_id
         self.panel_ids=panel_ids
+        self.pilot_channel_id=pilot_channel_id
+        self.panel_lock=asyncio.Lock()
         self.store=store
         self.views=[]
         self.viewer_origin=None
@@ -287,9 +291,62 @@ class NativeTicketCog(commands.Cog):
     def authorized(self,interaction,kind,message_id):
         if kind not in PILOT_KINDS or interaction.guild_id!=GUILD_ID or interaction.user.id!=self.owner_id:
             return False
-        panel="academy" if kind in RAIDS else "general"
+        panel="academy" if kind in RAIDS else "general" if kind in GENERAL_OPTIONS else kind
         return (self.panel_ids.get(panel)==message_id and
-                interaction.channel_id==panel_channel(panel))
+                interaction.channel_id==self.pilot_channel_id)
+
+    async def private_pilot_channel(self,guild):
+        if guild.id!=GUILD_ID or not guild.chunked:
+            raise ValueError("Guild membership unavailable")
+        if self.pilot_channel_id in {panel_channel(p) for p in PANEL_TEXT}:
+            raise ValueError("Pilot cannot use public panel channels")
+        ch=await guild.fetch_channel(self.pilot_channel_id)
+        if not isinstance(ch,discord.TextChannel) or ch.permissions_for(guild.default_role).view_channel:
+            raise ValueError("Private pilot channel required")
+        owner=await guild.fetch_member(self.owner_id)
+        if owner.bot or not ch.permissions_for(owner).view_channel:
+            raise ValueError("Pilot applicant must be able to view the test channel")
+        for member in guild.members:
+            if member.id not in (self.owner_id,guild.me.id) and not member.guild_permissions.administrator and not is_staff(member) and ch.permissions_for(member).view_channel:
+                raise ValueError("Unexpected pilot channel viewer")
+        return ch
+
+    @app_commands.command(name="native_ticket_pilot",description="Publish the five private native ticket test panels")
+    @app_commands.guild_only()
+    async def publish_pilot_panels(self,interaction:discord.Interaction):
+        if interaction.guild_id!=GUILD_ID or interaction.channel_id!=self.pilot_channel_id or not is_staff(interaction.user):
+            return await interaction.response.send_message("Private pilot staff only.",ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        async with self.panel_lock:
+            try:
+                guild=interaction.guild
+                actor=await guild.fetch_member(interaction.user.id)
+                if not is_staff(actor):
+                    raise ValueError("Staff authorization unavailable")
+                channel=await self.private_pilot_channel(guild)
+                for panel in PANEL_TEXT:
+                    existing=self.panel_ids.get(panel)
+                    if existing:
+                        message=await channel.fetch_message(existing)
+                        if message.author.id!=guild.me.id:
+                            raise ValueError("Pilot panel author mismatch")
+                        continue
+                    # Recover an exact bot-owned opening after a crash before DB save.
+                    matches=[msg async for msg in channel.history(limit=100) if msg.author.id==guild.me.id and
+                        any(e.title==PANEL_TEXT[panel][0] for e in msg.embeds) and
+                        any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" for row in msg.components for c in row.children)]
+                    if len(matches)>1:
+                        raise ValueError("Ambiguous pilot panel; manual reconciliation required")
+                    view=PanelView(self,panel)
+                    message=matches[0] if matches else await channel.send(embed=panel_embed(panel),view=view,allowed_mentions=NO_MENTIONS)
+                    await asyncio.to_thread(self.store.save_pilot_panel,channel.id,panel,message.id)
+                    self.panel_ids[panel]=message.id
+                    self.bot.add_view(view,message_id=message.id)
+                    self.views.append(view)
+                await interaction.followup.send("Five private pilot panels verified. No public panels changed.",ephemeral=True)
+            except Exception:
+                logger.exception("Native ticket pilot publication withheld")
+                await interaction.followup.send("Pilot panel publication could not be verified; check private channel and logs.",ephemeral=True)
     async def verified_owner(self,channel,kind):
         """Trusted ownership bridge for existing review cogs; no topic-only trust."""
         if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID:
@@ -556,7 +613,7 @@ class NativeTicketCog(commands.Cog):
             archive=await self.private_archive_channel(guild)
             message_id=getattr(interaction.message,"id",None)
             original=await asyncio.to_thread(self.store.by_transcript,message_id)
-            if (not original or original.state!="deleted" or original.kind not in PILOT_KINDS
+            if (not original or original.state!="deleted" or original.kind not in REOPEN_KINDS
                     or original.owner_id!=self.owner_id):
                 raise ValueError("No verified deleted pilot ticket")
             receipt=await archive.fetch_message(message_id)
@@ -602,6 +659,7 @@ class NativeTicketCog(commands.Cog):
         await interaction.response.defer(ephemeral=True,thinking=True)
         guild=interaction.guild
         try:
+            await self.private_pilot_channel(guild)
             owner=await guild.fetch_member(interaction.user.id)
             category=await guild.fetch_channel(TYPES[kind].category)
             if owner.bot or not guild.chunked or not isinstance(category,discord.CategoryChannel):
@@ -637,6 +695,14 @@ class NativeTicketCog(commands.Cog):
                 # a user-provided topic or impersonated legacy ticket.
                 embed.add_field(name="Applicant",value=f"<@{owner.id}>",inline=False)
             await channel.send(embed=embed,view=TicketControlView(self,kind),allowed_mentions=NO_MENTIONS)
+            if kind=="application":
+                adapter=self.bot.get_cog("ApplicationCog")
+                if adapter:
+                    await adapter.publish(channel)
+            elif kind=="raid-elder":
+                adapter=self.bot.get_cog("ElderCog")
+                if adapter:
+                    await adapter.scan(channel)
             await interaction.followup.send(f"Ticket created: {channel.mention}",ephemeral=True)
         except Exception:
             logger.exception("Native ticket pilot failed; reservation retained for reconciliation")
@@ -645,15 +711,12 @@ class NativeTicketCog(commands.Cog):
 async def setup(bot):
     if os.environ.get("NATIVE_TICKET_PILOT_ENABLED")!="true":
         return
-    # No public deployment switch: explicit test user and existing panel IDs
-    # are required. Panel publication is not automatic.
+    # Explicit private test channel and test applicant; no public panel publication.
     owner=int(os.environ["NATIVE_TICKET_PILOT_USER_ID"])
-    panel_ids={}
-    for panel in ("general","academy"):
-        key="NATIVE_TICKET_PILOT_"+panel.upper()+"_MESSAGE_ID"
-        if os.environ.get(key):
-            panel_ids[panel]=int(os.environ[key])
-    if not panel_ids or owner<=0 or any(v<=0 for v in panel_ids.values()):
-        raise ValueError("Explicit pilot targets required")
-    path=Path("native_tickets_pilot.sqlite3")
-    await bot.add_cog(NativeTicketCog(bot,owner,panel_ids,TicketStore(path)))
+    channel_id=int(os.environ["NATIVE_TICKET_PILOT_CHANNEL_ID"])
+    if owner<=0 or channel_id<=0 or channel_id in {panel_channel(p) for p in PANEL_TEXT}:
+        raise ValueError("Explicit private pilot targets required")
+    path=Path(os.environ.get("NATIVE_TICKET_PILOT_DB","native_tickets_pilot.sqlite3"))
+    store=TicketStore(path)
+    panel_ids=store.pilot_panels(channel_id)
+    await bot.add_cog(NativeTicketCog(bot,owner,panel_ids,store,channel_id))
