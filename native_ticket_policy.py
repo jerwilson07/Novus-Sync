@@ -99,7 +99,7 @@ TYPES = {
     "support": TicketType("Request Help", GENERAL_CATEGORY, SUPPORT_CHANNEL,
         "General questions or assistance.", "Please describe what you need assistance with.", "✉️"),
     "suggestions": TicketType("Suggestion", GENERAL_CATEGORY, SUPPORT_CHANNEL,
-        "Ideas to improve Novus.", "Tell us your suggestion and how it could improve Novus.", "💡"),
+        "Ideas to improve Novus.", "Tell us your suggestion and how it could improve Novus.", "💌"),
     "feedback": TicketType("Feedback", GENERAL_CATEGORY, SUPPORT_CHANNEL,
         "Share your thoughts about the clan.", "Share your feedback with our staff team.", "💬"),
     "staff": TicketType("Become Staff", GENERAL_CATEGORY, SUPPORT_CHANNEL,
