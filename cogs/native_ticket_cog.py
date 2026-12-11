@@ -264,6 +264,26 @@ class NativeTicketCog(commands.Cog):
         panel="academy" if kind in RAIDS else "general"
         return (self.panel_ids.get(panel)==message_id and
                 interaction.channel_id==panel_channel(panel))
+    async def verified_owner(self,channel,kind):
+        """Trusted ownership bridge for existing review cogs; no topic-only trust."""
+        if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID:
+            return None
+        try:
+            record=await asyncio.to_thread(self.store.by_channel,channel.id)
+            if not record or record.kind!=kind or record.state!="open" or record.owner_id!=self.owner_id:
+                return None
+            fresh=await channel.guild.fetch_channel(channel.id)
+            owner=await fresh.guild.fetch_member(record.owner_id)
+            states=await asyncio.to_thread(self.store.participants,record.number)
+            if (owner.bot or any(v!="active" for v in states.values())
+                    or parse_topic(fresh.topic,fresh.guild.id,fresh.category_id)!=(kind,record.owner_id)
+                    or not privacy_ok(fresh,owner,kind,states)):
+                return None
+            return owner
+        except Exception:
+            logger.warning("Native review owner could not be verified channel=%s",channel.id,exc_info=True)
+            return None
+
     async def verified_staff_context(self,interaction):
         """Require fresh staff membership, persisted ownership and actual privacy."""
         guild=interaction.guild
