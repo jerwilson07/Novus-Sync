@@ -836,7 +836,7 @@ class NativeTicketCog(commands.Cog):
         try:
             record,actor,channel,owner,states=await self.verified_staff_context(interaction)
             if record.kind == "winnings":
-                raise ValueError("Winnings tickets must be closed through payout confirmation")
+                raise ValueError("Reward claims must be closed through reward delivery confirmation")
             await self.archive_verified_ticket(record,actor,channel)
         except Exception:
             logger.exception("Native archive stopped; reconcile uncertain archive or deletion")
