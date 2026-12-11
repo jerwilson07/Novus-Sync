@@ -1,5 +1,6 @@
 """Persistent native ticket lifecycle; deliberately not wired to Discord yet."""
 import sqlite3
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -36,6 +37,9 @@ class TicketStore:
             db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_reopens_v1 (
                 previous_number INTEGER PRIMARY KEY,
                 new_number INTEGER UNIQUE NOT NULL
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_archive_hash_v1 (
+                number INTEGER PRIMARY KEY, sha256 TEXT NOT NULL
             )""")
 
     @contextmanager
@@ -87,14 +91,24 @@ class TicketStore:
                 WHERE number=? AND channel_id=? AND state='open'
                 AND NOT EXISTS (SELECT 1 FROM native_ticket_participants_v1 WHERE number=? AND state!='active')""", (number,channel_id,number)).rowcount == 1
 
-    def confirm_archive(self, number, channel_id, transcript_id):
+    def confirm_archive(self, number, channel_id, transcript_id, sha256=None):
         """Only after verifying successful delivery to the private archive."""
         if type(transcript_id) is not int or transcript_id <= 0:
             raise ValueError("Invalid transcript receipt")
+        if sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}",sha256):
+            raise ValueError("Invalid archive hash")
         with self.transaction() as db:
-            return db.execute("""UPDATE native_tickets_v1 SET state='archived',transcript_id=?
+            changed=db.execute("""UPDATE native_tickets_v1 SET state='archived',transcript_id=?
                 WHERE number=? AND channel_id=? AND state='archiving'""",
                 (transcript_id,number,channel_id)).rowcount == 1
+            if changed and sha256 is not None:
+                db.execute("INSERT INTO native_ticket_archive_hash_v1 VALUES (?,?)",(number,sha256))
+            return changed
+
+    def archive_hash(self,number):
+        with self.transaction() as db:
+            row=db.execute("SELECT sha256 FROM native_ticket_archive_hash_v1 WHERE number=?",(number,)).fetchone()
+            return row[0] if row else None
 
     def deletion_allowed(self, number, channel_id):
         with self.transaction() as db:
