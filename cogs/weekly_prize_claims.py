@@ -651,7 +651,7 @@ class WeeklyPrizeClaims(commands.Cog):
             metrics = await self.available_metrics(row)
             await interaction.followup.send("Choose next week's activity. Your selection is final.",view=ActivityPicker(self,cid,metrics),ephemeral=True)
         except Exception:
-            await interaction.followup.send("Could not load activities.",ephemeral=True,delete_after=5)
+            await interaction.followup.send("Could not load activities.",ephemeral=True)
 
     async def available_metrics(self, row):
         player = await self.get("/players/" + quote(row["rsn"], safe=""))
