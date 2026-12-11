@@ -311,6 +311,49 @@ class NativeTicketCog(commands.Cog):
                 raise ValueError("Unexpected pilot channel viewer")
         return ch
 
+    async def refresh_pilot_academy(self,guild,channel):
+        message_id=self.panel_ids.get("academy")
+        if not message_id:
+            return
+        message=await channel.fetch_message(message_id)
+        if message.author.id!=guild.me.id or not any(e.title==PANEL_TEXT["academy"][0] for e in message.embeds):
+            raise ValueError("Academy pilot panel identity mismatch")
+        menus=[c for row in message.components for c in row.children
+               if getattr(c,"custom_id",None)=="novus:ticket:v1:academy"]
+        if len(menus)!=1:
+            raise ValueError("Academy pilot menu identity mismatch")
+        desired=panel_options("academy")
+        actual=tuple(o.value for o in menus[0].options)
+        if actual==desired:
+            return
+        if set(actual)!=set(desired) or len(actual)!=len(desired):
+            raise ValueError("Unexpected academy pilot options")
+        # Preserve any already configured custom raid emojis while reordering.
+        emojis={o.value:o.emoji for o in menus[0].options if o.emoji}
+        view=PanelView(self,"academy",raid_emojis=emojis)
+        await message.edit(view=view,allowed_mentions=NO_MENTIONS)
+        fresh=await channel.fetch_message(message_id)
+        updated=[c for row in fresh.components for c in row.children
+                 if getattr(c,"custom_id",None)=="novus:ticket:v1:academy"]
+        if len(updated)!=1 or tuple(o.value for o in updated[0].options)!=desired:
+            raise ValueError("Academy pilot order readback mismatch")
+        self.bot.add_view(view,message_id=message_id)
+        self.views.append(view)
+        logger.info("Native academy pilot dropdown updated and verified message=%s order=%s",message_id,",".join(desired))
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if not self.panel_ids.get("academy"):
+            return
+        async with self.panel_lock:
+            try:
+                guild=self.bot.get_guild(GUILD_ID)
+                if guild:
+                    channel=await self.private_pilot_channel(guild)
+                    await self.refresh_pilot_academy(guild,channel)
+            except Exception:
+                logger.exception("Native academy pilot dropdown refresh withheld")
+
     @app_commands.command(name="native_ticket_pilot",description="Publish the five private native ticket test panels")
     @app_commands.guild_only()
     async def publish_pilot_panels(self,interaction:discord.Interaction):
@@ -324,6 +367,7 @@ class NativeTicketCog(commands.Cog):
                 if not is_staff(actor):
                     raise ValueError("Staff authorization unavailable")
                 channel=await self.private_pilot_channel(guild)
+                await self.refresh_pilot_academy(guild,channel)
                 for panel in PANEL_TEXT:
                     existing=self.panel_ids.get(panel)
                     if existing:
