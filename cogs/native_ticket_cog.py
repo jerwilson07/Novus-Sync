@@ -24,6 +24,7 @@ from native_ticket_policy import (
     panel_options, reviewer_roles, channel_name, ticket_topic, parse_topic,
     validate_answers, intro_color, TRANSCRIPT_CHANNEL, primary_ticket_name, raid_guide_link,
 )
+from novus_logging import notice, start_logged_task, _dismiss_private
 from native_ticket_store import TicketStore
 from native_ticket_archive import history_snapshot, archive_bytes, digest
 
@@ -209,6 +210,9 @@ class ParticipantSelect(discord.ui.View):
                 await interaction.response.send_message("This selection is not yours.",ephemeral=True)
                 return
             await self.cog.change_participant(interaction,selector.values[0].id,self.add)
+            self.stop()
+            if interaction.message and interaction.message.flags.ephemeral:
+                start_logged_task(_dismiss_private(interaction.message),name="native-participant-selection-dismiss")
         selector.callback=select
         self.add_item(selector)
 
@@ -455,7 +459,7 @@ class NativeTicketCog(commands.Cog):
                     self.panel_ids[panel]=message.id
                     self.bot.add_view(view,message_id=message.id)
                     self.views.append(view)
-                await interaction.followup.send("Five private pilot panels verified. No public panels changed.",ephemeral=True)
+                await notice(interaction,True,"Five private pilot panels verified. No public panels changed.",ephemeral=True)
             except Exception:
                 logger.exception("Native ticket pilot publication withheld")
                 await interaction.followup.send("Pilot panel publication could not be verified; check private channel and logs.",ephemeral=True)
@@ -558,7 +562,7 @@ class NativeTicketCog(commands.Cog):
                 raise ValueError("Participant receipt not recorded")
             await fresh.send(f"{member.mention} was {'added to' if add else 'removed from'} this ticket.",
                 allowed_mentions=NO_MENTIONS)
-            await interaction.followup.send("Participant access verified.",ephemeral=True)
+            await notice(interaction,True,"Participant access verified.",ephemeral=True)
         except Exception:
             logger.warning("Native ticket participant change withheld or requires reconciliation",exc_info=True)
             await interaction.followup.send("Access change could not be completed or verified. Staff must review before retrying.",ephemeral=True)
@@ -767,7 +771,7 @@ class NativeTicketCog(commands.Cog):
             # Prior transcript stays staff-only. Previous invitees are not restored.
             await receipt.edit(view=ArchiveView(self,original.number,reopen=False) if self.viewer_origin else None)
             await archive.send(f"Ticket #{original.number} reopened as {channel.mention}.",allowed_mentions=NO_MENTIONS)
-            await interaction.followup.send(f"Ticket reopened: {channel.mention}",ephemeral=True)
+            await notice(interaction,True,f"Ticket reopened: {channel.mention}",ephemeral=True)
         except Exception:
             logger.exception("Native ticket reopening withheld or requires reconciliation")
             await interaction.followup.send("Ticket could not be reopened or verified. Staff must review before retrying.",ephemeral=True)
@@ -824,7 +828,7 @@ class NativeTicketCog(commands.Cog):
                 adapter=self.bot.get_cog("ElderCog")
                 if adapter:
                     await adapter.scan(channel)
-            await interaction.followup.send(f"Ticket created: {channel.mention}",ephemeral=True)
+            await notice(interaction,True,f"Ticket created: {channel.mention}",ephemeral=True)
         except Exception:
             logger.exception("Native ticket pilot failed; reservation retained for reconciliation")
             await interaction.followup.send("Ticket creation could not be verified. Staff must review before retrying.",ephemeral=True)
