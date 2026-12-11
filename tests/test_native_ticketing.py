@@ -106,6 +106,26 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(other.confirm_deleted(n,CHANNEL))
         self.assertTrue(other.reserve("support",OWNER)[1])
 
+    def test_participant_permissions_lifecycle(self):
+        row,_=self.store.reserve("support",OWNER)
+        self.store.opened(row.number,CHANNEL)
+        other=OWNER+1
+        self.assertFalse(self.store.begin_participant(row.number,CHANNEL,OWNER,True))
+        self.assertFalse(self.store.begin_participant(row.number,CHANNEL+1,other,True))
+        self.assertTrue(self.store.begin_participant(row.number,CHANNEL,other,True))
+        reopened=TicketStore(self.path)
+        self.assertEqual(reopened.participants(row.number),{other:"adding"})
+        self.assertFalse(reopened.begin_archive(row.number,CHANNEL))
+        self.assertFalse(reopened.begin_participant(row.number,CHANNEL,other+1,True))
+        self.assertTrue(reopened.confirm_participant(row.number,CHANNEL,other,True))
+        self.assertEqual(reopened.participants(row.number),{other:"active"})
+        self.assertTrue(reopened.begin_participant(row.number,CHANNEL,other,False))
+        self.assertFalse(reopened.begin_archive(row.number,CHANNEL))
+        self.assertTrue(reopened.confirm_participant(row.number,CHANNEL,other,False))
+        self.assertEqual(reopened.participants(row.number),{})
+        self.assertTrue(reopened.begin_archive(row.number,CHANNEL))
+        self.assertFalse(reopened.begin_participant(row.number,CHANNEL,other,True))
+
     def test_ambiguous_archive_blocks_duplicate(self):
         row,_=self.store.reserve("support",OWNER)
         self.store.opened(row.number,CHANNEL)
