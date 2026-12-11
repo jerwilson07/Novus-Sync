@@ -271,3 +271,21 @@ class ReleaseAuthorizationTests(unittest.TestCase):
             interaction.guild_id=GUILD_ID
             with patch.object(cog,"is_staff",return_value=False):
                 self.assertFalse(prod.release_request_allowed(interaction,False))
+
+class RewardArchiveGateTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pilot_or_disabled_reward_archive_never_fetches_channel(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock,patch
+        from cogs import native_ticket_cog as cog
+        with tempfile.TemporaryDirectory() as directory:
+            store=TicketStore(Path(directory)/"native.db")
+            guild=SimpleNamespace(fetch_channel=AsyncMock())
+            pilot=cog.NativeTicketCog(None,OWNER,{},store,CHANNEL)
+            prod=cog.NativeTicketCog(None,0,{},store,0)
+            with patch.dict("os.environ",{"NATIVE_REWARD_ARCHIVE_ENABLED":"true"}):
+                with self.assertRaises(ValueError):
+                    await pilot.archive_reward_claim(guild,1,123,OWNER,CHANNEL)
+            with patch.dict("os.environ",{"NATIVE_REWARD_ARCHIVE_ENABLED":"false"}):
+                with self.assertRaises(ValueError):
+                    await prod.archive_reward_claim(guild,1,123,OWNER,CHANNEL)
+            guild.fetch_channel.assert_not_awaited()

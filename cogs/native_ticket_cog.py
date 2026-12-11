@@ -871,8 +871,51 @@ class NativeTicketCog(commands.Cog):
             except discord.NotFound:
                 logger.warning("Native archive status could not be delivered: interaction channel unavailable")
 
-    async def archive_verified_ticket(self,record,actor,channel):
+    async def archive_reward_claim(self,guild,actor_id,competition_id,owner_id,channel_id):
+        """Adopt an existing verified competition claim into the production archive."""
+        if not self.production or os.environ.get("NATIVE_REWARD_ARCHIVE_ENABLED")!="true":
+            raise ValueError("Production reward archival is not enabled")
+        if not guild or guild.id!=GUILD_ID or not guild.chunked or not guild.me:
+            raise ValueError("Guild membership unavailable")
+        actor=await guild.fetch_member(actor_id)
+        if actor.bot or actor.id==owner_id or not {r.id for r in actor.roles}&{ROLE_IDS[n] for n in ("founder","council","moderator")}:
+            raise ValueError("Reward archival staff authorization unavailable")
+        # Match the independently persisted paid competition record, never just a topic.
+        with closing(sqlite3.connect("wom_multi.db")) as db:
+            paid=db.execute("""SELECT 1 FROM weekly_prize_claims c JOIN weekly_payouts p
+                ON p.competition_id=c.competition_id WHERE c.competition_id=?
+                AND c.discord_id=? AND c.ticket_id=? AND c.ticket_state='created'""",
+                (competition_id,owner_id,channel_id)).fetchone()
+        if not paid:
+            raise ValueError("Recorded reward payout unavailable")
+        channel=await guild.fetch_channel(channel_id)
+        owner=await guild.fetch_member(owner_id)
+        if (not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID
+                or channel.category_id!=TYPES["winnings"].category
+                or channel.topic!=f"NOVUS_WEEKLY_CLAIM:{competition_id}:{owner_id}"
+                or not channel.permissions_for(actor).view_channel
+                or not privacy_ok(channel,owner,"winnings")):
+            raise ValueError("Reward claim identity or privacy unavailable")
+        await self.private_archive_channel(guild)
+        await self.require_no_threads(channel)
+        record,created=await asyncio.to_thread(self.store.reserve_winnings,competition_id,owner_id)
+        if record.state=="creating" and record.channel_id is None:
+            if not await asyncio.to_thread(self.store.opened,record.number,channel_id):
+                raise ValueError("Reward archive binding unavailable")
+            record=await asyncio.to_thread(self.store.get,record.number)
+        if not record or record.state!="open" or record.channel_id!=channel_id:
+            raise ValueError("Reward archive requires reconciliation")
+        await self.archive_verified_ticket(record,actor,channel,competition_id=competition_id)
+
+    async def archive_verified_ticket(self,record,actor,channel,*,competition_id=None):
         guild=channel.guild
+        if record.kind=="winnings":
+            if (not self.production or competition_id is None
+                    or await asyncio.to_thread(self.store.winnings_competition,record.number)!=competition_id
+                    or channel.topic!=f"NOVUS_WEEKLY_CLAIM:{competition_id}:{record.owner_id}"):
+                raise ValueError("Competition archive identity mismatch")
+        elif competition_id is not None:
+            raise ValueError("Unexpected competition archive")
         destination=await self.private_archive_channel(guild)
         await self.require_no_threads(channel)
         # Preflight the complete history before changing permissions.
@@ -892,7 +935,12 @@ class NativeTicketCog(commands.Cog):
                 overwrite.add_reactions=False
         await channel.edit(overwrites=overwrites,reason=f"Native ticket archive by {actor.id}")
         fresh=await guild.fetch_channel(channel.id)
-        if parse_topic(fresh.topic,guild.id,fresh.category_id)!=(record.kind,record.owner_id):
+        if record.kind=="winnings":
+            identity_ok=(fresh.guild.id==GUILD_ID and fresh.category_id==TYPES["winnings"].category
+                and fresh.topic==f"NOVUS_WEEKLY_CLAIM:{competition_id}:{record.owner_id}")
+        else:
+            identity_ok=parse_topic(fresh.topic,guild.id,fresh.category_id)==(record.kind,record.owner_id)
+        if not identity_ok:
             raise ValueError("Ticket identity changed")
         for member in guild.members:
             if member.id in (guild.me.id,guild.owner_id) or member.guild_permissions.administrator:

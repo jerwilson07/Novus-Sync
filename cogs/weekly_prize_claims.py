@@ -970,9 +970,25 @@ class WeeklyPrizeClaims(commands.Cog):
                 await interaction.followup.send("Reward delivery recorded. Receipt not verified; retry confirmation without delivering the reward again.", ephemeral=True)
                 return
             await self.refresh_announcement(interaction.guild, cid)
+            native = self.bot.get_cog("NativeTicketCog")
+            if not (native and native.production and flag("NATIVE_REWARD_ARCHIVE_ENABLED")):
+                await interaction.followup.send(
+                    "Reward delivery recorded and receipt verified. Ticket retained until native transcript archival is available.",
+                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                return
             await interaction.followup.send(
-                "Reward delivery recorded and receipt verified. Ticket retained until native transcript archival is available.",
+                "Reward delivery recorded. Verifying transcript before closing this ticket.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            try:
+                await native.archive_reward_claim(interaction.guild,interaction.user.id,cid,row["discord_id"],row["ticket_id"])
+                update_state(cid,"ticket_state","created","closed")
+                log.info("Weekly reward claim archived and closed competition=%s",cid)
+            except Exception:
+                log.exception("Weekly reward archive withheld or requires reconciliation competition=%s",cid)
+                try:
+                    await interaction.followup.send("Payout remains recorded. Archive or closure could not be verified; staff must review before retrying.",ephemeral=True)
+                except discord.NotFound:
+                    pass
 
     async def claim(self, interaction, cid):
         await interaction.response.defer(ephemeral=True)
