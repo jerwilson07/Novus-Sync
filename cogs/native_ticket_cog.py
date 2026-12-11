@@ -288,6 +288,18 @@ class NativeTicketCog(commands.Cog):
             logger.warning("Native review owner could not be verified channel=%s",channel.id,exc_info=True)
             return None
 
+    async def verified_form(self,channel,kind):
+        owner=await self.verified_owner(channel,kind)
+        if not owner:
+            return None,None
+        record=await asyncio.to_thread(self.store.by_channel,channel.id)
+        if not record or record.state!="open" or record.kind!=kind or record.owner_id!=owner.id:
+            return None,None
+        answers=await asyncio.to_thread(self.store.form_answers,record.number)
+        if not answers:
+            return None,None
+        return owner,validate_answers(kind,answers)
+
     async def verified_staff_context(self,interaction):
         """Require fresh staff membership, persisted ownership and actual privacy."""
         guild=interaction.guild
@@ -586,6 +598,8 @@ class NativeTicketCog(commands.Cog):
             if not created:
                 await interaction.followup.send("A request already exists or is pending reconciliation.",ephemeral=True)
                 return
+            if TYPES[kind].fields:
+                await asyncio.to_thread(self.store.save_form,record.number,answers)
             channel=await guild.create_text_channel(channel_name(record.number,owner.display_name,kind),
                 category=category,topic=ticket_topic(kind,owner.id),overwrites=overwrites,
                 reason="Novus native ticket pilot")
