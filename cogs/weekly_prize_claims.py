@@ -1,4 +1,4 @@
-"""Opt-in BOTW/ROTW winner DMs and private prize claim channels.
+"""Opt-in BOTW/ROTW winner posts and private prize claim channels.
 
 Uses the existing persistent WOM-ID links in Novus Sync. Never transfers prizes.
 """
@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 GUILD = 1532817291048124466
 GROUP = 25802
 CATEGORY = 1532957347507601419
-GENERAL_CHAT_ID = 1532817292205883514
+EVENTS_CHANNEL_ID = 1541481139204784208
 API = "https://api.wiseoldman.net/v2"
 BASE = "https://wiseoldman.net/competitions/"
 UTC = dt.timezone.utc
@@ -384,10 +384,11 @@ class WeeklyPrizeClaims(commands.Cog):
         if now-parse_time(saved["observed_at"]) < dt.timedelta(minutes=15):
             return
         if not flag("WOM_WINNER_CLAIMS_WRITE"):
-            log.info("Weekly prize dry-run: competition=%s kind=%s unique winner linked; DM eligible", cid, category)
+            log.info("Weekly prize dry-run: competition=%s kind=%s unique winner linked; events post eligible", cid, category)
             return
+        await self.events_channel(guild)
         # Mark before delivery. Ambiguous send failures require staff review rather
-        # than repeating a congratulatory DM automatically.
+        # than repeating a winner post automatically.
         if not update_state(cid,"dm_state","pending","sending"):
             return
         title = "Boss of the Week" if category == "BOTW" else "Raid of the Week"
@@ -402,13 +403,14 @@ class WeeklyPrizeClaims(commands.Cog):
             view.add_item(SelectButton(category, cid))
         view.add_item(ClaimButton(cid))
         try:
-            await member.send(embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
+            channel = await self.events_channel(guild)
+            await channel.send(content=member.mention,embed=embed,view=view,allowed_mentions=discord.AllowedMentions(users=[member]))
         except discord.HTTPException:
             update_state(cid,"dm_state","sending","review")
-            log.exception("Weekly prize DM not confirmed competition=%s; staff review",cid)
+            log.exception("Weekly prize events post not confirmed competition=%s; staff review",cid)
         else:
             update_state(cid,"dm_state","sending","sent")
-            log.info("Weekly prize DM sent competition=%s",cid)
+            log.info("Weekly prize events post sent competition=%s",cid)
 
     async def announce_winners(self, guild, rows, now):
         if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_ANNOUNCEMENTS_ENABLED")):
@@ -421,11 +423,11 @@ class WeeklyPrizeClaims(commands.Cog):
                 continue
             if boss["kind"] != "BOTW" or raid["kind"] != "ROTW":
                 continue
-            channel = await guild.fetch_channel(GENERAL_CHAT_ID)
+            channel = await guild.fetch_channel(EVENTS_CHANNEL_ID)
             if not isinstance(channel,discord.TextChannel) or channel.guild.id != GUILD:
-                raise ValueError("General chat channel unavailable")
+                raise ValueError("Events channel channel unavailable")
             if not channel.permissions_for(guild.me).send_messages or not channel.permissions_for(guild.me).embed_links:
-                raise ValueError("General chat send or embed permission unavailable")
+                raise ValueError("Events channel send or embed permission unavailable")
             for row in (boss,raid):
                 member = await guild.fetch_member(row["discord_id"])
                 if member.bot or not has_novus_member_role(member):
@@ -466,7 +468,8 @@ class WeeklyPrizeClaims(commands.Cog):
                         description=f"Choose next week's activity by <t:{int(selection_deadline(parse_time(row['end_at'])).timestamp())}:f>.")
                     view = discord.ui.View(timeout=None)
                     view.add_item(SelectButton(row["kind"],cid))
-                    await member.send(embed=card,view=view,allowed_mentions=discord.AllowedMentions.none())
+                    channel = await self.events_channel(guild)
+                    await channel.send(content=member.mention,embed=card,view=view,allowed_mentions=discord.AllowedMentions(users=[member]))
                 else:
                     channel = await self.planning_channel(guild)
                     if not reserve_followup(cid,action):
@@ -490,7 +493,7 @@ class WeeklyPrizeClaims(commands.Cog):
             for table in ("links","alt_links"):
                 c.execute(f"SELECT guild_id,discord_id,wom_id FROM {table} LIMIT 1").fetchall()
         category = await guild.fetch_channel(CATEGORY)
-        general = await guild.fetch_channel(GENERAL_CHAT_ID)
+        general = await guild.fetch_channel(EVENTS_CHANNEL_ID)
         me = guild.me
         if me is None or not isinstance(category,discord.CategoryChannel) or category.guild.id != GUILD:
             raise RuntimeError("General ticket category or bot membership not verified")
@@ -500,12 +503,12 @@ class WeeklyPrizeClaims(commands.Cog):
         if not perms.manage_channels or not perms.manage_roles:
             raise RuntimeError("Missing ticket creation or overwrite permissions")
         if not isinstance(general,discord.TextChannel) or general.guild.id != GUILD:
-            raise RuntimeError("General chat missing")
+            raise RuntimeError("Events channel missing")
         perms = general.permissions_for(me)
         if not (perms.view_channel and perms.send_messages and perms.embed_links):
-            raise RuntimeError("Missing general chat permissions")
+            raise RuntimeError("Missing events channel permissions")
         await self.planning_channel(guild)
-        log.info("Weekly winner preflight: database, general chat, planning and ticket permissions verified")
+        log.info("Weekly winner preflight: database, events channel, planning and ticket permissions verified")
         for row in rows:
             category = kind(row)
             if not category or not parse_time(row["startsAt"]) <= now <= parse_time(row["endsAt"]) + dt.timedelta(days=3):
@@ -548,7 +551,7 @@ class WeeklyPrizeClaims(commands.Cog):
                         await self.review_competition(guild,row,now)
                     except Exception:
                         log.exception("Weekly prize review failed competition=%s",row.get("id"))
-                await self.announce_winners(guild,rows,now)
+                 # Individual winner posts are the public announcements.
                 await self.selection_followups(guild,now)
             except Exception:
                 log.exception("Weekly prize scan failed; retry next interval")
@@ -605,6 +608,15 @@ class WeeklyPrizeClaims(commands.Cog):
         except Exception:
             log.exception("Weekly selection validation failed competition=%s",cid)
             await interaction.followup.send("Could not verify the activity. Try again or contact staff.",ephemeral=True)
+
+    async def events_channel(self, guild):
+        channel = await guild.fetch_channel(EVENTS_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD:
+            raise ValueError("Events channel unavailable")
+        perms = channel.permissions_for(guild.me)
+        if not (perms.view_channel and perms.send_messages and perms.embed_links):
+            raise ValueError("Events channel permissions unavailable")
+        return channel
 
     async def planning_channel(self, guild):
         candidates = [c for c in guild.text_channels if c.name == "event-planning"]
