@@ -1,5 +1,6 @@
 """Persistent native ticket lifecycle; deliberately not wired to Discord yet."""
 import sqlite3
+import hashlib
 import json
 import re
 from contextlib import contextmanager
@@ -45,6 +46,9 @@ class TicketStore:
             )""")
             db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_archive_hash_v1 (
                 number INTEGER PRIMARY KEY, sha256 TEXT NOT NULL
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_archive_blob_v1 (
+                number INTEGER PRIMARY KEY, archive BLOB NOT NULL
             )""")
 
             db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_form_v1 (
@@ -200,6 +204,35 @@ class TicketStore:
         with self.transaction() as db:
             row=db.execute("SELECT sha256 FROM native_ticket_archive_hash_v1 WHERE number=?",(number,)).fetchone()
             return row[0] if row else None
+
+    def retain_archive(self,number,receipt_id,data):
+        """Persist an immutable, hash-matched copy before removing a Discord attachment."""
+        if not isinstance(data,bytes) or not 0<len(data)<=24*1024*1024:
+            raise ValueError("Invalid archive bytes")
+        digest=hashlib.sha256(data).hexdigest()
+        with self.transaction() as db:
+            row=db.execute("""SELECT h.sha256 FROM native_tickets_v1 t
+                JOIN native_ticket_archive_hash_v1 h ON h.number=t.number
+                WHERE t.number=? AND t.transcript_id=? AND t.state='deleted'""",
+                (number,receipt_id)).fetchone()
+            if not row or row[0]!=digest:
+                raise ValueError("Archive identity or digest mismatch")
+            existing=db.execute("SELECT archive FROM native_ticket_archive_blob_v1 WHERE number=?",(number,)).fetchone()
+            if existing:
+                if existing[0]!=data:
+                    raise ValueError("Existing archive bytes differ")
+            else:
+                db.execute("INSERT INTO native_ticket_archive_blob_v1 VALUES (?,?)",(number,data))
+
+    def retained_archive(self,number):
+        with self.transaction() as db:
+            row=db.execute("""SELECT b.archive,h.sha256 FROM native_ticket_archive_blob_v1 b
+                JOIN native_ticket_archive_hash_v1 h ON h.number=b.number
+                JOIN native_tickets_v1 t ON t.number=b.number
+                WHERE b.number=? AND t.state='deleted'""",(number,)).fetchone()
+            if not row or hashlib.sha256(row[0]).hexdigest()!=row[1]:
+                return None
+            return row[0]
 
     def deletion_allowed(self, number, channel_id):
         with self.transaction() as db:

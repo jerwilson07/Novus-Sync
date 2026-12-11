@@ -108,6 +108,27 @@ class StoreTests(unittest.TestCase):
         self.path=Path(self.temp.name)/"test.db"
         self.store=TicketStore(self.path)
 
+    def test_retained_archive_is_verified_immutable_and_persistent(self):
+        import hashlib
+        data=b"original archive bytes"
+        record,_=self.store.reserve_winnings(123,OWNER)
+        self.assertTrue(self.store.opened(record.number,CHANNEL))
+        self.assertTrue(self.store.begin_archive(record.number,CHANNEL))
+        self.assertTrue(self.store.confirm_archive(record.number,CHANNEL,TRANSCRIPT,hashlib.sha256(data).hexdigest()))
+        with self.assertRaises(ValueError):
+            self.store.retain_archive(record.number,TRANSCRIPT,data)
+        self.assertTrue(self.store.confirm_deleted(record.number,CHANNEL))
+        with self.assertRaises(ValueError):
+            self.store.retain_archive(record.number,TRANSCRIPT+1,data)
+        with self.assertRaises(ValueError):
+            self.store.retain_archive(record.number,TRANSCRIPT,b"wrong")
+        self.store.retain_archive(record.number,TRANSCRIPT,data)
+        self.store.retain_archive(record.number,TRANSCRIPT,data)
+        self.assertEqual(TicketStore(self.path).retained_archive(record.number),data)
+        with self.store.transaction() as db:
+            db.execute("UPDATE native_ticket_archive_blob_v1 SET archive=? WHERE number=?",(b"tampered",record.number))
+        self.assertIsNone(self.store.retained_archive(record.number))
+    
     def test_pilot_panel_bindings_are_channel_scoped_and_persistent(self):
         self.store.save_pilot_panel(CHANNEL,"application",TRANSCRIPT)
         self.store.save_pilot_panel(CHANNEL,"pvm-diary",TRANSCRIPT+1)

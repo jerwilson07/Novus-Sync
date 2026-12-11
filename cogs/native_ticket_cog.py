@@ -512,6 +512,44 @@ class NativeTicketCog(commands.Cog):
                     logger.info("Native pilot ticket icon verified channel=%s message=%s",channel.id,msg.id)
                     break
 
+    async def compact_archive_receipt(self,number):
+        """Remove only a verified native receipt attachment after durable readback."""
+        if (not self.production or not self.viewer_origin
+                or os.environ.get("NATIVE_TRANSCRIPT_COMPACT_RECEIPTS")!="true"):
+            return
+        # Railway's persistent volume is /data; never strip on ephemeral storage.
+        if Path(self.store.path).resolve().parent!=Path("/data") or not os.path.ismount("/data"):
+            raise ValueError("Persistent transcript volume not verified")
+        record=await asyncio.to_thread(self.store.get,number)
+        if not record or record.state!="deleted" or not record.transcript_id:
+            return
+        guild=self.bot.get_guild(GUILD_ID)
+        if not guild:
+            return
+        channel=await self.private_archive_channel(guild)
+        receipt=await channel.fetch_message(record.transcript_id)
+        if receipt.author.id!=guild.me.id or not receipt.attachments:
+            return
+        data=await self.viewer_archive(number)
+        if data is None:
+            raise ValueError("Archive verification failed before compaction")
+        await asyncio.to_thread(self.store.retain_archive,number,receipt.id,data)
+        if await asyncio.to_thread(self.store.retained_archive,number)!=data:
+            raise ValueError("Durable archive readback failed")
+        # Re-fetch before editing; preserve all embed fields and components.
+        receipt=await channel.fetch_message(receipt.id)
+        url=f"{self.viewer_origin}/tickets/{number}"
+        if (receipt.author.id!=guild.me.id or len(receipt.attachments)!=1
+                or receipt.attachments[0].filename!=f"novus-ticket-{number}.zip"
+                or digest(await receipt.attachments[0].read())!=digest(data)
+                or not any(getattr(child,"url",None)==url for row in receipt.components for child in row.children)):
+            raise ValueError("Receipt changed or viewer link unavailable")
+        await receipt.edit(attachments=[])
+        fresh=await channel.fetch_message(receipt.id)
+        if fresh.attachments or await self.viewer_archive(number)!=data:
+            raise ValueError("Compact receipt readback failed; retained archive preserved")
+        logger.info("Native transcript compact receipt verified number=%s receipt=%s",number,receipt.id)
+
     async def refresh_first_reward_receipt(self):
         # One-time, idempotent migration of the verified first production reward archive.
         # Never infer a production ticket from a pilot ticket number.
@@ -550,6 +588,7 @@ class NativeTicketCog(commands.Cog):
             async with self.panel_lock:
                 try:
                     await self.refresh_first_reward_receipt()
+                    await self.compact_archive_receipt(1)
                 except Exception:
                     logger.exception("Existing reward transcript link refresh withheld")
                 try:
@@ -886,12 +925,17 @@ class NativeTicketCog(commands.Cog):
                 return None
             channel=await self.private_archive_channel(guild)
             message=await channel.fetch_message(record.transcript_id)
-            if (message.author.id!=guild.me.id or len(message.attachments)!=1
-                    or message.attachments[0].filename!=f"novus-ticket-{number}.zip"
-                    or message.attachments[0].size>24*1024*1024):
+            if message.author.id!=guild.me.id:
                 return None
-            data=await message.attachments[0].read()
-            return data if digest(data)==expected else None
+            if not message.attachments:
+                data=await asyncio.to_thread(self.store.retained_archive,number)
+            elif (len(message.attachments)==1
+                    and message.attachments[0].filename==f"novus-ticket-{number}.zip"
+                    and message.attachments[0].size<=24*1024*1024):
+                data=await message.attachments[0].read()
+            else:
+                return None
+            return data if data and digest(data)==expected else None
         except Exception:
             return None
 
@@ -1086,6 +1130,11 @@ class NativeTicketCog(commands.Cog):
         # Confirm durable success in logs instead of attempting a reply in it.
         logger.info("Native ticket archive and deletion verified number=%s channel=%s receipt=%s",
                     record.number,channel.id,receipt.id)
+        try:
+            await self.compact_archive_receipt(record.number)
+        except Exception:
+            # Archive/deletion succeeded; a failed cosmetic cleanup must not undo it.
+            logger.exception("Native transcript compaction withheld number=%s",record.number)
 
 
     async def reopen_ticket(self,interaction):
@@ -1107,8 +1156,7 @@ class NativeTicketCog(commands.Cog):
                     or not await self.record_in_scope(original)):
                 raise ValueError("No verified deleted pilot ticket")
             receipt=await archive.fetch_message(message_id)
-            if (receipt.author.id!=guild.me.id or len(receipt.attachments)!=1
-                    or receipt.attachments[0].filename!=f"novus-ticket-{original.number}.zip"):
+            if (receipt.author.id!=guild.me.id or await self.viewer_archive(original.number) is None):
                 raise ValueError("Archive receipt invalid")
             owner=await guild.fetch_member(original.owner_id)
             category=await guild.fetch_channel(TYPES[original.kind].category)
