@@ -134,17 +134,20 @@ def resolve_metric(value, allowed):
     key = aliases.get(normalized, normalized)
     return key if key in allowed else None
 
-def reserve_selection(cid, winner, metric, now):
+def reserve_selection(cid, winner, metric, now, *, recorded=False):
     with sqlite3.connect(DB, timeout=15) as c:
         return c.execute("""INSERT OR IGNORE INTO weekly_activity_selections
                          (competition_id,discord_id,metric,selected_at,post_state)
-                         VALUES (?,?,?,?,'sending')""",
-                         (cid,winner,metric,now.isoformat())).rowcount == 1
+                         VALUES (?,?,?,?,?)""",
+                         (cid,winner,metric,now.isoformat(),"recorded" if recorded else "sending")).rowcount == 1
 
 def selection_row(cid):
     with sqlite3.connect(DB, timeout=15) as c:
         c.row_factory = sqlite3.Row
         return c.execute("SELECT * FROM weekly_activity_selections WHERE competition_id=?", (cid,)).fetchone()
+
+def selection_confirmed(selection):
+    return selection is not None and selection["post_state"] in ("recorded", "sent")
 
 def selection_posted(cid, message_id):
     with sqlite3.connect(DB, timeout=15) as c:
@@ -221,13 +224,13 @@ def winner_view(boss, raid, standings=None, number=None):
         cid = row["competition_id"]
         paid = payout_row(cid)
         selected = selection_row(cid)
-        if paid and selected and selected["post_state"] == "sent":
+        if paid and selection_confirmed(selected):
             continue
         buttons = discord.ui.ActionRow()
         if flag("WOM_WINNER_SELECTION_ENABLED"):
             button = SelectButton(row["kind"], cid)
             selection = selection_row(cid)
-            if selection and selection["post_state"] == "sent":
+            if selection_confirmed(selection):
                 button.item.disabled = True
                 button.item.label = "Selection Confirmed"
             buttons.add_item(button)
@@ -252,6 +255,34 @@ def announcement_posted(boss_id, raid_id, message_id):
     with sqlite3.connect(DB, timeout=15) as c:
         c.execute("UPDATE weekly_winner_announcements SET state='sent',message_id=? WHERE boss_id=? AND raid_id=? AND state='sending'",
                   (message_id,boss_id,raid_id))
+
+def published_selection_pairs():
+    with sqlite3.connect(DB, timeout=15) as c:
+        return c.execute("SELECT boss_id,raid_id FROM weekly_winner_announcements WHERE state='sent'").fetchall()
+
+def reserve_selection_handoff(boss_id, raid_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        return c.execute("INSERT OR IGNORE INTO weekly_selection_handoffs (boss_id,raid_id,state) VALUES (?,?,'sending')",
+                         (boss_id,raid_id)).rowcount == 1
+
+def finish_selection_handoff(boss_id, raid_id, message_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.execute("UPDATE weekly_selection_handoffs SET state='sent',message_id=? WHERE boss_id=? AND raid_id=? AND state='sending'",
+                  (message_id,boss_id,raid_id))
+        c.execute("UPDATE weekly_activity_selections SET post_state='sent',message_id=? WHERE competition_id IN (?,?) AND post_state='recorded'",
+                  (message_id,boss_id,raid_id))
+
+def combined_selection_card(rows, selections):
+    card = discord.Embed(title="Next Weekly Competitions", color=0x4CADD0)
+    for row, selected in zip(rows, selections):
+        label = "Boss of the Week" if row["kind"] == "BOTW" else "Raid of the Week"
+        if selection_confirmed(selected):
+            name = discord.utils.escape_markdown(selected["metric"].replace("_"," ").title())
+            value = f"**{name}**\nSelected by <@{row['discord_id']}>"
+        else:
+            value = "No selection submitted. Staff may choose."
+        card.add_field(name=label,value=value,inline=False)
+    return card
 
 def reserve_followup(cid, action):
     if action not in ("reminder","fallback"):
@@ -298,6 +329,10 @@ def initialize():
             boss_id INTEGER NOT NULL UNIQUE, raid_id INTEGER NOT NULL UNIQUE,
             state TEXT NOT NULL, message_id INTEGER,
             PRIMARY KEY (boss_id,raid_id)
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS weekly_selection_handoffs (
+            boss_id INTEGER NOT NULL UNIQUE, raid_id INTEGER NOT NULL UNIQUE,
+            state TEXT NOT NULL, message_id INTEGER, PRIMARY KEY (boss_id,raid_id)
         )""")
         c.execute("""CREATE TABLE IF NOT EXISTS weekly_selection_followups (
             competition_id INTEGER NOT NULL, action TEXT NOT NULL,
@@ -581,18 +616,79 @@ class WeeklyPrizeClaims(commands.Cog):
         except Exception:
             log.exception("Weekly announcement refresh failed competition=%s; scan will retry", cid)
 
+    async def combined_selection_handoffs(self, guild, now):
+        # The caller holds the shared interaction/scan lock. Keep uncertain
+        # sends reserved for staff reconciliation instead of pinging twice.
+        for boss_id, raid_id in published_selection_pairs():
+            try:
+                rows = [claim_row(cid) for cid in (boss_id, raid_id)]
+                if not all(rows) or rows[0]["kind"] != "BOTW" or rows[1]["kind"] != "ROTW":
+                    continue
+                end = parse_time(rows[0]["end_at"])
+                if parse_time(rows[1]["end_at"]) != end or now < end or now >= selection_deadline(end)+dt.timedelta(days=1):
+                    continue
+                selections = [selection_row(cid) for cid in (boss_id, raid_id)]
+                if any(s is not None and not selection_confirmed(s) for s in selections):
+                    log.warning("Combined weekly handoff withheld: uncertain prior selection %s/%s",boss_id,raid_id)
+                    continue
+                if not all(selection_confirmed(s) for s in selections) and now < selection_deadline(end):
+                    continue
+                with sqlite3.connect(DB, timeout=15) as c:
+                    if c.execute("SELECT 1 FROM weekly_selection_handoffs WHERE boss_id=? AND raid_id=?",(boss_id,raid_id)).fetchone():
+                        continue
+                    if c.execute("SELECT 1 FROM weekly_selection_followups WHERE competition_id IN (?,?) AND action='fallback'",(boss_id,raid_id)).fetchone():
+                        continue
+                legacy = [(row,s) for row,s in zip(rows,selections) if s is not None and s["post_state"]=="sent"]
+                # Two independently delivered historical handoffs need no new ping.
+                if len(legacy)==2:
+                    continue
+                channel = await self.planning_channel(guild)
+                recipient = await guild.fetch_member(HOKAGE_ID)
+                if not channel.permissions_for(recipient).view_channel:
+                    raise ValueError("Hokage cannot view event planning")
+                card = combined_selection_card(rows,selections)
+                message = None
+                if legacy:
+                    row,s = legacy[0]
+                    if not s["message_id"]:
+                        raise ValueError("Legacy selection message ID missing")
+                    message = await channel.fetch_message(s["message_id"])
+                    expected_title = f"Next {row['kind']} | {s['metric'].replace('_',' ').title()}"
+                    if (message.author.id!=self.bot.user.id or len(message.embeds)!=1
+                            or message.embeds[0].title!=expected_title
+                            or message.embeds[0].url!=f"{BASE}{row['competition_id']}"
+                            or message.content!=f"<@{HOKAGE_ID}> Please create the upcoming WOM competition."):
+                        raise ValueError("Legacy selection handoff identity mismatch")
+                if not reserve_selection_handoff(boss_id,raid_id):
+                    continue
+                content = f"<@{HOKAGE_ID}> Please create the upcoming WOM competitions."
+                if message is None:
+                    message = await channel.send(content=content,embed=card,
+                        allowed_mentions=discord.AllowedMentions(users=[recipient],roles=False,everyone=False,replied_user=False))
+                else:
+                    # Preserve this week's already-delivered notification and its replies.
+                    await message.edit(content=content,embed=card,allowed_mentions=discord.AllowedMentions.none())
+                finish_selection_handoff(boss_id,raid_id,message.id)
+                log.info("Combined weekly selection handoff delivered boss=%s raid=%s message=%s",boss_id,raid_id,message.id)
+            except Exception:
+                log.exception("Combined weekly selection handoff requires review boss=%s raid=%s",boss_id,raid_id)
+
     async def selection_followups(self, guild, now):
         if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_SELECTION_ENABLED")):
             return
         with sqlite3.connect(DB, timeout=15) as c:
             c.row_factory = sqlite3.Row
             rows = c.execute("SELECT * FROM weekly_prize_claims WHERE dm_state IN ('sent','review','sending')").fetchall()
+        paired = {cid for pair in published_selection_pairs() for cid in pair}
+        await self.combined_selection_handoffs(guild,now)
         for row in rows:
             cid = row["competition_id"]
             try:
                 selected = selection_row(cid)
                 action = due_followup(parse_time(row["end_at"]),now,
-                    selected is not None and selected["post_state"] == "sent",row["dm_state"])
+                    selection_confirmed(selected),row["dm_state"])
+                if action == "fallback" and cid in paired:
+                    continue
                 if not action or (selected is not None and action == "reminder"):
                     continue
                 with sqlite3.connect(DB, timeout=15) as c:
@@ -815,21 +911,15 @@ class WeeklyPrizeClaims(commands.Cog):
                     raise ValueError("Winner membership not verified")
                 if metric not in await self.available_metrics(row):
                     raise ValueError("Activity no longer eligible")
-                channel = await self.planning_channel(guild)
-                if not reserve_selection(cid,row["discord_id"],metric,dt.datetime.now(UTC)):
+                if not any(cid in pair for pair in published_selection_pairs()):
+                    raise ValueError("Published competition pair unavailable")
+                if not reserve_selection(cid,row["discord_id"],metric,dt.datetime.now(UTC),recorded=True):
                     await interaction.followup.send("Your selection is already recorded.",ephemeral=True)
                     return
                 name = metric.replace("_"," ").title()
-                card = discord.Embed(title=f"Next {row['kind']} | {name}",color=0x4CADD0,
-                    description=f"Selected by {member.mention}")
-                card.url = f"{BASE}{cid}"
-                recipient = await guild.fetch_member(HOKAGE_ID)
-                if not channel.permissions_for(recipient).view_channel:
-                    raise ValueError("Hokage cannot view event planning")
-                message = await channel.send(content=f"<@{HOKAGE_ID}> Please create the upcoming WOM competition.",embed=card,allowed_mentions=discord.AllowedMentions(users=[recipient],roles=False,everyone=False,replied_user=False))
-                selection_posted(cid,message.id)
-                log.info("Weekly selection handoff delivered competition=%s message=%s recipient=%s",cid,message.id,HOKAGE_ID)
+                log.info("Weekly selection recorded competition=%s; combined handoff pending",cid)
                 await self.refresh_announcement(guild, cid)
+                await self.combined_selection_handoffs(guild,dt.datetime.now(UTC))
                 await interaction.edit_original_response(content=f"Confirmed: **{name}**.",view=None)
                 await asyncio.sleep(5)
                 await interaction.delete_original_response()

@@ -182,6 +182,66 @@ class WinnerClaimsTests(unittest.TestCase):
 
 
 class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_combined_selection_waits_and_posts_once(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        now = end+dt.timedelta(hours=1)
+        recipient = SimpleNamespace(id=w.HOKAGE_ID)
+        channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=999)),
+            permissions_for=lambda member:SimpleNamespace(view_channel=True))
+        guild = SimpleNamespace(fetch_member=AsyncMock(return_value=recipient))
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            for cid,kind,pid,uid in ((123,"BOTW",7,55),(456,"ROTW",8,66)):
+                w.save_observation(cid,kind,kind,end,(30,pid,"player"),uid,now)
+            w.reserve_announcement(123,456)
+            w.announcement_posted(123,456,777)
+            cog=w.WeeklyPrizeClaims(Mock())
+            cog.planning_channel=AsyncMock(return_value=channel)
+            w.reserve_selection(456,66,"theatre_of_blood",now,recorded=True)
+            await cog.combined_selection_handoffs(guild,now)
+            channel.send.assert_not_awaited()
+            self.assertTrue(w.selection_confirmed(w.selection_row(456)))
+            w.reserve_selection(123,55,"nex",now,recorded=True)
+            await cog.combined_selection_handoffs(guild,now)
+            channel.send.assert_awaited_once()
+            card=channel.send.await_args.kwargs["embed"]
+            self.assertIn("Nex",card.fields[0].value)
+            self.assertIn("Theatre Of Blood",card.fields[1].value)
+            self.assertEqual(w.selection_row(123)["message_id"],999)
+            self.assertEqual(w.selection_row(456)["message_id"],999)
+            w.initialize()
+            await cog.combined_selection_handoffs(guild,now)
+            self.assertEqual(channel.send.await_count,1)
+
+    async def test_combined_selection_deadline_and_legacy_edit(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        now = w.selection_deadline(end)
+        recipient = SimpleNamespace(id=w.HOKAGE_ID)
+        old = SimpleNamespace(id=888,author=SimpleNamespace(id=77),edit=AsyncMock(),
+            content=f"<@{w.HOKAGE_ID}> Please create the upcoming WOM competition.",
+            embeds=[w.discord.Embed(title="Next ROTW | Theatre Of Blood",url=f"{w.BASE}456")])
+        channel=SimpleNamespace(send=AsyncMock(),fetch_message=AsyncMock(return_value=old),
+            permissions_for=lambda member:SimpleNamespace(view_channel=True))
+        guild=SimpleNamespace(fetch_member=AsyncMock(return_value=recipient))
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            for cid,kind,pid,uid in ((123,"BOTW",7,55),(456,"ROTW",8,66)):
+                w.save_observation(cid,kind,kind,end,(30,pid,"player"),uid,end)
+            w.reserve_announcement(123,456)
+            w.announcement_posted(123,456,777)
+            w.reserve_selection(456,66,"theatre_of_blood",end)
+            w.selection_posted(456,888)
+            cog=w.WeeklyPrizeClaims(SimpleNamespace(user=SimpleNamespace(id=77)))
+            cog.planning_channel=AsyncMock(return_value=channel)
+            await cog.combined_selection_handoffs(guild,now-dt.timedelta(seconds=1))
+            old.edit.assert_not_awaited()
+            await cog.combined_selection_handoffs(guild,now)
+            old.edit.assert_awaited_once()
+            self.assertIn("Staff may choose",old.edit.await_args.kwargs["embed"].fields[0].value)
+            channel.send.assert_not_awaited()
+            await cog.combined_selection_handoffs(guild,now)
+            self.assertEqual(old.edit.await_count,1)
+
     async def test_official_notice_bypasses_delay_but_requires_api_and_link(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
         row = dict(id=123,title="Nex BOTW",groupId=w.GROUP,type="classic",
