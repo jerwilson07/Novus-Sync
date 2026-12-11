@@ -412,3 +412,32 @@ class DiscordArtworkReadbackTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(cog.asyncio,"sleep",new=AsyncMock()):
             with self.assertRaisesRegex(ValueError,"embed image reference"):
                 await cog.verify_public_artwork(channel,123,"application",data,lambda m:True)
+
+
+    async def test_inline_attachment_hidden_from_message(self):
+        from types import SimpleNamespace as Obj
+        from unittest.mock import AsyncMock,patch
+        from cogs import native_ticket_cog as cog
+        data=self.png((1,2,3,255))
+        url="https://cdn.discordapp.com/attachments/123/456/reqs.png?ex=1"
+        message=Obj(attachments=[],embeds=[Obj(image=Obj(url=url,proxy_url=None))])
+        channel=Obj(id=123,fetch_message=AsyncMock(return_value=message))
+        with patch.object(cog,"fetch_embedded_artwork",new=AsyncMock(return_value=data)) as fetch:
+            self.assertIs(await cog.verify_public_artwork(channel,789,"application",data,lambda m:True),message)
+            fetch.assert_awaited_once_with(url,8000000)
+
+    def test_hidden_attachment_cdn_origin_and_channel_required(self):
+        from types import SimpleNamespace as Obj
+        from cogs.native_ticket_cog import embedded_artwork_cdn_url
+        def message(url,proxy=None):
+            return Obj(embeds=[Obj(image=Obj(url=url,proxy_url=proxy))])
+        for url in (
+            "https://example.com/attachments/123/456/reqs.png",
+            "https://cdn.discordapp.com/attachments/999/456/reqs.png",
+            "https://cdn.discordapp.com/attachments/123/456/wrong.png",
+            "http://cdn.discordapp.com/attachments/123/456/reqs.png",
+            "https://cdn.discordapp.com@evil.com/attachments/123/456/reqs.png",
+        ):
+            self.assertIsNone(embedded_artwork_cdn_url(message(url),123,"reqs.png"))
+        url="https://media.discordapp.net/attachments/123/456/reqs.png"
+        self.assertEqual(embedded_artwork_cdn_url(message("attachment://reqs.png",url),123,"reqs.png"),url)
