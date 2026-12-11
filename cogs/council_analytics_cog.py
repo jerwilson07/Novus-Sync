@@ -248,7 +248,7 @@ class CouncilAnalyticsCog(commands.Cog):
         self.november_leader_repair.cancel()
     def council_channel(self,guild):
         channel=guild.get_channel(CHANNEL)
-        if not isinstance(channel,discord.TextChannel) or channel.name.casefold()!="council-chat" or channel.permissions_for(guild.default_role).view_channel:
+        if not isinstance(channel,discord.TextChannel) or channel.id!=CHANNEL or channel.permissions_for(guild.default_role).view_channel:
             return None
         for role in guild.roles:
             if role.id not in COUNCIL and not role.is_bot_managed() and not role.permissions.administrator and channel.permissions_for(role).view_channel:
@@ -259,7 +259,7 @@ class CouncilAnalyticsCog(commands.Cog):
         return channel
     def mod_highlight_channel(self,guild):
         channel=guild.get_channel(MOD_CHAT_ID)
-        if (not isinstance(channel,discord.TextChannel) or channel.name.casefold()!="mod-chat"
+        if (not isinstance(channel,discord.TextChannel) or channel.id!=MOD_CHAT_ID
                 or not guild.chunked or not guild.me or channel.permissions_for(guild.default_role).view_channel):
             return None
         perms=channel.permissions_for(guild.me)

@@ -548,15 +548,9 @@ def welcome_text(guild,*,trial=False):
         "support-hub", "pb-leaderboard", "tob-guide", "toa-guide", "tfa-guide",
     )
     tokens = {}
-    channel_ids = {"raid-academy": 1558346492144656465, "join-novus": 1537889319220551753, "support-hub": 1533481323883401216, "tob-guide": 1545859377586511964, "toa-guide": 1548732915196764261, "tfa-guide": 1562300923823263764}
+    channel_ids = {"raid-academy": 1558346492144656465, "join-novus": 1537889319220551753, "support-hub": 1533481323883401216, "tob-guide": 1545859377586511964, "toa-guide": 1548732915196764261, "tfa-guide": 1562300923823263764, "assign-roles": 1532961221698129990, "create-lfg": 1532828125048733777, "pb-leaderboard": 1568280192936443934}
     for name in channel_names:
-        if name in channel_ids:
-            tokens[name.replace("-", "_")] = f"<#{channel_ids[name]}>"
-            continue
-        matches = [c for c in guild.text_channels if c.name == name]
-        tokens[name.replace("-", "_")] = matches[0].mention if len(matches) == 1 else "#" + name
-        if len(matches) != 1:
-            logger.warning("Welcome template: expected one channel named %s; found %s", name, len(matches))
+        tokens[name.replace("-", "_")] = f"<#{channel_ids[name]}>"
     emoji_aliases = {
         "raid_elder": {"raidelder", "raid_elder"},
         "paragon": {"paragon"},
@@ -2622,7 +2616,7 @@ class ApplicationCog(commands.Cog):
                     return
             guild=channel.guild
             target=guild.get_channel(MOD_CHAT_ID)
-            if not isinstance(target,discord.TextChannel) or target.name!="mod-chat" or target.guild.id!=GUILD or not guild.me:
+            if not isinstance(target,discord.TextChannel) or target.id!=MOD_CHAT_ID or target.guild.id!=GUILD or not guild.me:
                 return
             if target.permissions_for(guild.default_role).view_channel:
                 return

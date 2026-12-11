@@ -567,7 +567,7 @@ async def notify_unresolved_nickname(cursor, guild, member, proposed):
         (guild.id, member.id, key),
     )
     cursor.connection.commit()  # Release writer before Discord I/O.
-    channels = [c for c in guild.text_channels if c.name == "welcome-and-verify"]
+    channels = [c for c in guild.text_channels if c.id == 1533538493714792539]
     channel = channels[0] if len(channels) == 1 else None
     link = channel.jump_url if channel else None
     if channel:
@@ -1401,7 +1401,7 @@ class TasksCog(commands.Cog):
 
         channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
         role = guild.get_role(MODERATOR_ROLE_ID)
-        if channel is None or channel.name != "mod-chat" or role is None or guild.me is None:
+        if channel is None or channel.id != NOVUS_MOD_CHAT_CHANNEL_ID or role is None or guild.me is None:
             logger.warning("Novus weekly schedule note: verified channel or Moderator role unavailable")
             return
         permissions = channel.permissions_for(guild.me)
@@ -6906,7 +6906,7 @@ class TasksCog(commands.Cog):
                 (guild.id,),
             ).fetchall()
         channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
-        if not isinstance(channel, discord.TextChannel) or channel.name != "mod-chat":
+        if not isinstance(channel, discord.TextChannel) or channel.id != NOVUS_MOD_CHAT_CHANNEL_ID:
             return
         message = await channel.fetch_message(1577010550171373681)
         if (message.author.id != self.bot.user.id or len(message.embeds) != 1

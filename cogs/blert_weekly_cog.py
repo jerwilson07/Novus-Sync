@@ -270,7 +270,7 @@ class BlertWeeklyCog(commands.Cog):
         council=self.bot.get_cog("CouncilAnalyticsCog")
         if preview:
             if not council or council.council_channel(guild)!=channel:raise RuntimeError("Council privacy changed")
-        elif channel.id!=GENERAL or channel.name not in ("general","general-chat") or channel.guild.id!=GUILD:
+        elif channel.id!=GENERAL or channel.guild.id!=GUILD:
             raise RuntimeError("General channel identity mismatch")
         embed=report_embed(guild,self.bot,metrics,start,end,preview,key)
         if existing:
