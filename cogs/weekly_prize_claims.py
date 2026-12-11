@@ -789,16 +789,34 @@ class WeeklyPrizeClaims(commands.Cog):
                     (cid, interaction.user.id, now.isoformat())).rowcount
             staff_id, confirmed_at = payout_row(cid)
             log.info("Weekly payout recorded competition=%s staff=%s at=%s new=%s", cid, staff_id, confirmed_at, inserted)
+            # Keep the action retryable until the native archive is verified.
+            # The original confirmer and timestamp never change on retry.
+            marker = f"NOVUS_PAYOUT_RECEIPT:{cid}"
+            receipt_text = (
+                f"**Paid in full** — {row['kind']} | {row['title']}\n"
+                f"Winner: <@{row['discord_id']}> ({row['rsn']})\n"
+                f"Confirmed by <@{staff_id}> at <t:{int(parse_time(confirmed_at).timestamp())}:F>\n"
+                f"-# {marker}"
+            )
             try:
-                view = discord.ui.View(timeout=None)
-                view.add_item(discord.ui.Button(label="Payout Complete", style=discord.ButtonStyle.success, disabled=True, custom_id=f"novus:paid:{cid}"))
-                await interaction.message.edit(view=view)
-                if inserted:
-                    await interaction.channel.send(f"Payout confirmed by <@{staff_id}> at <t:{int(now.timestamp())}:F>.", allowed_mentions=discord.AllowedMentions.none())
+                receipt = None
+                async for message in interaction.channel.history(limit=None):
+                    if message.author.id == self.bot.user.id and message.content.endswith(marker):
+                        receipt = message
+                        break
+                if receipt is None:
+                    receipt = await interaction.channel.send(receipt_text, allowed_mentions=discord.AllowedMentions.none())
+                verified = await interaction.channel.fetch_message(receipt.id)
+                if verified.author.id != self.bot.user.id or verified.content != receipt_text:
+                    raise RuntimeError("Payout receipt verification failed")
             except Exception:
-                log.exception("Weekly payout receipt update failed competition=%s", cid)
+                log.exception("Weekly payout receipt verification failed competition=%s", cid)
+                await interaction.followup.send("Payout recorded. Receipt not verified; retry confirmation without paying again.", ephemeral=True)
+                return
             await self.refresh_announcement(interaction.guild, cid)
-            await interaction.followup.send(f"Payout recorded by <@{staff_id}> at {confirmed_at}.", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            await interaction.followup.send(
+                "Payout recorded and receipt verified. Ticket retained until native transcript archival is available.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     async def claim(self, interaction, cid):
         await interaction.response.defer(ephemeral=True)
