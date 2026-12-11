@@ -1541,6 +1541,7 @@ class WOMBot(
             "approve",
             "verificationreminder",
             "winnertest",
+            "winnerbackendtest",
         }
         registered_commands = self.tree.get_commands()
         registered_names = {command.name for command in registered_commands}
