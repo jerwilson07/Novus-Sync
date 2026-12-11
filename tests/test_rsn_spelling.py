@@ -49,14 +49,14 @@ class RSNSpellingTests(unittest.TestCase):
         self.c.execute("INSERT INTO rsn_feed_spelling VALUES(1,3,'xaffluence','XAFFLUENCE','2026-11-29')")
         self.assertEqual(resolve(self.c,1,2,{"id":3,"username":"xaffluence","displayName":"xAffluence"}),"xAffluence")
 
-    def test_unresolved_chat_conflict_preserves_member_spelling(self):
+    def test_verified_chat_wins_and_stale_observation_is_ignored(self):
         from rsn_spelling import save_chat_spelling
         player={"id":3,"username":"xaffluence","displayName":"xaffluence"}
         self.assertTrue(save_chat_spelling(self.c,1,player,"xAffluence","2026-11-29T06:00:00+00:00"))
         self.assertFalse(save_chat_spelling(self.c,1,player,"Xaffluence","2026-11-29T05:00:00+00:00"))
         self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
         remember(self.c,1,2,["XAffluence"])
-        self.assertEqual(resolve(self.c,1,2,player),"XAffluence")
+        self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
         renamed={"id":3,"username":"newname","displayName":"newname"}
         self.assertTrue(save_chat_spelling(self.c,1,renamed,"NewName","2026-11-29T07:00:00+00:00"))
         self.assertEqual(resolve(self.c,1,2,renamed),"NewName")
@@ -77,26 +77,26 @@ class RSNSpellingTests(unittest.TestCase):
         self.assertEqual(self.db.total_changes,changes)
         self.assertFalse(self.db.in_transaction)
 
-    def test_member_submission_wins_even_if_chat_and_wom_agree(self):
+    def test_verified_chat_wins_even_if_member_submission_differs(self):
         from rsn_spelling import save_chat_spelling
         remember(self.c,1,2,["xAffluence"])
         player={"id":3,"username":"xaffluence","displayName":"XAffluence"}
         self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
         save_chat_spelling(self.c,1,player,"XAffluence","2026-12-01T12:00:00+00:00")
-        self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
-        self.assertEqual(resolve(self.c,1,2,player,read_only=True),"xAffluence")
+        self.assertEqual(resolve(self.c,1,2,player),"XAffluence")
+        self.assertEqual(resolve(self.c,1,2,player,read_only=True),"XAffluence")
         self.assertEqual(self.c.execute("SELECT spelling FROM rsn_spelling WHERE discord_id=2").fetchone()[0],"xAffluence")
 
-    def test_normalized_lowercase_cannot_erase_intentional_capitals(self):
+    def test_verified_lowercase_chat_is_not_normalized_wom_key(self):
         from rsn_spelling import save_chat_spelling
         remember(self.c,1,2,["xAffluence"])
         player={"id":3,"username":"xaffluence","displayName":"xaffluence"}
         save_chat_spelling(self.c,1,player,"xaffluence","2026-12-01T12:00:00+00:00")
-        self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
+        self.assertEqual(resolve(self.c,1,2,player),"xaffluence")
 
-    def test_three_way_conflict_preserves_member_input(self):
+    def test_three_way_conflict_prefers_chat(self):
         from rsn_spelling import choose_display_spelling
-        self.assertEqual(choose_display_spelling("xAffluence","Xaffluence","XAffluence","xaffluence"),"xAffluence")
+        self.assertEqual(choose_display_spelling("xAffluence","Xaffluence","XAffluence","xaffluence"),"Xaffluence")
 
     def test_council_confirmed_itssully_spelling_is_scoped_to_verified_novus_link(self):
         guild = 1532817291048124466
@@ -111,7 +111,7 @@ class RSNSpellingTests(unittest.TestCase):
 
     def test_strict_priority_preserves_lowercase_when_deliberately_submitted(self):
         from rsn_spelling import choose_display_spelling
-        self.assertEqual(choose_display_spelling("vecs","Vecs","Vecs","vecs"),"vecs")
+        self.assertEqual(choose_display_spelling("vecs",None,"Vecs","vecs"),"vecs")
         self.assertEqual(choose_display_spelling(None,"Vecs","VECS","vecs"),"Vecs")
         self.assertEqual(choose_display_spelling(None,None,"Vecs","vecs"),"Vecs")
         self.assertEqual(choose_display_spelling(None,None,None,"vecs"),"vecs")
