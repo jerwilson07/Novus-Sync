@@ -51,7 +51,7 @@ def kind(row):
     b = bool(re.search(r"\b(?:ROTW|raid of the week)\b", title, re.I))
     return ("BOTW" if a else "ROTW") if a != b else None
 
-def winning_player(row):
+def ranked_players(row):
     """Use WOM's ranked metric, including the combined total for multi-metric raids."""
     metrics = row.get("metrics") or [{"metric": row.get("metric")}]
     names = [m["metric"] for m in metrics]
@@ -75,6 +75,10 @@ def winning_player(row):
                 raise ValueError("Mismatched WOM player")
             result.append((int(gain), int(player["id"]), str(player.get("displayName") or player["username"])))
     result.sort(reverse=True)
+    return result
+
+def winning_player(row):
+    result = ranked_players(row)
     if not result or (len(result) > 1 and result[0][0] == result[1][0]):
         return None
     return result[0]
@@ -140,13 +144,23 @@ def completed_pairs(rows, now):
             if len(entries) == 2 and {category for category,_ in entries} == {"BOTW","ROTW"}
             and len({cid for _,cid in entries}) == 2]
 
-def public_winners_card(boss, raid):
+def public_winners_card(boss, raid, standings=None):
     card = discord.Embed(title="Weekly Winners", color=0xC5A059)
     for row, label in ((boss,"Boss of the Week"),(raid,"Raid of the Week")):
         # Escape untrusted WOM title text, while keeping the original competition link.
         activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
         activity = discord.utils.escape_markdown(activity or row["title"])
-        card.add_field(name=label,value=f"**{activity}**\n<@{row['discord_id']}> · **{row['gain']:,} KC**\n[Standings]({BASE}{row['competition_id']})",inline=False)
+        podium = f"<@{row['discord_id']}> · **{row['gain']:,} KC**"
+        if standings is not None:
+            entries = standings[row["competition_id"]][:3]
+            lines = []
+            for index, (gain, pid, rsn) in enumerate(entries):
+                name = discord.utils.escape_markdown(discord.utils.escape_mentions(rsn))
+                if index == 0:
+                    name = f"<@{row['discord_id']}>"
+                lines.append(f"{('🥇','🥈','🥉')[index]} {name} · **{gain:,} KC**")
+            podium = "\n".join(lines)
+        card.add_field(name=label,value=f"**{activity}**\n{podium}\n[Standings]({BASE}{row['competition_id']})",inline=False)
     return card
 
 def reserve_announcement(boss_id, raid_id):
@@ -403,6 +417,16 @@ class WeeklyPrizeClaims(commands.Cog):
                 member = await guild.fetch_member(row["discord_id"])
                 if member.bot or not has_novus_member_role(member):
                     raise ValueError("Winner membership not verified")
+            standings = {}
+            for row in (boss,raid):
+                cid = row["competition_id"]
+                detail = await self.get(f"/competitions/{cid}")
+                ranked = ranked_players(detail)
+                if winning_player(detail) != (row["gain"],row["player_id"],row["rsn"]):
+                    break
+                standings[cid] = ranked
+            if len(standings) != 2:
+                continue
             if not reserve_announcement(pair["BOTW"],pair["ROTW"]):
                 continue
             view = discord.ui.View(timeout=None)
@@ -412,7 +436,7 @@ class WeeklyPrizeClaims(commands.Cog):
                     view.add_item(SelectButton(row["kind"],cid))
                 view.add_item(ClaimButton(cid))
             try:
-                message = await channel.send(embed=public_winners_card(boss,raid),view=view,
+                message = await channel.send(embed=public_winners_card(boss,raid,standings),view=view,
                     allowed_mentions=discord.AllowedMentions.none())
                 announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
                 for row in (boss,raid):
