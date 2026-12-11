@@ -186,3 +186,16 @@ def panel_options(panel):
 
 def panel_channel(panel):
     return TYPES[panel_options(panel)[0]].panel_channel
+
+
+# Applicant-facing summary. Keep these synchronized with the approved trial policy.
+MEMBERSHIP_REQUIREMENTS = (
+    "**200+ total raid KC**, or\n"
+    "**Infernal Cape or Dizana's Quiver + 100+ total raid KC**"
+)
+MEMBERSHIP_TRIAL_PATHWAYS = (
+    "**KC Requirements:** 1 month to meet membership requirements.\n"
+    "**Raid Prep Program:** 1 month to complete the mentor program.\n"
+    "**Raid Trial:** Up to 2 weeks to obtain 3 unique member vouches."
+)
+MEMBERSHIP_COMPLETE_PROMPT = "Select **Complete Application** below to submit your details and gear screenshots."
