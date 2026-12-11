@@ -1,5 +1,6 @@
 """Novus applicant KC screening and staff gear review, separate from approval and tenure."""
 import asyncio
+import os
 import datetime
 from zoneinfo import ZoneInfo
 import json
@@ -19,6 +20,7 @@ from cogs.ticket_access_cog import MEE6_ID, ticket_open_state, ticket_controls, 
 from cogs.ticket_introduction import metadata, slug, ticket_name
 from discord.ext import commands, tasks
 
+from native_ticket_policy import CYAN, MEMBERSHIP_REQUIREMENTS, MEMBERSHIP_TRIAL_PATHWAYS, MEMBERSHIP_COMPLETE_PROMPT
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress, rpp_complete
@@ -1323,6 +1325,24 @@ class ApplicationCog(commands.Cog):
     def uses_native_ticket_marker(channel):
         return (getattr(channel,"topic",None) or "").startswith("novus-native-ticket:")
 
+    def applicant_card(self,channel,eligibility,*,submitted=False,approved=False):
+        card=applicant_status_embed(eligibility,submitted=submitted,approved=approved)
+        if (not self.uses_native_ticket_marker(channel) or submitted or approved
+                or not any(f.name=="Application Status" and f.value==APPLICATION_PENDING_TEXT for f in card.fields)):
+            return card
+        card.color=discord.Color(CYAN)
+        for i,field in enumerate(card.fields):
+            if field.name=="Application Status":
+                card.set_field_at(i,name="Membership Requirements",value=MEMBERSHIP_REQUIREMENTS,inline=False)
+                break
+        card.add_field(name="Trial Membership Pathways",value=MEMBERSHIP_TRIAL_PATHWAYS,inline=False)
+        card.description=(card.description or "")+"\n\n"+MEMBERSHIP_COMPLETE_PROMPT
+        image=os.environ.get("NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL","")
+        parsed=urlsplit(image)
+        if parsed.scheme=="https" and parsed.hostname and not parsed.username and not parsed.password:
+            card.set_image(url=image)
+        return card
+
     async def native_application_owner(self,channel):
         adapter=self.bot.get_cog("NativeTicketCog")
         if not adapter:
@@ -1921,7 +1941,7 @@ class ApplicationCog(commands.Cog):
             if view is not None and native_review_ticket(message.channel):
                 self.add_native_delete_control(view)
             store_private_eligibility(message.channel.id,message.id,embeds[0])
-            embeds[0] = applicant_status_embed(embeds[0], submitted=bool(details or form_submission(message.channel.id,message.id)), approved=bool(final_approval(message.channel.id,message.id)))
+            embeds[0] = self.applicant_card(message.channel,embeds[0], submitted=bool(details or form_submission(message.channel.id,message.id)), approved=bool(final_approval(message.channel.id,message.id)))
             return await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
         finally:
             for file in temporary:
@@ -2042,7 +2062,7 @@ class ApplicationCog(commands.Cog):
                     logger.exception("Applicant CA research baseline could not be saved; application continues")
             trial = await self.trial_context(channel, applicant_id)
             eligibility = report_embed(rsn, payload, test, note, trial=trial, logo_url=self.bot.user.display_avatar.url, applicant_id=applicant_id)
-            message = await channel.send(embed=applicant_status_embed(eligibility), view=ApplicationView(self, rsn, separate_prompt=False, trial=trial is not None, graduation=trial.get("approval_pathway") if graduation_ready(trial) else False), allowed_mentions=discord.AllowedMentions.none())
+            message = await channel.send(embed=self.applicant_card(channel,eligibility), view=ApplicationView(self, rsn, separate_prompt=False, trial=trial is not None, graduation=trial.get("approval_pathway") if graduation_ready(trial) else False), allowed_mentions=discord.AllowedMentions.none())
             store_private_eligibility(channel.id,message.id,eligibility)
             save_report(channel.id, applicant_id, rsn, message.id)
             await self.remove_verification_prompt(channel)
@@ -3538,7 +3558,7 @@ class ApplicationCog(commands.Cog):
                         if public_report(full):
                             # Do not overwrite eligibility if the private record is missing.
                             continue
-                        desired=applicant_status_embed(full)
+                        desired=self.applicant_card(channel,full)
                         desired_view=ApplicationView(self,row[1],trial=any(f.name=="Trial Member Graduation" for f in full.fields))
                         if report.content or desired.to_dict()!=report.embeds[0].to_dict() or application_button_layout([r.to_dict() for r in report.components])!=application_button_layout(desired_view.to_components()):
                             await report.edit(content=None,embed=desired,view=desired_view,allowed_mentions=discord.AllowedMentions.none())
