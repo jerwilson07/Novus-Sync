@@ -8,6 +8,8 @@ import copy
 import io
 import logging
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import discord
@@ -20,7 +22,7 @@ from native_ticket_policy import (
     GUILD_ID, TYPES, PANEL_TEXT, RAIDS, GENERAL_OPTIONS, CYAN, RED,
     STAFF_IDS, ROLE_IDS, ACADEMY_PROMPTS, ELDER_PROMPTS, panel_channel,
     panel_options, reviewer_roles, channel_name, ticket_topic, parse_topic,
-    validate_answers, intro_color, TRANSCRIPT_CHANNEL,
+    validate_answers, intro_color, TRANSCRIPT_CHANNEL, primary_ticket_name,
 )
 from native_ticket_store import TicketStore
 from native_ticket_archive import history_snapshot, archive_bytes, digest
@@ -46,6 +48,17 @@ def intro_embed(kind,answers=()):
         if answer:
             embed.add_field(name=label,value=answer,inline=False)
     return embed
+
+def ticket_owner_name(owner):
+    linked=None
+    try:
+        with closing(sqlite3.connect("wom_multi.db")) as db:
+            row=db.execute("SELECT rsn FROM links WHERE guild_id=? AND discord_id=?",
+                           (owner.guild.id,owner.id)).fetchone()
+            linked=row[0] if row else None
+    except sqlite3.Error:
+        logger.warning("Primary ticket RSN lookup unavailable; using first nickname segment",exc_info=True)
+    return primary_ticket_name(linked,owner.nick,owner.name)
 
 def participant_permissions():
     return discord.PermissionOverwrite(view_channel=True,send_messages=True,
@@ -640,10 +653,16 @@ class NativeTicketCog(commands.Cog):
                 raise ValueError("Channel deletion not confirmed")
             if not await asyncio.to_thread(self.store.confirm_deleted,record.number,channel.id):
                 raise ValueError("Deletion receipt not recorded")
-            await interaction.followup.send("Transcript archived. Ticket deleted.",ephemeral=True)
+            # Deleting the channel invalidates its interaction webhook.
+            # Confirm durable success in logs instead of attempting a reply in it.
+            logger.info("Native ticket archive and deletion verified number=%s channel=%s receipt=%s",
+                        record.number,channel.id,receipt.id)
         except Exception:
-            logger.exception("Native archive stopped; retain channel on uncertain or failed archive")
-            await interaction.followup.send("Archive or deletion could not be fully verified. Staff must reconcile before retrying.",ephemeral=True)
+            logger.exception("Native archive stopped; reconcile uncertain archive or deletion")
+            try:
+                await interaction.followup.send("Archive or deletion could not be fully verified. Staff must reconcile before retrying.",ephemeral=True)
+            except discord.NotFound:
+                logger.warning("Native archive status could not be delivered: interaction channel unavailable")
 
     async def reopen_ticket(self,interaction):
         await interaction.response.defer(ephemeral=True,thinking=True)
@@ -676,7 +695,7 @@ class NativeTicketCog(commands.Cog):
             record,created=await asyncio.to_thread(self.store.reserve_reopen,original.number,receipt.id)
             if not created:
                 raise ValueError("Ticket already reopened or pending")
-            channel=await guild.create_text_channel(channel_name(record.number,owner.display_name,record.kind),
+            channel=await guild.create_text_channel(channel_name(record.number,await asyncio.to_thread(ticket_owner_name,owner),record.kind),
                 category=category,topic=ticket_topic(record.kind,owner.id),overwrites=overwrites,
                 reason=f"Reopen native ticket {original.number} by {actor.id}")
             channel=await guild.fetch_channel(channel.id)
@@ -724,7 +743,7 @@ class NativeTicketCog(commands.Cog):
                 return
             if TYPES[kind].fields:
                 await asyncio.to_thread(self.store.save_form,record.number,answers)
-            channel=await guild.create_text_channel(channel_name(record.number,owner.display_name,kind),
+            channel=await guild.create_text_channel(channel_name(record.number,await asyncio.to_thread(ticket_owner_name,owner),kind),
                 category=category,topic=ticket_topic(kind,owner.id),overwrites=overwrites,
                 reason="Novus native ticket pilot")
             channel=await guild.fetch_channel(channel.id)
