@@ -1,10 +1,11 @@
 """Persistent native ticket lifecycle; deliberately not wired to Discord yet."""
 import sqlite3
+import json
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from native_ticket_policy import ticket_topic
+from native_ticket_policy import ticket_topic, validate_answers
 
 @dataclass(frozen=True)
 class TicketRecord:
@@ -41,6 +42,23 @@ class TicketStore:
             db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_archive_hash_v1 (
                 number INTEGER PRIMARY KEY, sha256 TEXT NOT NULL
             )""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_form_v1 (
+                number INTEGER PRIMARY KEY, answers TEXT NOT NULL
+            )""")
+
+    def save_form(self,number,answers):
+        with self.transaction() as db:
+            row=db.execute("SELECT kind,state FROM native_tickets_v1 WHERE number=?",(number,)).fetchone()
+            if not row or row[1]!="creating":
+                raise ValueError("Form requires a reserved ticket")
+            normalized=validate_answers(row[0],answers)
+            db.execute("INSERT INTO native_ticket_form_v1 VALUES (?,?)",(number,json.dumps(normalized)))
+
+    def form_answers(self,number):
+        with self.transaction() as db:
+            row=db.execute("SELECT answers FROM native_ticket_form_v1 WHERE number=?",(number,)).fetchone()
+            return tuple(json.loads(row[0])) if row else None
 
     @contextmanager
     def transaction(self):
