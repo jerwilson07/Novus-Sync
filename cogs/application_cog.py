@@ -1358,6 +1358,20 @@ class ApplicationCog(commands.Cog):
             card.set_image(url=image)
         return card
 
+    async def native_production_approval_allowed(self,channel,actor,report_id=None):
+        # Non-native tickets continue through the existing legacy checks.
+        if not self.uses_native_ticket_marker(channel):
+            return True
+        adapter=self.bot.get_cog("NativeTicketCog")
+        if not adapter:
+            return False
+        owner=await adapter.production_ticket_owner(channel,"application")
+        row=get_report(channel.id)
+        if not owner or not row or row[0]!=owner.id or (report_id is not None and row[2]!=report_id):
+            return False
+        fresh_actor=await channel.guild.fetch_member(actor.id)
+        return is_staff(fresh_actor) and fresh_actor.id!=owner.id and not fresh_actor.bot
+
     async def native_application_owner(self,channel):
         adapter=self.bot.get_cog("NativeTicketCog")
         if not adapter:
@@ -2513,8 +2527,8 @@ class ApplicationCog(commands.Cog):
                     file.close()
 
     async def open_trial_offer(self, interaction, *, report_id=None, parent=None):
-        if self.uses_native_ticket_marker(interaction.channel):
-            return await notice(interaction,False,"Native ticket pilot: real trial membership grants are disabled.",ephemeral=True)
+        if not await self.native_production_approval_allowed(interaction.channel,interaction.user,report_id):
+            return await notice(interaction,False,"Native trial approval is not authorized for this ticket.",ephemeral=True)
         channel=interaction.channel
         if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.category_id!=CATEGORY or not is_staff(interaction.user):
             return await notice(interaction,False,"Only staff may offer trial membership.",ephemeral=True)
@@ -2529,8 +2543,8 @@ class ApplicationCog(commands.Cog):
         await notice(interaction,False,"Select a pathway to grant Trial Member access now. This starts the trial, not full membership. Gear verification stays unchanged.",view=TrialOfferChoice(self,interaction.user.id,row[2],interaction,parent=parent),ephemeral=True)
 
     async def complete_trial_offer(self,interaction,report_id,pathway):
-        if self.uses_native_ticket_marker(interaction.channel):
-            await notice(interaction,False,"Native ticket pilot: real trial membership grants are disabled.",ephemeral=True)
+        if not await self.native_production_approval_allowed(interaction.channel,interaction.user,report_id):
+            await notice(interaction,False,"Native trial approval is not authorized for this ticket.",ephemeral=True)
             return False
         channel=interaction.channel
         if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.category_id!=CATEGORY or not is_staff(interaction.user) or pathway not in TRIAL_OFFER_PATHWAYS:
@@ -2570,6 +2584,8 @@ class ApplicationCog(commands.Cog):
                         with closing(db()) as conn,conn:
                             conn.execute("INSERT INTO application_trial_offers VALUES (?,?,?,?,?,?,NULL,NULL)",(channel.id,report_id,member.id,interaction.user.id,pathway,datetime.datetime.now(datetime.timezone.utc).isoformat()))
                     if not is_trial(member):
+                        if not await self.native_production_approval_allowed(channel,interaction.user,report_id):
+                            raise ValueError("Native trial approval authorization changed.")
                         await member.add_roles(role,reason=f"Novus application trial authorized by {interaction.user.id}: {pathway}")
                     member=await channel.guild.fetch_member(member.id)
                     if not is_trial(member):
@@ -2812,8 +2828,8 @@ class ApplicationCog(commands.Cog):
             return confirmed,already,logged,delivery
 
     async def confirm_approval(self, interaction, *, report_id=None):
-        if self.uses_native_ticket_marker(interaction.channel):
-            return await notice(interaction,False,"Native ticket pilot: real membership grants are disabled.",ephemeral=True)
+        if not await self.native_production_approval_allowed(interaction.channel,interaction.user,report_id):
+            return await notice(interaction,False,"Native membership approval is not authorized for this ticket.",ephemeral=True)
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user):
             await notice(interaction, False, "Only staff may approve applications.", ephemeral=True)
@@ -2839,8 +2855,8 @@ class ApplicationCog(commands.Cog):
         )
 
     async def complete_approval(self, interaction, message_id, pathway):
-        if self.uses_native_ticket_marker(interaction.channel):
-            return await notice(interaction,False,"Native ticket pilot: real membership grants are disabled.",ephemeral=True)
+        if not await self.native_production_approval_allowed(interaction.channel,interaction.user,message_id):
+            return await notice(interaction,False,"Native membership approval is not authorized for this ticket.",ephemeral=True)
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user) or pathway not in ("standard","alternative","rpp","raidtrial"):
             await notice(interaction, False, "Only authorized staff may approve applications.", ephemeral=True)
@@ -2913,6 +2929,8 @@ class ApplicationCog(commands.Cog):
                             if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='trial_analytics_episodes'").fetchone():
                                 current = conn.execute("SELECT episode_id FROM trial_analytics_episodes WHERE guild_id=? AND discord_id=? AND ended_at IS NULL", (GUILD, applicant_id)).fetchone()
                                 trial_episode_id = current[0] if current else None
+                    if not await self.native_production_approval_allowed(channel,interaction.user,message_id):
+                        raise ValueError("Native membership approval authorization changed.")
                     member, already, logged = await verify.approve_member(channel.guild, interaction.user, member, pathway=PATHWAYS[pathway])
                 save_final_approval(channel.id, message_id, interaction.user.id, pathway,
                                     trial_episode_id=trial_episode_id, applicant_id=applicant_id)
@@ -3644,7 +3662,11 @@ class ApplicationCog(commands.Cog):
 
     async def notify_application_staff(self,channel,report_id):
         if self.uses_native_ticket_marker(channel):
-            return
+            adapter=self.bot.get_cog("NativeTicketCog")
+            owner=await adapter.production_ticket_owner(channel,"application") if adapter else None
+            row=get_report(channel.id)
+            if not owner or not row or row[0]!=owner.id or row[2]!=report_id:
+                return
         """One notice per new application, after gear evidence and submission are saved."""
         try:
             if channel.id==TEST_CHANNEL or final_approval(channel.id,report_id) or trial_offer(channel.id,report_id):
