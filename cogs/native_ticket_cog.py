@@ -52,6 +52,17 @@ def participant_permissions():
         mention_everyone=False,create_public_threads=False,create_private_threads=False,
         send_messages_in_threads=False)
 
+def diary_bot(guild,kind):
+    if kind!="pvm-diary":
+        return None
+    configured=os.environ.get("NATIVE_DIARY_APEX_BOT_ID","")
+    if not configured.isdecimal():
+        raise ValueError("Apex bot identity must be explicitly configured")
+    member=guild.get_member(int(configured))
+    if not member or not member.bot or member.id==guild.me.id:
+        raise ValueError("Configured Apex bot not available")
+    return member
+
 def ticket_overwrites(guild,owner,kind):
     if guild.me is None:
         raise ValueError("Bot membership unavailable")
@@ -60,6 +71,11 @@ def ticket_overwrites(guild,owner,kind):
             guild.me:discord.PermissionOverwrite(view_channel=True,send_messages=True,
                 read_message_history=True,attach_files=True,embed_links=True,
                 manage_channels=True,manage_roles=True,manage_messages=True)}
+    apex=diary_bot(guild,kind)
+    if apex:
+        result[apex]=discord.PermissionOverwrite(view_channel=True,send_messages=True,
+            read_message_history=True,attach_files=True,embed_links=True,
+            manage_channels=False,manage_roles=False,create_public_threads=False,create_private_threads=False)
     for rid in reviewer_roles(kind):
         role=guild.get_role(rid)
         if role is None:
@@ -78,7 +94,13 @@ def privacy_ok(channel,owner,kind,participants=()):
         return False
     required=reviewer_roles(kind)
     participants=set(participants)
-    allowed=set(required)|participants
+    try:
+        apex=diary_bot(guild,kind)
+    except ValueError:
+        return False
+    if apex and (not channel.permissions_for(apex).view_channel or not channel.permissions_for(apex).send_messages):
+        return False
+    allowed=set(required)|participants|({apex.id} if apex else set())
     # Explicit overwrites may grant only the owner, bot and reviewer roles.
     for target,overwrite in channel.overwrites.items():
         if overwrite.view_channel is True and target.id not in allowed|{owner.id,guild.me.id}:
@@ -86,7 +108,7 @@ def privacy_ok(channel,owner,kind,participants=()):
     for member in guild.members:
         if member.id in (owner.id,guild.me.id,guild.owner_id) or member.guild_permissions.administrator:
             continue
-        authorized=member.id in participants or bool({r.id for r in member.roles}&required)
+        authorized=member.id in participants or (apex is not None and member.id==apex.id) or bool({r.id for r in member.roles}&required)
         if channel.permissions_for(member).view_channel != authorized:
             return False
     return True
@@ -609,7 +631,12 @@ class NativeTicketCog(commands.Cog):
             if not await asyncio.to_thread(self.store.opened,record.number,channel.id):
                 raise ValueError("Ticket state could not be recorded")
             # Test observations only. No role pings during the isolated pilot.
-            await channel.send(embed=intro_embed(kind,answers),view=TicketControlView(self,kind),allowed_mentions=NO_MENTIONS)
+            embed=intro_embed(kind,answers)
+            if kind=="pvm-diary":
+                # Apex checks this actual Sync-authored opening message, not
+                # a user-provided topic or impersonated legacy ticket.
+                embed.add_field(name="Applicant",value=f"<@{owner.id}>",inline=False)
+            await channel.send(embed=embed,view=TicketControlView(self,kind),allowed_mentions=NO_MENTIONS)
             await interaction.followup.send(f"Ticket created: {channel.mention}",ephemeral=True)
         except Exception:
             logger.exception("Native ticket pilot failed; reservation retained for reconciliation")
