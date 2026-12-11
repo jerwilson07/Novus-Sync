@@ -9,6 +9,7 @@ import io
 import hashlib
 import logging
 import os
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -17,6 +18,7 @@ from urllib.parse import urlsplit
 import discord
 from discord.ext import commands
 from discord import app_commands
+import aiohttp
 from aiohttp import web
 from PIL import Image
 from native_ticket_viewer_web import create_app, valid_origin
@@ -89,9 +91,42 @@ def same_artwork(original,received):
         return False
 
 
+def embedded_artwork_cdn_url(message,channel_id,filename):
+    """Discord may omit attachments that are referenced inline by an embed."""
+    for embed in message.embeds:
+        image=embed.image
+        if not image:
+            continue
+        for value in (getattr(image,"url",None),getattr(image,"proxy_url",None)):
+            if not value:
+                continue
+            parsed=urlsplit(str(value))
+            if (parsed.scheme=="https" and parsed.netloc in ("cdn.discordapp.com","media.discordapp.net")
+                    and re.fullmatch(r"/attachments/"+str(channel_id)+r"/[0-9]+/"+re.escape(filename),parsed.path)):
+                return str(value)
+    return None
+
+
+async def fetch_embedded_artwork(url,limit):
+    # Only called with the exact Discord CDN reference from our own panel.
+    # No redirects, credentials or unrestricted third-party fetches.
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+        async with session.get(url,allow_redirects=False) as response:
+            if response.status!=200:
+                raise ValueError(f"Discord image CDN status {response.status}")
+            if response.content_length is not None and response.content_length>limit:
+                raise ValueError("Discord image exceeds verification limit")
+            chunks=bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                chunks.extend(chunk)
+                if len(chunks)>limit:
+                    raise ValueError("Discord image exceeds verification limit")
+            return bytes(chunks)
+
+
 async def verify_public_artwork(channel,message_id,panel,original,matches):
-    # Discord's attachment/embed processing can lag message creation/edit.
-    # Recover only the exact bot-owned message, never create a second panel.
+    # Discord hides inline attachments from message.attachments. Verify the
+    # original via the embed's trusted CDN reference in that case.
     reason="unknown"
     for delay in (0,1,2,4,8):
         if delay:
@@ -100,27 +135,34 @@ async def verify_public_artwork(channel,message_id,panel,original,matches):
         if not matches(message):
             raise ValueError(f"{panel}: public panel identity mismatch")
         filename=PANEL_ARTWORK[panel][0]
-        if len(message.attachments)!=1 or message.attachments[0].filename!=filename:
-            reason=f"expected one {filename}; observed {len(message.attachments)} attachment(s)"
-            continue
-        attachment=message.attachments[0]
-        if not 0<attachment.size<=max(len(original)*3,8000000):
-            raise ValueError(f"{panel}: artwork attachment size outside safe bounds")
+        limit=max(len(original)*3,8000000)
+        image_urls=[str(e.image.url) for e in message.embeds if e.image and e.image.url]
         try:
-            received=await attachment.read()
-        except discord.HTTPException:
-            reason="attachment CDN read unavailable"
+            if len(message.attachments)==1 and message.attachments[0].filename==filename:
+                attachment=message.attachments[0]
+                if not 0<attachment.size<=limit:
+                    raise ValueError(f"{panel}: artwork attachment size outside safe bounds")
+                expected=urlsplit(str(attachment.url)).path
+                if not any(url=="attachment://"+filename or (expected and urlsplit(url).path==expected) for url in image_urls):
+                    reason="embed image reference not yet available or differs from attachment"
+                    continue
+                received=await attachment.read()
+            elif not message.attachments:
+                url=embedded_artwork_cdn_url(message,channel.id,filename)
+                if not url:
+                    reason="hidden attachment has no matching Discord CDN embed image reference"
+                    continue
+                received=await fetch_embedded_artwork(url,limit)
+            else:
+                reason=f"unexpected attachment count or filename: {len(message.attachments)}"
+                continue
+        except (discord.HTTPException,aiohttp.ClientError,asyncio.TimeoutError,ValueError) as exc:
+            reason=f"artwork read unavailable ({type(exc).__name__})"
             continue
-        if not await asyncio.to_thread(same_artwork,original,received):
+        if not 0<len(received)<=limit or not await asyncio.to_thread(same_artwork,original,received):
             reason=f"original pixels differ (uploaded={len(original)} received={len(received)})"
             continue
-        image_urls=[str(e.image.url) for e in message.embeds if e.image and e.image.url]
-        expected=urlsplit(str(attachment.url)).path
-        # Check the actual attachment reference, not just any embed image.
-        if not any(url=="attachment://"+filename or (expected and urlsplit(url).path==expected) for url in image_urls):
-            reason="embed image reference not yet available or differs from attachment"
-            continue
-        logger.info("Native public artwork verified panel=%s message=%s bytes=%s exact=%s",panel,message_id,len(received),digest(original)==digest(received))
+        logger.info("Native public artwork verified panel=%s message=%s bytes=%s exact=%s inline=%s",panel,message_id,len(received),digest(original)==digest(received),not message.attachments)
         return message
     raise ValueError(f"{panel}: published original artwork failed verification: {reason}")
 
