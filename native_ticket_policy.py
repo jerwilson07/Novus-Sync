@@ -85,12 +85,12 @@ ACADEMY_BUTTON_STYLES = {
     "hmt": "danger", "toa": "secondary", "tfa": "primary",
 }
 RAIDS = {
+    "tfa": "The Fractured Archive",
     "cox": "Chambers of Xeric",
     "cmcox": "Chambers of Xeric (CM)",
     "tob": "Theatre of Blood",
     "hmt": "Theatre of Blood (HM)",
     "toa": "Tombs of Amascut",
-    "tfa": "The Fractured Archive",
 }
 TYPES = {
     "report": TicketType("Report an Issue", GENERAL_CATEGORY, SUPPORT_CHANNEL,
