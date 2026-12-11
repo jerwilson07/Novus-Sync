@@ -843,7 +843,7 @@ class WeeklyPrizeClaims(commands.Cog):
                 return
             me = guild.me
             # Reuse the canonical staff policy from existing general tickets.
-            staff = [guild.get_role(rid) for rid in PAYOUT_STAFF]
+            staff = [guild.get_role(rid) for rid in STAFF_IDS]
             if me is None or any(role is None for role in staff) or not category.permissions_for(me).manage_channels:
                 await interaction.followup.send("Ticket permissions need staff verification. Please contact staff.",ephemeral=True)
                 log.warning("Weekly prize ticket preflight failed competition=%s",cid)
