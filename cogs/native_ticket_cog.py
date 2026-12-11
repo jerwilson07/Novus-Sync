@@ -39,9 +39,13 @@ def panel_embed(panel):
     title,description,_=PANEL_TEXT[panel]
     return discord.Embed(title=title,description=description,color=CYAN)
 
+def intro_title(kind):
+    spec=TYPES[kind]
+    return "NOVUS | "+(spec.emoji+" " if kind in GENERAL_OPTIONS and spec.emoji else "")+spec.label
+
 def intro_embed(kind,answers=()):
     spec=TYPES[kind]
-    embed=discord.Embed(title="NOVUS | "+spec.label,description=spec.intro,color=intro_color(kind))
+    embed=discord.Embed(title=intro_title(kind),description=spec.intro,color=intro_color(kind))
     if kind in RAIDS:
         embed.add_field(name="Raid",value=RAIDS[kind],inline=False)
     for (label,_),answer in zip(spec.fields,answers):
@@ -355,6 +359,46 @@ class NativeTicketCog(commands.Cog):
         self.views.append(view)
         logger.info("Native academy pilot dropdown updated and verified message=%s order=%s",message_id,",".join(desired))
 
+    async def refresh_open_pilot_tickets(self,guild):
+        # Only persisted, currently open pilot tickets. Never rename legacy MEE6 channels.
+        for channel in await guild.fetch_channels():
+            if not isinstance(channel,discord.TextChannel):
+                continue
+            identity=parse_topic(channel.topic,guild.id,channel.category_id)
+            if not identity or identity[1]!=self.owner_id:
+                continue
+            kind=identity[0]
+            owner=await self.verified_owner(channel,kind)
+            if not owner:
+                continue
+            record=await asyncio.to_thread(self.store.by_channel,channel.id)
+            if not record or record.state!="open":
+                continue
+            desired=channel_name(record.number,await asyncio.to_thread(ticket_owner_name,owner),kind)
+            if channel.name!=desired:
+                await channel.edit(name=desired,reason="Native pilot primary RSN naming")
+                fresh=await guild.fetch_channel(channel.id)
+                if fresh.name!=desired or not await self.verified_owner(fresh,kind):
+                    raise ValueError("Pilot ticket name readback mismatch")
+                logger.info("Native pilot primary RSN ticket name verified channel=%s name=%s",channel.id,desired)
+            if kind in GENERAL_OPTIONS and TYPES[kind].emoji:
+                old_title="NOVUS | "+TYPES[kind].label
+                async for msg in channel.history(limit=30,oldest_first=True):
+                    if msg.author.id!=guild.me.id or not any(e.title==old_title for e in msg.embeds):
+                        continue
+                    if not any(getattr(c,"custom_id",None)=="novus:ticket:v1:archive" for row in msg.components for c in row.children):
+                        continue
+                    embeds=[e.copy() for e in msg.embeds]
+                    for embed in embeds:
+                        if embed.title==old_title:
+                            embed.title=intro_title(kind)
+                    await msg.edit(embeds=embeds,allowed_mentions=NO_MENTIONS)
+                    fresh=await channel.fetch_message(msg.id)
+                    if not any(e.title==intro_title(kind) for e in fresh.embeds):
+                        raise ValueError("Pilot ticket icon readback mismatch")
+                    logger.info("Native pilot ticket icon verified channel=%s message=%s",channel.id,msg.id)
+                    break
+
     @commands.Cog.listener()
     async def on_ready(self):
         if not self.panel_ids.get("academy"):
@@ -365,6 +409,7 @@ class NativeTicketCog(commands.Cog):
                 if guild:
                     channel=await self.private_pilot_channel(guild)
                     await self.refresh_pilot_academy(guild,channel)
+                    await self.refresh_open_pilot_tickets(guild)
             except Exception:
                 logger.exception("Native academy pilot dropdown refresh withheld")
 
@@ -382,6 +427,7 @@ class NativeTicketCog(commands.Cog):
                     raise ValueError("Staff authorization unavailable")
                 channel=await self.private_pilot_channel(guild)
                 await self.refresh_pilot_academy(guild,channel)
+                await self.refresh_open_pilot_tickets(guild)
                 for panel in PANEL_TEXT:
                     existing=self.panel_ids.get(panel)
                     if existing:
@@ -704,7 +750,7 @@ class NativeTicketCog(commands.Cog):
                 raise ValueError("Reopened ticket privacy not verified")
             if not await asyncio.to_thread(self.store.opened,record.number,channel.id):
                 raise ValueError("Reopened ticket state not recorded")
-            embed=discord.Embed(title="NOVUS | "+TYPES[record.kind].label,
+            embed=discord.Embed(title=intro_title(record.kind),
                 description=f"Ticket #{original.number} has been reopened. Please continue the conversation here.",color=intro_color(record.kind))
             await channel.send(embed=embed,view=TicketControlView(self,record.kind),allowed_mentions=NO_MENTIONS)
             # Prior transcript stays staff-only. Previous invitees are not restored.
