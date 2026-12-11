@@ -44,6 +44,25 @@ def report_member_label(guild, member_id):
     return discord.utils.escape_mentions(discord.utils.escape_markdown(" ".join(name.split())))
 
 
+def promotion_rank_label(guild, rank):
+    name = str(rank).strip()
+    key = name.casefold()
+    emoji = next((e for e in guild.emojis if e.name.casefold() == key and e.available), None)
+    label = name.upper() if key in {"ca", "gm"} else name.title()
+    return f"{emoji} {label}" if emoji else label
+
+
+def promotion_entry_label(entry):
+    member = entry["member"]
+    name = report_member_label(member.guild, member.id)
+    rsn = str(entry["rsn"])
+    if rsn.casefold() != member.display_name.strip().casefold():
+        name += f" ({discord.utils.escape_markdown(discord.utils.escape_mentions(rsn))})"
+    return (f"- {name}: "
+            f"{promotion_rank_label(member.guild, entry['current_rank'])} → "
+            f"{promotion_rank_label(member.guild, entry['target_rank'])}")
+
+
 def render_promotion_names(value, guild):
     # The raw staff report is retained for internal acknowledgement logic.
     # Cap labels at the original mention length to preserve embed limits.
@@ -4605,9 +4624,7 @@ class TasksCog(commands.Cog):
                     "**Due Today**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']}"
+                            f"{promotion_entry_label(entry)}"
                         )
                         for entry
                         in due_today
@@ -4619,9 +4636,7 @@ class TasksCog(commands.Cog):
                     "**Overdue Promotions**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']} "
+                            f"{promotion_entry_label(entry)} "
                             f"({entry['overdue_days']}d overdue)"
                         )
                         for entry
@@ -5087,9 +5102,7 @@ class TasksCog(commands.Cog):
                 "**In-Game Promotions Due Today**\n"
                 + "\n".join(
                     (
-                        f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                        f"{entry['current_rank']} → "
-                        f"{entry['target_rank']}"
+                        f"{promotion_entry_label(entry)}"
                     )
                     for entry
                     in due_today_promotions
@@ -5101,9 +5114,7 @@ class TasksCog(commands.Cog):
                 "**Overdue In-Game Promotions**\n"
                 + "\n".join(
                     (
-                        f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                        f"{entry['current_rank']} → "
-                        f"{entry['target_rank']} "
+                        f"{promotion_entry_label(entry)} "
                         f"({entry['overdue_days']}d overdue)"
                     )
                     for entry
@@ -5302,9 +5313,7 @@ class TasksCog(commands.Cog):
                     "**Due Today**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']} today"
+                            f"{promotion_entry_label(entry)} today"
                         )
                         for entry
                         in due_today
@@ -5316,9 +5325,7 @@ class TasksCog(commands.Cog):
                     "**Overdue**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']} "
+                            f"{promotion_entry_label(entry)} "
                             f"({entry['overdue_days']}d overdue)"
                         )
                         for entry
@@ -5331,10 +5338,8 @@ class TasksCog(commands.Cog):
                     "**Coming Up (Next 7 Days)**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']} on "
-                            f"{entry['eligible_at'].date()} "
+                            f"{promotion_entry_label(entry)} on "
+                            f"<t:{int(entry['eligible_at'].timestamp())}:D> "
                             f"({entry['days_until']}d)"
                         )
                         for entry
@@ -6365,9 +6370,7 @@ class TasksCog(commands.Cog):
                     ),
                     value="\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']}"
+                            f"{promotion_entry_label(entry)}"
                         )
                         for entry
                         in due_today_promotions
@@ -6383,9 +6386,7 @@ class TasksCog(commands.Cog):
                     ),
                     value="\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']} "
+                            f"{promotion_entry_label(entry)} "
                             f"({entry['overdue_days']}d overdue)"
                         )
                         for entry
