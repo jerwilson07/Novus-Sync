@@ -93,12 +93,12 @@ def initialize():
         conn.execute("INSERT OR IGNORE INTO bot_stats (key,value) VALUES (?,?)",("application_staff_notices_enabled_at",datetime.datetime.now(datetime.timezone.utc).isoformat()))
 
 def application_staff_notice_text(roles):
-    mentions=f"{roles[0].mention} {roles[1].mention}"
+    mentions=" ".join(role.mention for role in roles)
     return f"{check()} **Application Ready for Review**\n{mentions}"
 
 
 def legacy_application_staff_notice_texts(roles):
-    mentions=f"{roles[0].mention} {roles[1].mention}"
+    mentions=" ".join(role.mention for role in roles)
     return {
         f"{mentions}\n**Reviewing application…**\n-# Application and gear screenshots are ready for review.",
         f"**Reviewing application…**\n{mentions}\n-# Application and gear screenshots are ready for review.",
@@ -1883,7 +1883,8 @@ class ApplicationCog(commands.Cog):
                 with closing(db()) as conn,conn:
                     conn.execute("DELETE FROM application_form_prompts WHERE channel_id=? AND message_id=?",(channel.id,prompt_id))
         if not resolved:return
-        roles=[channel.guild.get_role(ROLE_IDS[n]) for n in ("moderator","trial moderator")]
+        role_names=("moderator","trial moderator","council") if self.uses_native_ticket_marker(channel) else ("moderator","trial moderator")
+        roles=[channel.guild.get_role(ROLE_IDS[n]) for n in role_names]
         if all(roles):
             exact=legacy_application_staff_notice_texts(roles) | {application_staff_notice_text(roles)}
             with closing(db()) as conn:
@@ -3688,7 +3689,8 @@ class ApplicationCog(commands.Cog):
             report=await channel.fetch_message(report_id)
             if report.author.id!=self.bot.user.id or len(report.embeds)<2 or report.embeds[1].title not in DETAILS_TITLES or not report.embeds[1].image.url:
                 return
-            roles=[channel.guild.get_role(ROLE_IDS[name]) for name in ("moderator","trial moderator")]
+            role_names=("moderator","trial moderator","council") if self.uses_native_ticket_marker(channel) else ("moderator","trial moderator")
+            roles=[channel.guild.get_role(ROLE_IDS[name]) for name in role_names]
             if not channel.guild.me or any(role is None for role in roles):
                 logger.warning("Application staff notice deferred: role mapping unavailable")
                 return
