@@ -17,7 +17,7 @@ DIARY_CATEGORY = 1560643971623944203
 ELDER_CATEGORY = 1560644228420341770
 ACADEMY_CATEGORY = 1560642906518331402
 TRANSCRIPT_CHANNEL = 1533185114593427627
-CYAN = 0x55C9E9
+CYAN = 0x00A8E1
 PING_STAFF = frozenset(ROLE_IDS[name] for name in ("council", "moderator", "trial moderator"))
 RAID_ELDER = ROLE_IDS["raid elder"]
 
@@ -43,10 +43,27 @@ STAFF_FIELDS = (
 ELDER_FIELDS = (
     ("Raids You Wish to Teach", True),
     ("Raid Experience & Proficiency", True),
-    ("Raid Knowledge & Familiarity With Guides", True),
     ("Teaching Experience", True),
-    ("Availability & Additional Information", True),
+    ("Teaching Approach", True),
+    ("Availability / Time Zone", True),
 )
+ELDER_PROMPTS = (
+    "Specify raids, difficulty modes and roles you're comfortable teaching.",
+    "Describe your KC, mechanical knowledge and advanced strategies.",
+    "Describe any experience mentoring learners or helping others improve.",
+    "How would you help a learner who repeatedly struggles with a mechanic?",
+    "When are you generally available to teach?",
+)
+ELDER_INTRO = (
+    "Thank you for your interest in becoming a **Raid Elder**. "
+    "Please complete the application for staff review.\n\n"
+    "If selected to move forward, staff will coordinate one or more "
+    "**trial teaching runs** to evaluate your raid knowledge, communication, "
+    "and teaching ability.\n\n"
+    "-# You are not expected to teach every raid. We value quality instruction "
+    "and proficiency in your chosen content."
+)
+ELDER_INTRO_COLOR = 0xFF312D
 ACADEMY_FIELDS = (
     ("Current KC / Experience", True),
     ("Areas for Improvement", True),
@@ -82,7 +99,7 @@ TYPES = {
         bot="Novus Apex"),
     "raid-elder": TicketType("Raid Elder Application", ELDER_CATEGORY, ACADEMY_CHANNEL,
         "Apply to become a Raid Elder.",
-        "Complete the application below. Selected applicants will participate in trial teaching runs.",
+        ELDER_INTRO,
         fields=ELDER_FIELDS),
     **{key: TicketType("Raid Academy Request", ACADEMY_CATEGORY, ACADEMY_CHANNEL, label,
         "Complete the form below to help our Raid Elders coordinate your session.",
@@ -94,7 +111,7 @@ PANEL_TEXT = {
     "general": ("NOVUS | Support & Tickets", "Select a category below to open a private ticket with our staff team.", "Select a ticket category..."),
     "pvm-diary": ("NOVUS | PvM Diary Applications", "Use `/diary` to check your progress.", "Apply"),
     "academy": ("NOVUS | Raid Academy", "Learn raids, improve your mechanics and progress into advanced content with guidance from our Raid Elders.", "Select a raid..."),
-    "raid-elder": ("NOVUS | Become a Raid Elder", "Help members improve through the Novus Raid Academy.\n\nWe're seeking proficient raiders who can teach current strategies and uphold Novus standards. You do not need to teach every raid.", "Apply for Raid Elder"),
+    "raid-elder": ("NOVUS | Become a Raid Elder", "Help members improve through the Novus Raid Academy.\n\nWe're seeking proficient raiders who can teach current strategies and uphold Novus standards. You do **not** need to teach every raid.\n\nSelect **Apply** below for staff review.", "Apply for Raid Elder"),
 }
 CONTROLS = ("Add Member", "Remove Member", "Transcript & Delete")
 TOPIC_RE = re.compile(r"novus-native-ticket:v1:([a-z0-9-]+):([1-9][0-9]{16,19})")
