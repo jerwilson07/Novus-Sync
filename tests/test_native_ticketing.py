@@ -8,7 +8,7 @@ from native_ticket_policy import (
     APPLICATION_CATEGORY_ID, DIARY_CATEGORY, STAFF_IDS, RAID_ELDER,
     parse_topic, ticket_topic, channel_name, reviewer_roles, validate_answers,
     panel_options, panel_channel, intro_color, CYAN, RED, SUPPORT_CHANNEL, ACADEMY_CHANNEL,
-    primary_ticket_name,
+    primary_ticket_name, public_panel_authorized, opening_ping_roles, ROLE_IDS, PING_STAFF, JOIN_CHANNEL,
 )
 from native_ticket_store import TicketStore
 
@@ -54,6 +54,31 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn(RAID_ELDER,reviewer_roles("pvm-diary"))
         self.assertFalse(reviewer_roles("unknown"))
 
+    def test_public_authorization_exact_binding_and_role_policy(self):
+        bindings={"application":(JOIN_CHANNEL,TRANSCRIPT),"pvm-diary":(SUPPORT_CHANNEL,TRANSCRIPT+1)}
+        def allowed(kind="application",guild=GUILD_ID,channel=JOIN_CHANNEL,message=TRANSCRIPT,**options):
+            flags={"enabled":True,"bot":False,"can_view":True,"role_ids":set()}
+            flags.update(options)
+            return public_panel_authorized(kind,guild,channel,message,bindings,**flags)
+        self.assertTrue(allowed())
+        self.assertFalse(allowed(enabled=False))
+        self.assertFalse(allowed(bot=True))
+        self.assertFalse(allowed(can_view=False))
+        self.assertFalse(allowed(guild=1))
+        self.assertFalse(allowed(channel=CHANNEL))
+        self.assertFalse(allowed(message=TRANSCRIPT+1))
+        self.assertFalse(allowed("pvm-diary",channel=SUPPORT_CHANNEL,message=TRANSCRIPT+1))
+        self.assertTrue(allowed("pvm-diary",channel=SUPPORT_CHANNEL,message=TRANSCRIPT+1,role_ids={ROLE_IDS["member"]}))
+        self.assertFalse(allowed("pvm-diary",channel=SUPPORT_CHANNEL,message=TRANSCRIPT+1,role_ids={ROLE_IDS["member"],ROLE_IDS["clan friend"]}))
+
+    def test_opening_ping_roles(self):
+        self.assertFalse(opening_ping_roles("report",public=False))
+        self.assertFalse(opening_ping_roles("application",public=True))
+        self.assertFalse(opening_ping_roles("pvm-diary",public=True))
+        self.assertEqual(opening_ping_roles("tfa",public=True),{RAID_ELDER})
+        self.assertEqual(opening_ping_roles("raid-elder",public=True),PING_STAFF|{RAID_ELDER})
+        self.assertEqual(opening_ping_roles("support",public=True),PING_STAFF)
+
     def test_form_validation(self):
         self.assertEqual(len(STAFF_FIELDS),5)
         self.assertEqual(validate_answers("staff",[" a ","b","c","d",""]),("a","b","c","d",""))
@@ -88,6 +113,33 @@ class StoreTests(unittest.TestCase):
         reopened=TicketStore(self.path)
         self.assertEqual(reopened.pilot_panels(CHANNEL),{"application":TRANSCRIPT,"pvm-diary":TRANSCRIPT+1})
         self.assertEqual(reopened.pilot_panels(CHANNEL+1),{})
+
+    def test_public_bindings_are_separate_and_canonical(self):
+        self.store.save_pilot_panel(CHANNEL,"application",TRANSCRIPT)
+        self.store.save_public_panel("application",JOIN_CHANNEL,TRANSCRIPT+1)
+        with self.assertRaises(ValueError):
+            self.store.save_public_panel("general",JOIN_CHANNEL,TRANSCRIPT+2)
+        recovered=TicketStore(self.path)
+        self.assertEqual(recovered.public_panels(),{"application":(JOIN_CHANNEL,TRANSCRIPT+1)})
+        self.assertEqual(recovered.pilot_panels(CHANNEL),{"application":TRANSCRIPT})
+
+    def test_public_provenance_is_immutable_and_preserved_on_reopen(self):
+        pilot,_=self.store.reserve("support",OWNER)
+        again,created=self.store.reserve("support",OWNER,public=True)
+        self.assertFalse(created)
+        self.assertEqual(again,pilot)
+        self.assertFalse(self.store.is_public_ticket(pilot.number))
+        live,_=self.store.reserve("report",OWNER,public=True)
+        self.store.opened(live.number,CHANNEL)
+        self.store.begin_archive(live.number,CHANNEL)
+        self.store.confirm_archive(live.number,CHANNEL,TRANSCRIPT)
+        self.store.confirm_deleted(live.number,CHANNEL)
+        recovered=TicketStore(self.path)
+        self.assertTrue(recovered.is_public_ticket(live.number))
+        reopened,created=recovered.reserve_reopen(live.number,TRANSCRIPT)
+        self.assertTrue(created)
+        self.assertTrue(recovered.is_public_ticket(reopened.number))
+        self.assertFalse(recovered.is_public_ticket(pilot.number))
 
     def test_duplicate_reservation_across_restart(self):
         row,created=self.store.reserve("support",OWNER)
