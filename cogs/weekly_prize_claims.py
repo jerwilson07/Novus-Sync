@@ -869,44 +869,6 @@ class WeeklyPrizeClaims(commands.Cog):
                 log.exception("Weekly prize ticket creation incomplete competition=%s; staff review",cid)
                 await interaction.followup.send("Your claim may have been created. Please contact staff rather than opening another.",ephemeral=True)
 
-class WinnerTestView(discord.ui.LayoutView):
-    """Isolated interactive preview; never touches production claim state."""
-    def __init__(self, owner_id):
-        super().__init__(timeout=900)
-        self.owner_id = owner_id
-        panel = discord.ui.Container(accent_colour=0x4CADD0)
-        panel.add_item(discord.ui.TextDisplay("## Weekly Winners #1\n-# TEST ONLY · Simulated results"))
-        for category, activity, gains in (("Boss","Phantom Muspah",(327,241,186)),("Raid","The Fractured Archive",(42,36,29))):
-            panel.add_item(discord.ui.Separator())
-            podium = "\n".join(f"{emoji} {name} · **{gain} KC**" for emoji,name,gain in zip(
-                ("<:pb1:1572259759548272752>","<:pb2:1572259827885940928>","<:pb3:1572260053191491634>"),
-                (f"<@{owner_id}>","Test Player 2","Test Player 3"),gains))
-            panel.add_item(discord.ui.TextDisplay(f"### {category} of the Week\n**{activity}**\n{podium}"))
-            row = discord.ui.ActionRow()
-            for label, completed, style in ((f"Select Next {category}","Selection Confirmed",discord.ButtonStyle.primary),("Claim Winnings","Winnings Claimed",discord.ButtonStyle.success)):
-                button = discord.ui.Button(label=label,style=style)
-                async def callback(interaction, button=button, completed=completed):
-                    if interaction.user.id != self.owner_id or interaction.channel_id != 1580675660811206837:
-                        await interaction.response.send_message("Only the simulated winner can use this test button.",ephemeral=True)
-                        return
-                    button.label = completed
-                    button.disabled = True
-                    await interaction.response.edit_message(view=self)
-                    log.info("WINNER_TEST_ACTION completed=%s",completed)
-                button.callback = callback
-                row.add_item(button)
-            panel.add_item(row)
-        self.add_item(panel)
-
-class WinnerPreview(commands.Cog):
-    @discord.app_commands.command(name="winnertest",description="Preview weekly winners in the private test channel")
-    async def winnertest(self, interaction: discord.Interaction):
-        if interaction.guild_id != GUILD or interaction.channel_id != 1580675660811206837 or not isinstance(interaction.user,discord.Member) or not any(role.id in STAFF_IDS for role in interaction.user.roles):
-            await interaction.response.send_message("Staff testing channel only.",ephemeral=True)
-            return
-        await interaction.response.send_message(view=WinnerTestView(interaction.user.id),allowed_mentions=discord.AllowedMentions.none())
-        log.info("WINNER_TEST_PREVIEW posted")
 
 async def setup(bot):
     await bot.add_cog(WeeklyPrizeClaims(bot))
-    await bot.add_cog(WinnerPreview())
