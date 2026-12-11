@@ -48,7 +48,10 @@ class PolicyTests(unittest.TestCase):
     def test_reviewer_roles(self):
         self.assertEqual(reviewer_roles("report"),STAFF_IDS)
         self.assertEqual(reviewer_roles("tob"),STAFF_IDS | {RAID_ELDER})
-        self.assertNotIn(RAID_ELDER,reviewer_roles("raid-elder"))
+        self.assertEqual(reviewer_roles("raid-elder"),STAFF_IDS | {RAID_ELDER})
+        self.assertIn(RAID_ELDER,TYPES["raid-elder"].ping_roles)
+        self.assertNotIn(RAID_ELDER,reviewer_roles("application"))
+        self.assertNotIn(RAID_ELDER,reviewer_roles("pvm-diary"))
         self.assertFalse(reviewer_roles("unknown"))
 
     def test_form_validation(self):
