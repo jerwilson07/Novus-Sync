@@ -1342,7 +1342,7 @@ class ApplicationCog(commands.Cog):
                     f=card.fields[i]
                     if f.name=="Application Status" and f.value=="Thanks! Your application is ready for staff review.":
                         card.remove_field(i)
-                        card.description=(card.description or "").rstrip()+"\n\n"+f"{check()} **Application ready for review**"
+                        card.description=(card.description or "").rstrip()+"\n\n"+f"{check()} **Ready for review**"
             return card
         if not any(f.name=="Application Status" and f.value==APPLICATION_PENDING_TEXT for f in card.fields):
             return card
