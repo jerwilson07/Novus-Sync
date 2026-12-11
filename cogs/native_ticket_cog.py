@@ -552,6 +552,11 @@ class NativeTicketCog(commands.Cog):
                     await self.refresh_first_reward_receipt()
                 except Exception:
                     logger.exception("Existing reward transcript link refresh withheld")
+                try:
+                    for line in await self.public_artwork_inventory(self.bot.get_guild(GUILD_ID)):
+                        logger.info("Native panel artwork inventory %s",line)
+                except Exception:
+                    logger.warning("Native panel artwork inventory unavailable",exc_info=True)
         if not self.panel_ids.get("academy"):
             return
         async with self.panel_lock:
@@ -623,6 +628,35 @@ class NativeTicketCog(commands.Cog):
         return (interaction.guild_id==GUILD_ID and interaction.channel_id==self.release_channel_id
                 and is_staff(interaction.user) and (self.production or not confirm))
 
+    async def public_artwork_inventory(self,guild):
+        """Read-only inventory: identify original panel messages without copying their art."""
+        if not guild or guild.id!=GUILD_ID or not guild.me:
+            return []
+        lines=[]
+        for panel,variable in PUBLIC_ARTWORK_ENV.items():
+            if os.environ.get(variable):
+                continue
+            channel=await guild.fetch_channel(panel_channel(panel))
+            if not isinstance(channel,discord.TextChannel):
+                continue
+            if not channel.permissions_for(guild.me).read_message_history:
+                continue
+            candidates=[]
+            async for message in channel.history(limit=100):
+                if not (message.author.bot or message.webhook_id):
+                    continue
+                count=sum(1 for embed in message.embeds if embed.image and embed.image.url)
+                count+=sum(1 for attachment in message.attachments
+                    if (attachment.content_type or "").startswith("image/"))
+                if not count:
+                    continue
+                # Do not log signed CDN URLs or message bodies. Selection stays with staff.
+                candidates.append(f"{message.jump_url} ({count} image{'s' if count!=1 else ''})")
+                if len(candidates)>=5:
+                    break
+            lines.append(f"{panel}: "+(" | ".join(candidates) if candidates else "No bot image candidates in latest 100 messages"))
+        return lines
+
     async def public_release_preflight(self,guild):
         if not guild or guild.id!=GUILD_ID or not guild.chunked or not guild.me:
             raise ValueError("Full Novus guild membership unavailable")
@@ -676,6 +710,13 @@ class NativeTicketCog(commands.Cog):
                 if not is_staff(actor):
                     raise ValueError("Staff authorization unavailable")
                 await self.private_release_channel(guild,actor)
+                if not confirm:
+                    missing=await self.public_artwork_inventory(guild)
+                    if missing:
+                        return await interaction.followup.send(
+                            "Original artwork configuration is missing. Candidate source messages (staff must verify the exact artwork):\n"
+                            +"\n".join(missing)[:1750],ephemeral=True,allowed_mentions=NO_MENTIONS,
+                            suppress_embeds=True)
                 targets=await self.public_release_preflight(guild)
                 if not confirm:
                     return await interaction.followup.send("Public destinations, artwork and bot permissions passed preflight. No panels published or changed.",ephemeral=True)
