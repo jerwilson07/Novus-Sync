@@ -134,7 +134,7 @@ class WinnerClaimsTests(unittest.TestCase):
 
 
 class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_two_observations_dm_and_announcement_only_once(self):
+    async def test_two_observations_events_posts_only_once_no_dm(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
         boss = dict(id=123,title="Nex BOTW",groupId=w.GROUP,type="classic",
                     startsAt="2026-12-07T20:00:00Z",endsAt=end.isoformat(),
@@ -142,13 +142,13 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     participations=[participant(7,30,"nex")])
         raid = dict(boss,id=456,title="TFA ROTW",metrics=[{"metric":"the_fractured_archive"}],
                     participations=[participant(8,40,"the_fractured_archive")])
-        members = {55:SimpleNamespace(id=55,bot=False,send=AsyncMock()),
-                   66:SimpleNamespace(id=66,bot=False,send=AsyncMock())}
+        members = {55:SimpleNamespace(id=55,mention='<@55>',bot=False,send=AsyncMock()),
+                   66:SimpleNamespace(id=66,mention='<@66>',bot=False,send=AsyncMock())}
         class FakeTextChannel:
             guild = SimpleNamespace(id=w.GUILD)
             send = AsyncMock(return_value=SimpleNamespace(id=999))
             def permissions_for(self, member):
-                return SimpleNamespace(send_messages=True,embed_links=True)
+                return SimpleNamespace(view_channel=True,send_messages=True,embed_links=True)
         general = FakeTextChannel()
         guild = SimpleNamespace(id=w.GUILD,me=object(),
             fetch_member=AsyncMock(side_effect=lambda uid:members[uid]),
@@ -160,25 +160,23 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             for row in (boss,raid):
                 await cog.review_competition(guild,row,end+dt.timedelta(minutes=29))
                 await cog.review_competition(guild,row,end+dt.timedelta(minutes=30))
-            await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=30))
             for member in members.values():
                 member.send.assert_not_awaited()
             general.send.assert_not_awaited()
             for row in (boss,raid):
                 await cog.review_competition(guild,row,end+dt.timedelta(minutes=45))
-            await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=45))
-            for uid,label in ((55,"Select Next Boss"),(66,"Select Next Raid")):
-                members[uid].send.assert_awaited_once()
-                view=members[uid].send.await_args.kwargs["view"]
+            for call, (uid,label) in zip(general.send.await_args_list, ((55,"Select Next Boss"),(66,"Select Next Raid"))):
+                members[uid].send.assert_not_awaited()
+                self.assertEqual(call.kwargs["content"], members[uid].mention)
+                view=call.kwargs["view"]
                 self.assertEqual([item.item.label for item in view.children],[label,"Claim Winnings"])
-            general.send.assert_awaited_once()
+            self.assertEqual(general.send.await_count,2)
             self.assertEqual(w.claim_row(123)["dm_state"],"sent")
             self.assertEqual(w.claim_row(456)["dm_state"],"sent")
             w.initialize()
             restarted=w.WeeklyPrizeClaims(Mock())
             for row in (boss,raid):
                 await restarted.review_competition(guild,row,end+dt.timedelta(hours=1))
-            await restarted.announce_winners(guild,[boss,raid],end+dt.timedelta(hours=1))
             for member in members.values():
-                member.send.assert_awaited_once()
-            general.send.assert_awaited_once()
+                member.send.assert_not_awaited()
+            self.assertEqual(general.send.await_count,2)
