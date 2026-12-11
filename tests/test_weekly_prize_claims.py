@@ -165,12 +165,14 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             general.send.assert_not_awaited()
             for row in (boss,raid):
                 await cog.review_competition(guild,row,end+dt.timedelta(minutes=45))
-            for call, (uid,label) in zip(general.send.await_args_list, ((55,"Select Next Boss"),(66,"Select Next Raid"))):
-                members[uid].send.assert_not_awaited()
-                self.assertEqual(call.kwargs["content"], members[uid].mention)
-                view=call.kwargs["view"]
-                self.assertEqual([item.item.label for item in view.children],[label,"Claim Winnings"])
-            self.assertEqual(general.send.await_count,2)
+            general.send.assert_not_awaited()
+            await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=45))
+            self.assertEqual(general.send.await_count,1)
+            view=general.send.await_args.kwargs["view"]
+            self.assertEqual([item.item.label for item in view.children],
+                             ["Select Next Boss","Claim Winnings","Select Next Raid","Claim Winnings"])
+            for member in members.values():
+                member.send.assert_not_awaited()
             self.assertEqual(w.claim_row(123)["dm_state"],"sent")
             self.assertEqual(w.claim_row(456)["dm_state"],"sent")
             w.initialize()
@@ -179,4 +181,5 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await restarted.review_competition(guild,row,end+dt.timedelta(hours=1))
             for member in members.values():
                 member.send.assert_not_awaited()
-            self.assertEqual(general.send.await_count,2)
+            await restarted.announce_winners(guild,[boss,raid],end+dt.timedelta(hours=1))
+            self.assertEqual(general.send.await_count,1)
