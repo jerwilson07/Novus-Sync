@@ -4,6 +4,8 @@ Specialized application/diary/elder workflows remain gated until their existing
 review adapters have been verified. No MEE6 messages are impersonated.
 """
 import asyncio
+import copy
+import io
 import logging
 import os
 from pathlib import Path
@@ -15,9 +17,10 @@ from native_ticket_policy import (
     GUILD_ID, TYPES, PANEL_TEXT, RAIDS, GENERAL_OPTIONS, CYAN, RED,
     STAFF_IDS, ROLE_IDS, ACADEMY_PROMPTS, ELDER_PROMPTS, panel_channel,
     panel_options, reviewer_roles, channel_name, ticket_topic, parse_topic,
-    validate_answers, intro_color,
+    validate_answers, intro_color, TRANSCRIPT_CHANNEL,
 )
 from native_ticket_store import TicketStore
+from native_ticket_archive import history_snapshot, archive_bytes, digest
 
 logger=logging.getLogger("WOMBot")
 PILOT_KINDS=frozenset(GENERAL_OPTIONS)|frozenset(RAIDS)
@@ -162,6 +165,36 @@ class ParticipantSelect(discord.ui.View):
         selector.callback=select
         self.add_item(selector)
 
+class ArchiveConfirmation(discord.ui.View):
+    def __init__(self,cog,actor_id,channel_id):
+        super().__init__(timeout=90)
+        self.cog=cog
+        self.actor_id=actor_id
+        self.channel_id=channel_id
+    @discord.ui.button(label="Confirm",style=discord.ButtonStyle.danger)
+    async def confirm(self,interaction,button):
+        if interaction.user.id!=self.actor_id or interaction.channel_id!=self.channel_id:
+            await interaction.response.send_message("This confirmation is not yours.",ephemeral=True)
+            return
+        self.stop()
+        await self.cog.archive_ticket(interaction)
+    @discord.ui.button(label="Cancel",style=discord.ButtonStyle.secondary)
+    async def cancel(self,interaction,button):
+        if interaction.user.id!=self.actor_id:
+            await interaction.response.send_message("This confirmation is not yours.",ephemeral=True)
+            return
+        self.stop()
+        await interaction.response.edit_message(content="Cancelled.",view=None)
+
+class ArchiveView(discord.ui.View):
+    def __init__(self,cog):
+        super().__init__(timeout=None)
+        self.cog=cog
+    @discord.ui.button(label="Reopen Ticket",style=discord.ButtonStyle.success,
+                       custom_id="novus:ticket:v1:reopen")
+    async def reopen(self,interaction,button):
+        await self.cog.reopen_ticket(interaction)
+
 class TicketControlView(discord.ui.View):
     def __init__(self,cog):
         super().__init__(timeout=None)
@@ -175,6 +208,11 @@ class TicketControlView(discord.ui.View):
     async def remove(self,interaction,button):
         await self.cog.open_participant_select(interaction,False)
 
+    @discord.ui.button(label="Transcript & Delete",style=discord.ButtonStyle.danger,
+                       custom_id="novus:ticket:v1:archive")
+    async def archive(self,interaction,button):
+        await self.cog.open_archive_confirmation(interaction)
+
 class NativeTicketCog(commands.Cog):
     def __init__(self,bot,owner_id,panel_ids,store):
         self.bot=bot
@@ -186,6 +224,9 @@ class NativeTicketCog(commands.Cog):
         controls=TicketControlView(self)
         self.bot.add_view(controls)
         self.views.append(controls)
+        archive=ArchiveView(self)
+        self.bot.add_view(archive)
+        self.views.append(archive)
         for panel,message_id in self.panel_ids.items():
             view=PanelView(self,panel)
             self.bot.add_view(view,message_id=message_id)
@@ -266,6 +307,173 @@ class NativeTicketCog(commands.Cog):
         except Exception:
             logger.warning("Native ticket participant change withheld or requires reconciliation",exc_info=True)
             await interaction.followup.send("Access change could not be completed or verified. Staff must review before retrying.",ephemeral=True)
+
+    async def private_archive_channel(self,guild):
+        channel=await guild.fetch_channel(TRANSCRIPT_CHANNEL)
+        if (not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID
+                or not guild.chunked or guild.me is None
+                or channel.permissions_for(guild.default_role).view_channel):
+            raise ValueError("Archive destination not verified")
+        for target,overwrite in channel.overwrites.items():
+            if overwrite.view_channel is True and target.id not in STAFF_IDS|{guild.me.id,guild.owner_id}:
+                # Refuse unknown access grants, including other bot identities.
+                raise ValueError("Unexpected archive access grant")
+        for member in guild.members:
+            if (member.id in (guild.me.id,guild.owner_id) or member.guild_permissions.administrator):
+                continue
+            if channel.permissions_for(member).view_channel and not is_staff(member):
+                raise ValueError("Archive is visible outside staff")
+        permissions=channel.permissions_for(guild.me)
+        if not all((permissions.view_channel,permissions.read_message_history,
+                    permissions.send_messages,permissions.attach_files,permissions.embed_links)):
+            raise ValueError("Archive destination lacks bot permissions")
+        return channel
+
+    async def open_archive_confirmation(self,interaction):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            await self.verified_staff_context(interaction)
+            await self.private_archive_channel(interaction.guild)
+        except Exception:
+            await interaction.followup.send("Ticket or archive permissions could not be verified.",ephemeral=True)
+            return
+        await interaction.followup.send(
+            "Archive this ticket and delete the channel?",
+            view=ArchiveConfirmation(self,interaction.user.id,interaction.channel_id),ephemeral=True)
+
+    async def require_no_threads(self,channel):
+        if channel.threads:
+            raise ValueError("Ticket contains active threads")
+        if any([t async for t in channel.archived_threads(limit=1)]):
+            raise ValueError("Ticket contains archived threads")
+        if any([t async for t in channel.archived_threads(limit=1,private=True)]):
+            raise ValueError("Ticket contains archived private threads")
+
+    async def archive_ticket(self,interaction):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            record,actor,channel,owner,states=await self.verified_staff_context(interaction)
+            guild=channel.guild
+            destination=await self.private_archive_channel(guild)
+            await self.require_no_threads(channel)
+            # Preflight the complete history before changing permissions.
+            messages,snapshot=await history_snapshot(channel)
+            data=await archive_bytes(record,messages,copy.deepcopy(snapshot),guild.filesize_limit)
+            if not await asyncio.to_thread(self.store.begin_archive,record.number,channel.id):
+                raise ValueError("Archive already in progress")
+            # Freeze ordinary participants and reviewer roles while retaining read access.
+            # Administrators bypass Discord overwrites; re-read history before deletion.
+            overwrites=channel.overwrites
+            for target,overwrite in overwrites.items():
+                if target.id!=guild.me.id:
+                    overwrite.send_messages=False
+                    overwrite.create_public_threads=False
+                    overwrite.create_private_threads=False
+                    overwrite.send_messages_in_threads=False
+                    overwrite.add_reactions=False
+            await channel.edit(overwrites=overwrites,reason=f"Native ticket archive by {actor.id}")
+            fresh=await guild.fetch_channel(channel.id)
+            if parse_topic(fresh.topic,guild.id,fresh.category_id)!=(record.kind,record.owner_id):
+                raise ValueError("Ticket identity changed")
+            for member in guild.members:
+                if member.id in (guild.me.id,guild.owner_id) or member.guild_permissions.administrator:
+                    continue
+                if fresh.permissions_for(member).view_channel and fresh.permissions_for(member).send_messages:
+                    raise ValueError("Ticket could not be frozen")
+            await self.require_no_threads(fresh)
+            _,current=await history_snapshot(fresh)
+            if current!=snapshot:
+                raise ValueError("Ticket changed during archive")
+            destination=await self.private_archive_channel(guild)
+            filename=f"novus-ticket-{record.number}.zip"
+            embed=discord.Embed(title=f"NOVUS | Ticket #{record.number}",
+                description=f"**Type:** {TYPES[record.kind].label}\\n**Opened by:** <@{record.owner_id}>\\n**Archived by:** <@{actor.id}>",
+                color=CYAN)
+            receipt=await destination.send(embed=embed,file=discord.File(io.BytesIO(data),filename=filename),
+                view=ArchiveView(self),allowed_mentions=NO_MENTIONS)
+            destination=await self.private_archive_channel(guild)
+            verified=await destination.fetch_message(receipt.id)
+            if (verified.author.id!=guild.me.id or len(verified.attachments)!=1
+                    or verified.attachments[0].filename!=filename
+                    or digest(await verified.attachments[0].read())!=digest(data)):
+                raise ValueError("Archive delivery not verified")
+            await self.require_no_threads(fresh)
+            _,current=await history_snapshot(fresh)
+            if current!=snapshot:
+                raise ValueError("Ticket changed after archival")
+            if not await asyncio.to_thread(self.store.confirm_archive,record.number,channel.id,receipt.id):
+                raise ValueError("Archive receipt not recorded")
+            if not await asyncio.to_thread(self.store.deletion_allowed,record.number,channel.id):
+                raise ValueError("Deletion is not authorized")
+            await self.private_archive_channel(guild)
+            await self.require_no_threads(fresh)
+            _,current=await history_snapshot(fresh)
+            if current!=snapshot:
+                raise ValueError("Ticket changed before deletion")
+            await fresh.delete(reason=f"Verified native archive {receipt.id}")
+            try:
+                await guild.fetch_channel(channel.id)
+            except discord.NotFound:
+                pass
+            else:
+                raise ValueError("Channel deletion not confirmed")
+            if not await asyncio.to_thread(self.store.confirm_deleted,record.number,channel.id):
+                raise ValueError("Deletion receipt not recorded")
+            await interaction.followup.send("Transcript archived. Ticket deleted.",ephemeral=True)
+        except Exception:
+            logger.exception("Native archive stopped; retain channel on uncertain or failed archive")
+            await interaction.followup.send("Archive or deletion could not be fully verified. Staff must reconcile before retrying.",ephemeral=True)
+
+    async def reopen_ticket(self,interaction):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            guild=interaction.guild
+            if guild is None or guild.id!=GUILD_ID or interaction.channel_id!=TRANSCRIPT_CHANNEL:
+                raise ValueError("Not the transcript channel")
+            actor=await guild.fetch_member(interaction.user.id)
+            if not is_staff(actor):
+                raise ValueError("Staff only")
+            archive=await self.private_archive_channel(guild)
+            message_id=getattr(interaction.message,"id",None)
+            original=await asyncio.to_thread(self.store.by_transcript,message_id)
+            if (not original or original.state!="deleted" or original.kind not in PILOT_KINDS
+                    or original.owner_id!=self.owner_id):
+                raise ValueError("No verified deleted pilot ticket")
+            receipt=await archive.fetch_message(message_id)
+            if (receipt.author.id!=guild.me.id or len(receipt.attachments)!=1
+                    or receipt.attachments[0].filename!=f"novus-ticket-{original.number}.zip"):
+                raise ValueError("Archive receipt invalid")
+            owner=await guild.fetch_member(original.owner_id)
+            category=await guild.fetch_channel(TYPES[original.kind].category)
+            if (owner.bot or not isinstance(category,discord.CategoryChannel)
+                    or category.permissions_for(guild.default_role).view_channel):
+                raise ValueError("Owner or category unavailable")
+            for existing in category.text_channels:
+                if owner in existing.overwrites and existing.permissions_for(owner).view_channel:
+                    raise ValueError("Existing ticket requires review")
+            overwrites=ticket_overwrites(guild,owner,original.kind)
+            record,created=await asyncio.to_thread(self.store.reserve_reopen,original.number,receipt.id)
+            if not created:
+                raise ValueError("Ticket already reopened or pending")
+            channel=await guild.create_text_channel(channel_name(record.number,owner.display_name,record.kind),
+                category=category,topic=ticket_topic(record.kind,owner.id),overwrites=overwrites,
+                reason=f"Reopen native ticket {original.number} by {actor.id}")
+            channel=await guild.fetch_channel(channel.id)
+            if (parse_topic(channel.topic,guild.id,channel.category_id)!=(record.kind,record.owner_id)
+                    or not privacy_ok(channel,owner,record.kind)):
+                raise ValueError("Reopened ticket privacy not verified")
+            if not await asyncio.to_thread(self.store.opened,record.number,channel.id):
+                raise ValueError("Reopened ticket state not recorded")
+            embed=discord.Embed(title="NOVUS | "+TYPES[record.kind].label,
+                description=f"Ticket #{original.number} has been reopened. Please continue the conversation here.",color=intro_color(record.kind))
+            await channel.send(embed=embed,view=TicketControlView(self),allowed_mentions=NO_MENTIONS)
+            # Prior transcript stays staff-only. Previous invitees are not restored.
+            await receipt.edit(view=None)
+            await archive.send(f"Ticket #{original.number} reopened as {channel.mention}.",allowed_mentions=NO_MENTIONS)
+            await interaction.followup.send(f"Ticket reopened: {channel.mention}",ephemeral=True)
+        except Exception:
+            logger.exception("Native ticket reopening withheld or requires reconciliation")
+            await interaction.followup.send("Ticket could not be reopened or verified. Staff must review before retrying.",ephemeral=True)
 
     async def create_ticket(self,interaction,kind,message_id,answers):
         if not self.authorized(interaction,kind,message_id):
