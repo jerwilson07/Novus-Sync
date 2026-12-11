@@ -368,3 +368,47 @@ class RepositoryArtworkTests(unittest.TestCase):
                 self.assertEqual(attachment.fp.read(),data)
             finally:
                 attachment.close()
+
+
+class DiscordArtworkReadbackTests(unittest.IsolatedAsyncioTestCase):
+    def png(self,color,compression=6):
+        import io
+        from PIL import Image
+        out=io.BytesIO()
+        Image.new("RGBA",(24,24),color).save(out,format="PNG",compress_level=compression)
+        return out.getvalue()
+
+    def test_lossless_reencoding_only(self):
+        from cogs.native_ticket_cog import same_artwork
+        original=self.png((1,2,3,255),0)
+        alternate=self.png((1,2,3,255),9)
+        self.assertNotEqual(original,alternate)
+        self.assertTrue(same_artwork(original,alternate))
+        self.assertFalse(same_artwork(original,self.png((2,2,3,255))))
+        self.assertFalse(same_artwork(original,b"not png"))
+
+    async def test_delayed_embed_readback_retries_same_message(self):
+        from types import SimpleNamespace as Obj
+        from unittest.mock import AsyncMock,patch
+        from cogs import native_ticket_cog as cog
+        data=self.png((1,2,3,255))
+        url="https://cdn.discordapp.com/attachments/123/456/reqs.png?ex=1"
+        attachment=Obj(filename="reqs.png",size=len(data),url=url,read=AsyncMock(return_value=data))
+        first=Obj(attachments=[attachment],embeds=[])
+        second=Obj(attachments=[attachment],embeds=[Obj(image=Obj(url=url))])
+        channel=Obj(fetch_message=AsyncMock(side_effect=[first,second]))
+        with patch.object(cog.asyncio,"sleep",new=AsyncMock()):
+            self.assertIs(await cog.verify_public_artwork(channel,123,"application",data,lambda m:True),second)
+        self.assertEqual(channel.fetch_message.await_count,2)
+
+    async def test_wrong_embed_reference_rejected(self):
+        from types import SimpleNamespace as Obj
+        from unittest.mock import AsyncMock,patch
+        from cogs import native_ticket_cog as cog
+        data=self.png((1,2,3,255))
+        attachment=Obj(filename="reqs.png",size=len(data),url="https://cdn.discordapp.com/attachments/123/456/reqs.png",read=AsyncMock(return_value=data))
+        message=Obj(attachments=[attachment],embeds=[Obj(image=Obj(url="https://cdn.discordapp.com/attachments/123/789/reqs.png"))])
+        channel=Obj(fetch_message=AsyncMock(return_value=message))
+        with patch.object(cog.asyncio,"sleep",new=AsyncMock()):
+            with self.assertRaisesRegex(ValueError,"embed image reference"):
+                await cog.verify_public_artwork(channel,123,"application",data,lambda m:True)
