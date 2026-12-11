@@ -149,6 +149,18 @@ def parse_topic(topic, guild_id, category_id):
         return None
     return kind, int(owner)
 
+def primary_ticket_name(linked_rsn, nickname, username):
+    """Use the linked main RSN first, then the first valid nickname segment."""
+    from common import nickname_rsn_parts
+    for value in (linked_rsn,nickname):
+        parts=nickname_rsn_parts(value)
+        if parts and re.fullmatch(r"[A-Za-z0-9 _-]{1,12}",parts[0]) and parts[0].strip(" _-"):
+            return parts[0]
+    # Unverified applicants may not have an RSN yet. Never concatenate alts.
+    parts=nickname_rsn_parts(username)
+    return parts[0] if parts else "member"
+
+
 def channel_name(number, display_name, kind):
     if kind not in TYPES or type(number) is not int or number < 1:
         raise ValueError("Invalid ticket number or category")
