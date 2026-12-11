@@ -28,8 +28,12 @@ class TicketStore:
                 state TEXT NOT NULL CHECK(state IN ('creating','open','archiving','archived','deleted')),
                 transcript_id INTEGER UNIQUE
             )""")
-            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS native_ticket_active_v1
-                ON native_tickets_v1(kind,owner_id) WHERE state != 'deleted'""")
+            db.execute("DROP INDEX IF EXISTS native_ticket_active_v1")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS native_ticket_active_v2
+                ON native_tickets_v1(kind,owner_id) WHERE state != 'deleted' AND kind != 'winnings'""")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_competition_v1 (
+                competition_id INTEGER PRIMARY KEY, number INTEGER NOT NULL UNIQUE
+            )""")
             db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_participants_v1 (
                 number INTEGER NOT NULL, member_id INTEGER NOT NULL,
                 state TEXT NOT NULL CHECK(state IN ('adding','active','removing')),
@@ -125,8 +129,33 @@ class TicketStore:
             row = db.execute("SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE channel_id=?", (channel_id,)).fetchone()
             return TicketRecord(*row) if row else None
 
+    def reserve_winnings(self, competition_id, owner_id):
+        if type(competition_id) is not int or competition_id <= 0:
+            raise ValueError("Invalid competition ID")
+        ticket_topic("winnings", owner_id)
+        with self.transaction() as db:
+            row = db.execute("""SELECT t.number,t.kind,t.owner_id,t.channel_id,t.state,t.transcript_id
+                FROM native_tickets_v1 t JOIN native_ticket_competition_v1 c ON c.number=t.number
+                WHERE c.competition_id=?""", (competition_id,)).fetchone()
+            if row:
+                if row[2] != owner_id:
+                    raise ValueError("Competition winner mismatch")
+                return TicketRecord(*row), False
+            cur = db.execute("INSERT INTO native_tickets_v1(kind,owner_id,state) VALUES ('winnings',?,'creating')", (owner_id,))
+            number = cur.lastrowid
+            db.execute("INSERT INTO native_ticket_competition_v1 VALUES (?,?)", (competition_id,number))
+            db.execute("INSERT INTO native_ticket_public_origin_v1 VALUES (?)", (number,))
+            return TicketRecord(number,"winnings",owner_id,None,"creating",None), True
+
+    def winnings_competition(self, number):
+        with self.transaction() as db:
+            row = db.execute("SELECT competition_id FROM native_ticket_competition_v1 WHERE number=?", (number,)).fetchone()
+            return row[0] if row else None
+
     def reserve(self, kind, owner_id, *, public=False):
         """Return (record, created). Uncertain creates block duplicate attempts."""
+        if kind == "winnings":
+            raise ValueError("Use competition-specific reservation")
         ticket_topic(kind, owner_id)
         with self.transaction() as db:
             row = db.execute("""SELECT number,kind,owner_id,channel_id,state,transcript_id
