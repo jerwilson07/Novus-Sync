@@ -196,10 +196,10 @@ def winner_view(boss, raid, standings=None, number=None):
         button = ClaimButton(cid)
         if paid:
             button.item.disabled = True
-            button.item.label = "Payout Complete"
+            button.item.label = "Reward Delivered"
         elif row["ticket_state"] == "created":
             button.item.disabled = True
-            button.item.label = "Winnings Claimed"
+            button.item.label = "Reward Claimed"
         buttons.add_item(button)
         container.add_item(buttons)
     view.add_item(container)
@@ -307,7 +307,7 @@ def save_observation(cid, category, title, end, winner, discord_id, now):
 class ClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:weeklyclaim:(?P<cid>[1-9]\d*)"):
     def __init__(self, cid):
         self.cid = int(cid)
-        super().__init__(discord.ui.Button(label="Claim Winnings", style=discord.ButtonStyle.success,
+        super().__init__(discord.ui.Button(label="Claim Reward", style=discord.ButtonStyle.success,
                          custom_id=f"novus:weeklyclaim:{self.cid}"))
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
@@ -322,7 +322,7 @@ class ClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:we
 class PayoutButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:weeklypayout:(?P<cid>[1-9]\d*)"):
     def __init__(self, cid):
         self.cid = int(cid)
-        super().__init__(discord.ui.Button(label="Confirm Payout", style=discord.ButtonStyle.success, custom_id=f"novus:weeklypayout:{self.cid}"))
+        super().__init__(discord.ui.Button(label="Confirm Reward Delivery", style=discord.ButtonStyle.success, custom_id=f"novus:weeklypayout:{self.cid}"))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
@@ -331,7 +331,7 @@ class PayoutButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:w
     async def callback(self, interaction):
         cog = interaction.client.get_cog("WeeklyPrizeClaims")
         if cog is None:
-            await interaction.response.send_message("Payout unavailable.", ephemeral=True)
+            await interaction.response.send_message("Reward confirmation unavailable.", ephemeral=True)
             return
         await cog.confirm_payout(interaction, self.cid)
 
@@ -781,7 +781,7 @@ class WeeklyPrizeClaims(commands.Cog):
                     or row is None or row["ticket_state"] != "created"
                     or row["ticket_id"] != interaction.channel_id
                     or row["discord_id"] == interaction.user.id):
-                await interaction.followup.send("Only moderators and above in this ticket can confirm payout.", ephemeral=True)
+                await interaction.followup.send("Only moderators and above in this ticket can confirm reward delivery.", ephemeral=True)
                 return
             now = dt.datetime.now(UTC)
             with sqlite3.connect(DB, timeout=15) as c:
@@ -793,7 +793,7 @@ class WeeklyPrizeClaims(commands.Cog):
             # The original confirmer and timestamp never change on retry.
             marker = f"NOVUS_PAYOUT_RECEIPT:{cid}"
             receipt_text = (
-                f"**Paid in full** — {row['kind']} | {row['title']}\n"
+                f"**Reward Delivered in Full** — {row['kind']} | {row['title']}\n"
                 f"Winner: <@{row['discord_id']}> ({row['rsn']})\n"
                 f"Confirmed by <@{staff_id}> at <t:{int(parse_time(confirmed_at).timestamp())}:F>\n"
                 f"-# {marker}"
@@ -811,11 +811,11 @@ class WeeklyPrizeClaims(commands.Cog):
                     raise RuntimeError("Payout receipt verification failed")
             except Exception:
                 log.exception("Weekly payout receipt verification failed competition=%s", cid)
-                await interaction.followup.send("Payout recorded. Receipt not verified; retry confirmation without paying again.", ephemeral=True)
+                await interaction.followup.send("Reward delivery recorded. Receipt not verified; retry confirmation without delivering the reward again.", ephemeral=True)
                 return
             await self.refresh_announcement(interaction.guild, cid)
             await interaction.followup.send(
-                "Payout recorded and receipt verified. Ticket retained until native transcript archival is available.",
+                "Reward delivery recorded and receipt verified. Ticket retained until native transcript archival is available.",
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     async def claim(self, interaction, cid):
@@ -873,7 +873,7 @@ class WeeklyPrizeClaims(commands.Cog):
                 with sqlite3.connect(DB,timeout=15) as c:
                     c.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=? WHERE competition_id=?",
                               (channel.id,cid))
-                embed = discord.Embed(title=f"{row['kind']} | Winnings",color=0xC5A059,
+                embed = discord.Embed(title=f"{row['kind']} | Competition Rewards",color=0xC5A059,
                     description=f"{member.mention} · **{row['title'].rstrip('~ ').strip()}**\n"
                                 f"🏆 1st place · **{row['gain']:,} KC gained**\n\n"
                                 f"[View WOM standings]({BASE}{cid})")
@@ -881,7 +881,7 @@ class WeeklyPrizeClaims(commands.Cog):
                 payout_view = discord.ui.View(timeout=None)
                 payout_view.add_item(PayoutButton(cid))
                 await channel.send(embed=embed,view=payout_view,allowed_mentions=discord.AllowedMentions.none())
-                await interaction.followup.send(f"Your winnings ticket: {channel.mention}",ephemeral=True)
+                await interaction.followup.send(f"Your reward claim: {channel.mention}",ephemeral=True)
                 await self.refresh_announcement(guild, cid)
             except Exception:
                 log.exception("Weekly prize ticket creation incomplete competition=%s; staff review",cid)
