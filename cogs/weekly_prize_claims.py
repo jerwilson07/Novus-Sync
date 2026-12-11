@@ -386,58 +386,37 @@ class WeeklyPrizeClaims(commands.Cog):
         if not flag("WOM_WINNER_CLAIMS_WRITE"):
             log.info("Weekly prize dry-run: competition=%s kind=%s unique winner linked; events post eligible", cid, category)
             return
-        await self.events_channel(guild)
-        # Mark before delivery. Ambiguous send failures require staff review rather
-        # than repeating a winner post automatically.
-        if not update_state(cid,"dm_state","pending","sending"):
-            return
-        title = "Boss of the Week" if category == "BOTW" else "Raid of the Week"
-        embed = discord.Embed(title=f"Congratulations, {rsn}!", color=0xC5A059,
-            description=f"**{detail['title'].rstrip('~ ').strip()}**\n🏆 1st place · **{gain:,} KC gained**\n\n" +
-                        ("Choose next week’s activity by Sunday at noon ET, and claim your winnings."
-                         if flag("WOM_WINNER_SELECTION_ENABLED") else "Claim your winnings below."))
-        embed.set_author(name=f"{title} Winner")
-        embed.url = f"{BASE}{cid}"
-        view = discord.ui.View(timeout=None)
-        if flag("WOM_WINNER_SELECTION_ENABLED"):
-            view.add_item(SelectButton(category, cid))
-        view.add_item(ClaimButton(cid))
-        try:
-            channel = await self.events_channel(guild)
-            await channel.send(content=member.mention,embed=embed,view=view,allowed_mentions=discord.AllowedMentions(users=[member]))
-        except discord.HTTPException:
-            update_state(cid,"dm_state","sending","review")
-            log.exception("Weekly prize events post not confirmed competition=%s; staff review",cid)
-        else:
-            update_state(cid,"dm_state","sending","sent")
-            log.info("Weekly prize events post sent competition=%s",cid)
+        # A stable observation is ready for the paired announcement.
+        update_state(cid,"dm_state","pending","ready")
 
     async def announce_winners(self, guild, rows, now):
         if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_ANNOUNCEMENTS_ENABLED")):
             return
         for end, pair in completed_pairs(rows,now):
             boss, raid = claim_row(pair["BOTW"]), claim_row(pair["ROTW"])
-            if not all(row is not None and row["dm_state"] in ("sent","review")
+            if not all(row is not None and row["dm_state"] == "ready"
                        and parse_time(row["end_at"]) == end and linked_discord_id(row["player_id"]) == row["discord_id"]
                        for row in (boss,raid)):
                 continue
-            if boss["kind"] != "BOTW" or raid["kind"] != "ROTW":
-                continue
-            channel = await guild.fetch_channel(EVENTS_CHANNEL_ID)
-            if not isinstance(channel,discord.TextChannel) or channel.guild.id != GUILD:
-                raise ValueError("Events channel channel unavailable")
-            if not channel.permissions_for(guild.me).send_messages or not channel.permissions_for(guild.me).embed_links:
-                raise ValueError("Events channel send or embed permission unavailable")
+            channel = await self.events_channel(guild)
             for row in (boss,raid):
                 member = await guild.fetch_member(row["discord_id"])
                 if member.bot or not has_novus_member_role(member):
                     raise ValueError("Winner membership not verified")
             if not reserve_announcement(pair["BOTW"],pair["ROTW"]):
                 continue
+            view = discord.ui.View(timeout=None)
+            for row in (boss,raid):
+                cid = row["competition_id"]
+                if flag("WOM_WINNER_SELECTION_ENABLED"):
+                    view.add_item(SelectButton(row["kind"],cid))
+                view.add_item(ClaimButton(cid))
             try:
-                message = await channel.send(embed=public_winners_card(boss,raid),
+                message = await channel.send(embed=public_winners_card(boss,raid),view=view,
                     allowed_mentions=discord.AllowedMentions.none())
                 announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
+                for row in (boss,raid):
+                    update_state(row["competition_id"],"dm_state","ready","sent")
             except Exception:
                 log.exception("Weekly winner announcement delivery uncertain ids=%s; staff review",pair)
 
@@ -551,7 +530,7 @@ class WeeklyPrizeClaims(commands.Cog):
                         await self.review_competition(guild,row,now)
                     except Exception:
                         log.exception("Weekly prize review failed competition=%s",row.get("id"))
-                 # Individual winner posts are the public announcements.
+                await self.announce_winners(guild,rows,now)
                 await self.selection_followups(guild,now)
             except Exception:
                 log.exception("Weekly prize scan failed; retry next interval")
