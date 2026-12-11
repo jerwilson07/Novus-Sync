@@ -231,6 +231,40 @@ def panel_channel(panel):
     return TYPES[panel_options(panel)[0]].panel_channel
 
 
+def panel_for_kind(kind):
+    if kind in RAIDS:
+        return "academy"
+    if kind in GENERAL_OPTIONS:
+        return "general"
+    if kind in ("application","pvm-diary","raid-elder"):
+        return kind
+    raise ValueError("Unknown ticket kind")
+
+
+def public_panel_authorized(kind,guild_id,channel_id,message_id,bindings,*,enabled,bot,can_view,role_ids):
+    """Require the exact stored panel and real access to its canonical channel.
+    Membership applications can be opened before RSN verification. Diary is
+    member-only; the other panels follow existing channel access policy.
+    """
+    if enabled is not True or bot or not can_view or guild_id!=GUILD_ID or kind not in TYPES:
+        return False
+    panel=panel_for_kind(kind)
+    if channel_id!=panel_channel(panel) or bindings.get(panel)!=(channel_id,message_id):
+        return False
+    if type(message_id) is not int or message_id<=0:
+        return False
+    if kind=="pvm-diary" and (ROLE_IDS["member"] not in role_ids or ROLE_IDS["clan friend"] in role_ids):
+        return False
+    return True
+
+
+def opening_ping_roles(kind,*,public):
+    # Membership notifies after completed form; diary notifies at actual review.
+    if public is not True or kind not in TYPES or kind in ("application","pvm-diary"):
+        return frozenset()
+    return TYPES[kind].ping_roles
+
+
 # Applicant-facing summary. Keep these synchronized with the approved trial policy.
 MEMBERSHIP_REQUIREMENTS = (
     "**200+ total raid KC**, or\n"
