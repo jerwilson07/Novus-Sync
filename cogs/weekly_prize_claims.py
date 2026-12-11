@@ -479,6 +479,35 @@ class WeeklyPrizeClaims(commands.Cog):
             except Exception:
                 log.exception("Weekly winner announcement delivery uncertain ids=%s; staff review",pair)
 
+    async def refresh_announcement(self, guild, cid):
+        # Rebuild from persisted state; never create another public message here.
+        try:
+            with sqlite3.connect(DB, timeout=15) as c:
+                c.row_factory = sqlite3.Row
+                record = c.execute(
+                    "SELECT rowid AS number, * FROM weekly_winner_announcements WHERE state='sent' AND (boss_id=? OR raid_id=?)",
+                    (cid, cid)).fetchone()
+            if not record or not record["message_id"]:
+                return
+            boss, raid = claim_row(record["boss_id"]), claim_row(record["raid_id"])
+            if not boss or not raid:
+                return
+            standings = {}
+            for row in (boss, raid):
+                detail = await self.get(f"/competitions/{row['competition_id']}")
+                if winning_player(detail) != (row["gain"], row["player_id"], row["rsn"]):
+                    raise ValueError("Winner standings changed; staff review required")
+                standings[row["competition_id"]] = ranked_players(detail)
+            channel = await self.events_channel(guild)
+            message = await channel.fetch_message(record["message_id"])
+            if message.author.id != self.bot.user.id:
+                raise ValueError("Announcement ownership mismatch")
+            await message.edit(content=None, embeds=[],
+                view=winner_view(boss, raid, standings, record["number"]),
+                allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            log.exception("Weekly announcement refresh failed competition=%s; scan will retry", cid)
+
     async def selection_followups(self, guild, now):
         if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_SELECTION_ENABLED")):
             return
@@ -700,6 +729,7 @@ class WeeklyPrizeClaims(commands.Cog):
                 card.url = f"{BASE}{cid}"
                 message = await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
                 selection_posted(cid,message.id)
+                await self.refresh_announcement(guild, cid)
                 await interaction.edit_original_response(content=f"Confirmed: **{name}**.",view=None)
                 await asyncio.sleep(5)
                 await interaction.delete_original_response()
@@ -769,6 +799,7 @@ class WeeklyPrizeClaims(commands.Cog):
 
                 await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
                 await interaction.followup.send(f"Your winnings ticket: {channel.mention}",ephemeral=True)
+                await self.refresh_announcement(guild, cid)
             except Exception:
                 log.exception("Weekly prize ticket creation incomplete competition=%s; staff review",cid)
                 await interaction.followup.send("Your claim may have been created. Please contact staff rather than opening another.",ephemeral=True)
