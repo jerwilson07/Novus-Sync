@@ -3,7 +3,7 @@ import json
 import unittest
 import zipfile
 from aiohttp.test_utils import TestClient,TestServer
-from native_ticket_viewer import Transcript
+from native_ticket_viewer import Transcript,rich,display_time
 from native_ticket_viewer_web import create_app,valid_origin
 from native_ticket_archive import digest
 
@@ -33,6 +33,17 @@ class TranscriptTests(unittest.TestCase):
             transcript.attachment("transcript.json")
         with self.assertRaises(ValueError):
             Transcript(example(),8)
+
+    def test_safe_discord_formatting(self):
+        value=rich("**Hello <@123>** [WOM](https://wiseoldman.net/competitions/1) <script>bad</script> [bad](javascript:alert(1)) <@999>",{"123":"<Vecs>"})
+        self.assertIn('<strong>Hello <span class="mention">@&lt;Vecs&gt;</span></strong>',value)
+        self.assertIn('href="https://wiseoldman.net/competitions/1"',value)
+        self.assertNotIn('href="javascript:',value)
+        self.assertNotIn('<script>',value)
+        self.assertIn("@User 999",value)
+        self.assertIn("3:36 PM EST",display_time("2026-12-11T20:36:14+00:00"))
+        self.assertIn("4:36 PM EDT",display_time("2026-07-11T20:36:14+00:00"))
+        self.assertIn("Request Help | Ticket #7",Transcript(example(),7).render())
 
     def test_https_origin_only(self):
         self.assertEqual(valid_origin("https://example.com/"),"https://example.com")
