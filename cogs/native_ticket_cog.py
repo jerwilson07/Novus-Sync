@@ -118,6 +118,10 @@ def privacy_ok(channel,owner,kind,participants=()):
     if not channel.permissions_for(owner).view_channel or not channel.permissions_for(owner).send_messages:
         return False
     required=reviewer_roles(kind)
+    for rid in required:
+        role=guild.get_role(rid)
+        if role is None or not channel.permissions_for(role).view_channel or not channel.permissions_for(role).send_messages:
+            return False
     participants=set(participants)
     try:
         apex=diary_bot(guild,kind)
@@ -253,9 +257,13 @@ class ArchiveView(discord.ui.View):
         await self.cog.reopen_ticket(interaction)
 
 class TicketControlView(discord.ui.View):
-    def __init__(self,cog,kind=None):
+    def __init__(self,cog,kind=None,*,public_diary=False):
         super().__init__(timeout=None)
         self.cog=cog
+        # A separate Sync-authored persistent component identifies a real
+        # production diary handoff to Apex without relying on a mutable topic.
+        if public_diary:
+            self.archive.custom_id="novus:ticket:v1:public-diary:archive"
         # kind=None registers all persistent callbacks; actual ticket views are scoped.
         if kind is not None and kind!="report":
             self.remove_item(self.add)
@@ -307,6 +315,9 @@ class NativeTicketCog(commands.Cog):
         controls=TicketControlView(self)
         self.bot.add_view(controls)
         self.views.append(controls)
+        public_diary=TicketControlView(self,"pvm-diary",public_diary=True)
+        self.bot.add_view(public_diary)
+        self.views.append(public_diary)
         archive=ArchiveView(self)
         self.bot.add_view(archive)
         self.views.append(archive)
@@ -327,7 +338,7 @@ class NativeTicketCog(commands.Cog):
         if self.viewer_runner:
             await self.viewer_runner.cleanup()
     def is_pilot_request(self,interaction,kind,message_id):
-        return (kind in PILOT_KINDS and interaction.guild_id==GUILD_ID
+        return (type(message_id) is int and message_id>0 and kind in PILOT_KINDS and interaction.guild_id==GUILD_ID
                 and interaction.user.id==self.owner_id
                 and interaction.channel_id==self.pilot_channel_id
                 and self.panel_ids.get(panel_for_kind(kind))==message_id)
@@ -426,6 +437,8 @@ class NativeTicketCog(commands.Cog):
         # Only persisted, currently open pilot tickets. Never rename legacy MEE6 channels.
         records=await asyncio.to_thread(self.store.open_for_owner,self.owner_id)
         for record in records:
+            if await asyncio.to_thread(self.store.is_public_ticket,record.number):
+                continue
             try:
                 channel=await guild.fetch_channel(record.channel_id)
             except discord.NotFound:
@@ -874,6 +887,12 @@ class NativeTicketCog(commands.Cog):
             # Supply explicit overwrites atomically at creation; never inherit or
             # change category permissions. Verify actual child visibility before posting.
             overwrites=ticket_overwrites(guild,owner,kind)
+            role_ids=opening_ping_roles(kind,public=public)
+            roles=[guild.get_role(rid) for rid in sorted(role_ids)]
+            if any(role is None for role in roles):
+                raise ValueError("Required notification role unavailable")
+            if roles and any(not role.mentionable for role in roles) and not guild.me.guild_permissions.mention_everyone:
+                raise ValueError("Bot cannot notify configured roles")
             # Do not create a native ticket while an existing ticket owned by
             # this user is visible in that category. Ambiguous legacy ownership
             # is deliberately conservative during the pilot.
@@ -901,14 +920,10 @@ class NativeTicketCog(commands.Cog):
                 # Apex checks this actual Sync-authored opening message, not
                 # a user-provided topic or impersonated legacy ticket.
                 embed.add_field(name="Applicant",value=f"<@{owner.id}>",inline=False)
-            role_ids=opening_ping_roles(kind,public=public)
-            roles=[guild.get_role(rid) for rid in sorted(role_ids)]
-            if any(role is None for role in roles):
-                raise ValueError("Required notification role unavailable")
             if roles and any(not role.mentionable for role in roles) and not channel.permissions_for(guild.me).mention_everyone:
-                raise ValueError("Bot cannot notify configured roles")
+                raise ValueError("Created channel notification permission not verified")
             await channel.send(content=" ".join(role.mention for role in roles) or None,
-                embed=embed,view=TicketControlView(self,kind),
+                embed=embed,view=TicketControlView(self,kind,public_diary=public and kind=="pvm-diary"),
                 allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False,replied_user=False) if roles else NO_MENTIONS)
             if kind=="application":
                 adapter=self.bot.get_cog("ApplicationCog")
