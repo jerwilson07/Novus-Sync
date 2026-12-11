@@ -77,14 +77,14 @@ class RSNSpellingTests(unittest.TestCase):
         self.assertEqual(self.db.total_changes,changes)
         self.assertFalse(self.db.in_transaction)
 
-    def test_independent_sources_can_corroborate_capitalization(self):
+    def test_member_submission_wins_even_if_chat_and_wom_agree(self):
         from rsn_spelling import save_chat_spelling
         remember(self.c,1,2,["xAffluence"])
         player={"id":3,"username":"xaffluence","displayName":"XAffluence"}
         self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
         save_chat_spelling(self.c,1,player,"XAffluence","2026-12-01T12:00:00+00:00")
-        self.assertEqual(resolve(self.c,1,2,player),"XAffluence")
-        self.assertEqual(resolve(self.c,1,2,player,read_only=True),"XAffluence")
+        self.assertEqual(resolve(self.c,1,2,player),"xAffluence")
+        self.assertEqual(resolve(self.c,1,2,player,read_only=True),"xAffluence")
         self.assertEqual(self.c.execute("SELECT spelling FROM rsn_spelling WHERE discord_id=2").fetchone()[0],"xAffluence")
 
     def test_normalized_lowercase_cannot_erase_intentional_capitals(self):
@@ -108,3 +108,10 @@ class RSNSpellingTests(unittest.TestCase):
         self.assertEqual(resolve(self.c,guild,8,dict(player,id=43)),"itssully")
         self.assertEqual(resolve(self.c,1,8,player),"itssully")
         self.assertEqual(resolve(self.c,guild,8,{"id":42,"username":"renamed","displayName":"Renamed"}),"Renamed")
+
+    def test_strict_priority_preserves_lowercase_when_deliberately_submitted(self):
+        from rsn_spelling import choose_display_spelling
+        self.assertEqual(choose_display_spelling("vecs","Vecs","Vecs","vecs"),"vecs")
+        self.assertEqual(choose_display_spelling(None,"Vecs","VECS","vecs"),"Vecs")
+        self.assertEqual(choose_display_spelling(None,None,"Vecs","vecs"),"Vecs")
+        self.assertEqual(choose_display_spelling(None,None,None,"vecs"),"vecs")
