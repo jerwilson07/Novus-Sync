@@ -244,7 +244,7 @@ class ArchiveView(discord.ui.View):
         if not reopen:
             self.remove_item(self.reopen)
         if number is not None and cog.viewer_origin:
-            self.add_item(discord.ui.Button(label="View Transcript",style=discord.ButtonStyle.link,
+            self.add_item(discord.ui.Button(label="Transcript",style=discord.ButtonStyle.link,
                 url=f"{cog.viewer_origin}/tickets/{number}"))
     @discord.ui.button(label="Reopen Ticket",style=discord.ButtonStyle.success,
                        custom_id="novus:ticket:v1:reopen")
@@ -679,9 +679,26 @@ class NativeTicketCog(commands.Cog):
                 raise ValueError("Ticket changed during archive")
             destination=await self.private_archive_channel(guild)
             filename=f"novus-ticket-{record.number}.zip"
-            embed=discord.Embed(title=f"NOVUS | Ticket #{record.number}",
-                description=f"**Type:** {TYPES[record.kind].label}\n**Opened by:** <@{record.owner_id}>\n**Archived by:** <@{actor.id}>",
-                color=CYAN)
+            counts={}
+            for message in messages:
+                if not message.author.bot:
+                    counts[message.author.id]=counts.get(message.author.id,0)+1
+            participants=[f"{count} message{'s' if count!=1 else ''} by <@{uid}>"
+                          for uid,count in sorted(counts.items(),key=lambda item:(-item[1],item[0]))]
+            listed=[]
+            for line in participants:
+                if len("\n".join([*listed,line]))>950:
+                    break
+                listed.append(line)
+            if len(listed)<len(participants):
+                listed.append(f"+{len(participants)-len(listed)} more in transcript")
+            embed=discord.Embed(title=f"Ticket #{record.number} | {fresh.name.removeprefix(str(record.number)+'-')}",
+                description=intro_title(record.kind),color=CYAN)
+            embed.add_field(name="Created by",value=f"<@{record.owner_id}> · <t:{int(fresh.created_at.timestamp())}:R>",inline=False)
+            embed.add_field(name="Closed by",value=f"<@{actor.id}> · <t:{int(discord.utils.utcnow().timestamp())}:R>",inline=False)
+            embed.add_field(name="Participants",value="\n".join(listed) or "No participant messages",inline=False)
+            if guild.icon:
+                embed.set_thumbnail(url=guild.icon.url)
             receipt=await destination.send(embed=embed,file=discord.File(io.BytesIO(data),filename=filename),
                 view=ArchiveView(self,record.number,reopen=record.kind in REOPEN_KINDS),allowed_mentions=NO_MENTIONS)
             destination=await self.private_archive_channel(guild)
