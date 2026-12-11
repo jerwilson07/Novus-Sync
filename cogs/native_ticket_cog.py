@@ -1051,9 +1051,15 @@ class NativeTicketCog(commands.Cog):
             await interaction.followup.send("Ticket creation could not be verified. Staff must review before retrying.",ephemeral=True)
 
 async def setup(bot):
+    # Production storage is independent of the private pilot database.
+    # Public creation and publication remain explicitly gated.
+    if os.environ.get("NATIVE_TICKET_PRODUCTION_ENABLED")=="true":
+        path=Path(os.environ.get("NATIVE_TICKET_DB","native_tickets.sqlite3"))
+        store=TicketStore(path)
+        await bot.add_cog(NativeTicketCog(bot,0,{},store,0))
+        return
     if os.environ.get("NATIVE_TICKET_PILOT_ENABLED")!="true":
         return
-    # Explicit private test channel and test applicant; no public panel publication.
     owner=int(os.environ["NATIVE_TICKET_PILOT_USER_ID"])
     channel_id=int(os.environ["NATIVE_TICKET_PILOT_CHANNEL_ID"])
     if owner<=0 or channel_id<=0 or channel_id in {panel_channel(p) for p in PANEL_TEXT}:
