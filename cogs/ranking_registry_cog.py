@@ -70,7 +70,13 @@ class RankingRegistryCog(commands.Cog):
                 group,status=await tasks.get_wom_group(GROUP_ID)
                 if status!=200:
                     raise ValueError("WOM unavailable")
-                self.cached=build_registry(group,primary,alts,guild)
+                from rsn_spelling import resolve
+                path=Path("wom_multi.db").resolve().as_uri()+"?mode=ro"
+                with sqlite3.connect(path,uri=True,timeout=5) as db:
+                    db.execute("BEGIN")
+                    self.cached=build_registry(group,primary,alts,guild,
+                        spelling_resolver=lambda did,player:resolve(
+                            db.cursor(),GUILD_ID,did,player,read_only=True))
             except Exception:
                 logger.warning("Ranking registry unavailable; withholding snapshot")
                 raise web.HTTPServiceUnavailable() from None
