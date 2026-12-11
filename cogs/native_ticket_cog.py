@@ -1,0 +1,1073 @@
+"""Native ticket adapter, isolated pilot only. No automatic publication.
+
+Specialized application/diary/elder workflows remain gated until their existing
+review adapters have been verified. No MEE6 messages are impersonated.
+"""
+import asyncio
+import copy
+import io
+import logging
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import discord
+from discord.ext import commands
+from discord import app_commands
+from aiohttp import web
+from native_ticket_viewer_web import create_app, valid_origin
+
+from native_ticket_policy import (
+    GUILD_ID, TYPES, PANEL_TEXT, RAIDS, GENERAL_OPTIONS, CYAN, RED,
+    STAFF_IDS, ROLE_IDS, ACADEMY_PROMPTS, ELDER_PROMPTS, panel_channel,
+    panel_options, reviewer_roles, channel_name, ticket_topic, parse_topic,
+    validate_answers, intro_color, TRANSCRIPT_CHANNEL, primary_ticket_name, raid_guide_link,
+    panel_for_kind, public_panel_authorized, opening_ping_roles,
+)
+from novus_logging import notice, start_logged_task, _dismiss_private
+from native_ticket_store import TicketStore
+from native_ticket_archive import history_snapshot, archive_bytes, digest
+
+logger=logging.getLogger("WOMBot")
+REOPEN_KINDS=frozenset(GENERAL_OPTIONS)|frozenset(RAIDS)
+PILOT_KINDS=frozenset(TYPES)
+NO_MENTIONS=discord.AllowedMentions.none()
+
+def is_staff(member):
+    return isinstance(member,discord.Member) and bool({r.id for r in member.roles}&STAFF_IDS)
+
+def panel_embed(panel):
+    title,description,_=PANEL_TEXT[panel]
+    return discord.Embed(title=title,description=description,color=RED if panel=="raid-elder" else CYAN)
+
+PUBLIC_ARTWORK_ENV={
+    "application":"NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL",
+    "pvm-diary":"NATIVE_DIARY_PANEL_IMAGE_URL",
+    "academy":"NATIVE_ACADEMY_PANEL_IMAGE_URL",
+}
+
+def public_panel_embed(panel,guild):
+    embed=panel_embed(panel)
+    symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
+    embed.title="NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
+    if guild.icon:
+        embed.set_thumbnail(url=guild.icon.url)
+    if panel in PUBLIC_ARTWORK_ENV:
+        url=os.environ.get(PUBLIC_ARTWORK_ENV[panel],"")
+        parsed=urlsplit(url)
+        if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError(f"Approved original artwork is not configured for {panel}")
+        embed.set_image(url=url)
+    return embed
+
+def intro_title(kind):
+    spec=TYPES[kind]
+    return "NOVUS | "+(spec.emoji+" " if spec.emoji else "")+spec.label
+
+def intro_embed(kind,answers=()):
+    spec=TYPES[kind]
+    embed=discord.Embed(title=intro_title(kind),description=spec.intro,color=intro_color(kind))
+    if kind in RAIDS:
+        embed.add_field(name="Raid",value=RAIDS[kind],inline=False)
+    for (label,_),answer in zip(spec.fields,answers):
+        if answer:
+            embed.add_field(name=label,value=answer,inline=False)
+    guide=raid_guide_link(kind)
+    if guide:
+        embed.add_field(name="Resources",value=guide,inline=False)
+    return embed
+
+def ticket_owner_name(owner):
+    linked=None
+    try:
+        with closing(sqlite3.connect("wom_multi.db")) as db:
+            row=db.execute("SELECT rsn FROM links WHERE guild_id=? AND discord_id=?",
+                           (owner.guild.id,owner.id)).fetchone()
+            linked=row[0] if row else None
+    except sqlite3.Error:
+        logger.warning("Primary ticket RSN lookup unavailable; using first nickname segment",exc_info=True)
+    return primary_ticket_name(linked,owner.nick,owner.name)
+
+def participant_permissions():
+    return discord.PermissionOverwrite(view_channel=True,send_messages=True,
+        read_message_history=True,attach_files=True,embed_links=True,
+        manage_channels=False,manage_roles=False,manage_messages=False,
+        mention_everyone=False,create_public_threads=False,create_private_threads=False,
+        send_messages_in_threads=False)
+
+def diary_bot(guild,kind):
+    if kind!="pvm-diary":
+        return None
+    configured=os.environ.get("NATIVE_DIARY_APEX_BOT_ID","")
+    if not configured.isdecimal():
+        raise ValueError("Apex bot identity must be explicitly configured")
+    member=guild.get_member(int(configured))
+    if not member or not member.bot or member.id==guild.me.id:
+        raise ValueError("Configured Apex bot not available")
+    return member
+
+def ticket_overwrites(guild,owner,kind):
+    if guild.me is None:
+        raise ValueError("Bot membership unavailable")
+    result={guild.default_role:discord.PermissionOverwrite(view_channel=False),
+            owner:participant_permissions(),
+            guild.me:discord.PermissionOverwrite(view_channel=True,send_messages=True,
+                read_message_history=True,attach_files=True,embed_links=True,
+                manage_channels=True,manage_roles=True,manage_messages=True)}
+    apex=diary_bot(guild,kind)
+    if apex:
+        result[apex]=discord.PermissionOverwrite(view_channel=True,send_messages=True,
+            read_message_history=True,attach_files=True,embed_links=True,
+            manage_channels=False,manage_roles=False,create_public_threads=False,create_private_threads=False)
+    for rid in reviewer_roles(kind):
+        role=guild.get_role(rid)
+        if role is None:
+            raise ValueError("Required reviewer role unavailable")
+        result[role]=discord.PermissionOverwrite(view_channel=True,send_messages=True,
+            read_message_history=True,attach_files=True,embed_links=True)
+    return result
+
+def privacy_ok(channel,owner,kind,participants=()):
+    guild=channel.guild
+    if guild.me is None or not guild.chunked or channel.category_id!=TYPES[kind].category:
+        return False
+    if (channel.overwrites_for(guild.default_role).view_channel is not False
+            or channel.permissions_for(guild.default_role).view_channel):
+        return False
+    if not channel.permissions_for(owner).view_channel or not channel.permissions_for(owner).send_messages:
+        return False
+    required=reviewer_roles(kind)
+    for rid in required:
+        role=guild.get_role(rid)
+        if role is None or not channel.permissions_for(role).view_channel or not channel.permissions_for(role).send_messages:
+            return False
+    participants=set(participants)
+    try:
+        apex=diary_bot(guild,kind)
+    except ValueError:
+        return False
+    if apex and (not channel.permissions_for(apex).view_channel or not channel.permissions_for(apex).send_messages):
+        return False
+    allowed=set(required)|participants|({apex.id} if apex else set())
+    # Explicit overwrites may grant only the owner, bot and reviewer roles.
+    for target,overwrite in channel.overwrites.items():
+        if overwrite.view_channel is True and target.id not in allowed|{owner.id,guild.me.id}:
+            return False
+    for member in guild.members:
+        if member.id in (owner.id,guild.me.id,guild.owner_id) or member.guild_permissions.administrator:
+            continue
+        authorized=member.id in participants or (apex is not None and member.id==apex.id) or bool({r.id for r in member.roles}&required)
+        if channel.permissions_for(member).view_channel != authorized:
+            return False
+    return True
+
+class RequestModal(discord.ui.Modal):
+    def __init__(self,cog,kind,panel_message_id,actor_id):
+        super().__init__(title=TYPES[kind].label,timeout=300)
+        self.cog=cog
+        self.kind=kind
+        self.panel_message_id=panel_message_id
+        self.actor_id=actor_id
+        prompts=ACADEMY_PROMPTS if kind in RAIDS else ELDER_PROMPTS if kind=="raid-elder" else ()
+        for index,(label,required) in enumerate(TYPES[kind].fields):
+            self.add_item(discord.ui.TextInput(label=label[:45],required=required,
+                placeholder=prompts[index][:100] if prompts else None,
+                style=discord.TextStyle.paragraph,max_length=900))
+    async def on_submit(self,interaction):
+        if interaction.user.id!=self.actor_id:
+            await interaction.response.send_message("This form is not yours.",ephemeral=True)
+            return
+        try:
+            answers=validate_answers(self.kind,[item.value for item in self.children])
+        except ValueError:
+            await interaction.response.send_message("Complete all required fields.",ephemeral=True)
+            return
+        await self.cog.create_ticket(interaction,self.kind,self.panel_message_id,answers)
+
+class PanelView(discord.ui.View):
+    def __init__(self,cog,panel,raid_emojis=None):
+        super().__init__(timeout=None)
+        self.cog=cog
+        self.panel=panel
+        options=panel_options(panel)
+        if len(options)>1:
+            menu=discord.ui.Select(custom_id=f"novus:ticket:v1:{panel}",
+                placeholder=PANEL_TEXT[panel][2],
+                options=[discord.SelectOption(
+                    label=RAIDS[k] if k in RAIDS else TYPES[k].label,
+                    value=k,description=None if k in RAIDS else TYPES[k].description,
+                    emoji=TYPES[k].emoji or None)
+                    for k in options])
+            async def choose(interaction):
+                await self.choose(interaction,menu.values[0])
+            menu.callback=choose
+            self.add_item(menu)
+        else:
+            button=discord.ui.Button(label=PANEL_TEXT[panel][2],
+                style=discord.ButtonStyle.danger if panel=="raid-elder" else discord.ButtonStyle.success,
+                custom_id=f"novus:ticket:v1:{panel}",emoji=TYPES[options[0]].emoji or None)
+            async def apply(interaction):
+                await self.choose(interaction,options[0])
+            button.callback=apply
+            self.add_item(button)
+
+    async def choose(self,interaction,kind):
+        message_id=getattr(interaction.message,"id",None)
+        if not self.cog.authorized(interaction,kind,message_id):
+            await interaction.response.send_message("This pilot is not available.",ephemeral=True)
+            return
+        if TYPES[kind].fields:
+            await interaction.response.send_modal(RequestModal(self.cog,kind,message_id,interaction.user.id))
+        else:
+            await self.cog.create_ticket(interaction,kind,message_id,())
+
+class ParticipantSelect(discord.ui.View):
+    def __init__(self,cog,actor_id,channel_id,add):
+        super().__init__(timeout=120)
+        self.cog=cog
+        self.actor_id=actor_id
+        self.channel_id=channel_id
+        self.add=add
+        selector=discord.ui.UserSelect(placeholder="Select a member",min_values=1,max_values=1)
+        async def select(interaction):
+            if interaction.user.id!=self.actor_id or interaction.channel_id!=self.channel_id:
+                await interaction.response.send_message("This selection is not yours.",ephemeral=True)
+                return
+            await self.cog.change_participant(interaction,selector.values[0].id,self.add)
+            self.stop()
+            if interaction.message and interaction.message.flags.ephemeral:
+                start_logged_task(_dismiss_private(interaction.message),name="native-participant-selection-dismiss")
+        selector.callback=select
+        self.add_item(selector)
+
+class ArchiveConfirmation(discord.ui.View):
+    def __init__(self,cog,actor_id,channel_id):
+        super().__init__(timeout=90)
+        self.cog=cog
+        self.actor_id=actor_id
+        self.channel_id=channel_id
+    @discord.ui.button(label="Confirm",style=discord.ButtonStyle.danger)
+    async def confirm(self,interaction,button):
+        if interaction.user.id!=self.actor_id or interaction.channel_id!=self.channel_id:
+            await interaction.response.send_message("This confirmation is not yours.",ephemeral=True)
+            return
+        self.stop()
+        await self.cog.archive_ticket(interaction)
+    @discord.ui.button(label="Cancel",style=discord.ButtonStyle.secondary)
+    async def cancel(self,interaction,button):
+        if interaction.user.id!=self.actor_id:
+            await interaction.response.send_message("This confirmation is not yours.",ephemeral=True)
+            return
+        self.stop()
+        await interaction.response.edit_message(content="Cancelled.",view=None)
+
+class ArchiveView(discord.ui.View):
+    def __init__(self,cog,number=None,reopen=True):
+        super().__init__(timeout=None)
+        self.cog=cog
+        if not reopen:
+            self.remove_item(self.reopen)
+        if number is not None and cog.viewer_origin:
+            self.add_item(discord.ui.Button(label="Transcript",style=discord.ButtonStyle.link,
+                url=f"{cog.viewer_origin}/tickets/{number}"))
+    @discord.ui.button(label="Reopen Ticket",style=discord.ButtonStyle.success,
+                       custom_id="novus:ticket:v1:reopen")
+    async def reopen(self,interaction,button):
+        await self.cog.reopen_ticket(interaction)
+
+class TicketControlView(discord.ui.View):
+    def __init__(self,cog,kind=None,*,public_diary=False):
+        super().__init__(timeout=None)
+        self.cog=cog
+        # A separate Sync-authored persistent component identifies a real
+        # production diary handoff to Apex without relying on a mutable topic.
+        if public_diary:
+            self.archive.custom_id="novus:ticket:v1:public-diary:archive"
+        # kind=None registers all persistent callbacks; actual ticket views are scoped.
+        if kind is not None and kind!="report":
+            self.remove_item(self.add)
+            self.remove_item(self.remove)
+    @discord.ui.button(label="Add Member",style=discord.ButtonStyle.secondary,
+                       custom_id="novus:ticket:v1:add")
+    async def add(self,interaction,button):
+        await self.cog.open_participant_select(interaction,True)
+    @discord.ui.button(label="Remove Member",style=discord.ButtonStyle.secondary,
+                       custom_id="novus:ticket:v1:remove")
+    async def remove(self,interaction,button):
+        await self.cog.open_participant_select(interaction,False)
+
+    @discord.ui.button(label="Transcript & Delete",style=discord.ButtonStyle.danger,
+                       custom_id="novus:ticket:v1:archive")
+    async def archive(self,interaction,button):
+        await self.cog.open_archive_confirmation(interaction)
+
+class NativeTicketCog(commands.Cog):
+    def __init__(self,bot,owner_id,panel_ids,store,pilot_channel_id):
+        self.bot=bot
+        self.owner_id=owner_id
+        self.panel_ids=panel_ids
+        self.pilot_channel_id=pilot_channel_id
+        # Public creation is a separate explicit gate; never infer it from
+        # pilot activation, a panel title, or a channel topic.
+        self.public_enabled=os.environ.get("NATIVE_TICKET_PUBLIC_ENABLED")=="true"
+        self.public_grants_enabled=os.environ.get("NATIVE_TICKET_PUBLIC_GRANTS_ENABLED")=="true"
+        self.public_panels=store.public_panels()
+        self.panel_lock=asyncio.Lock()
+        self.store=store
+        self.views=[]
+        self.viewer_origin=None
+        self.viewer_runner=None
+    async def cog_load(self):
+        # Production never registers the private pilot publishing command.
+        if not self.pilot_channel_id:
+            self.bot.tree.remove_command("native_ticket_pilot")
+        if os.environ.get("NATIVE_TRANSCRIPT_VIEWER_ENABLED")=="true":
+            origin=valid_origin(os.environ["NATIVE_TRANSCRIPT_ORIGIN"])
+            app=create_app(origin,os.environ["NATIVE_TRANSCRIPT_CLIENT_ID"],
+                os.environ["NATIVE_TRANSCRIPT_CLIENT_SECRET"],self.viewer_authorize,self.viewer_archive)
+            runner=web.AppRunner(app,access_log=None)
+            await runner.setup()
+            try:
+                await web.TCPSite(runner,"0.0.0.0",int(os.environ.get("NATIVE_TRANSCRIPT_PORT","8093"))).start()
+            except BaseException:
+                await runner.cleanup()
+                raise
+            self.viewer_runner=runner
+            self.viewer_origin=origin
+        controls=TicketControlView(self)
+        self.bot.add_view(controls)
+        self.views.append(controls)
+        public_diary=TicketControlView(self,"pvm-diary",public_diary=True)
+        self.bot.add_view(public_diary)
+        self.views.append(public_diary)
+        archive=ArchiveView(self)
+        self.bot.add_view(archive)
+        self.views.append(archive)
+        for panel,message_id in self.panel_ids.items():
+            view=PanelView(self,panel)
+            self.bot.add_view(view,message_id=message_id)
+            self.views.append(view)
+        if self.public_enabled:
+            for panel,(channel_id,message_id) in self.public_panels.items():
+                if channel_id!=panel_channel(panel):
+                    raise ValueError("Public panel binding has wrong destination")
+                view=PanelView(self,panel)
+                self.bot.add_view(view,message_id=message_id)
+                self.views.append(view)
+    async def cog_unload(self):
+        for view in self.views:
+            view.stop()
+        if self.viewer_runner:
+            await self.viewer_runner.cleanup()
+    def is_pilot_request(self,interaction,kind,message_id):
+        return (type(message_id) is int and message_id>0 and kind in PILOT_KINDS and interaction.guild_id==GUILD_ID
+                and interaction.user.id==self.owner_id
+                and interaction.channel_id==self.pilot_channel_id
+                and self.panel_ids.get(panel_for_kind(kind))==message_id)
+
+    def authorized(self,interaction,kind,message_id):
+        if self.is_pilot_request(interaction,kind,message_id):
+            return True
+        member=interaction.user
+        channel=interaction.channel
+        return (isinstance(member,discord.Member) and isinstance(channel,discord.TextChannel)
+                and public_panel_authorized(kind,interaction.guild_id,channel.id,message_id,self.public_panels,
+                    enabled=self.public_enabled,bot=member.bot,can_view=channel.permissions_for(member).view_channel,
+                    role_ids={role.id for role in member.roles}))
+
+    async def record_in_scope(self,record):
+        if not record:
+            return False
+        return record.owner_id==self.owner_id or await asyncio.to_thread(self.store.is_public_ticket,record.number)
+
+    async def production_ticket_owner(self,channel,kind):
+        # A verified persisted production-origin ticket, never a pilot or
+        # topic-only match, is required before any real role mutation.
+        if not self.public_grants_enabled:
+            return None
+        owner=await self.verified_owner(channel,kind)
+        if not owner:
+            return None
+        record=await asyncio.to_thread(self.store.by_channel,channel.id)
+        if not record or record.state!="open" or record.kind!=kind or record.owner_id!=owner.id:
+            return None
+        return owner if await asyncio.to_thread(self.store.is_public_ticket,record.number) else None
+
+    async def public_request_owner(self,guild,interaction,kind,message_id):
+        if not self.public_enabled or not guild or guild.id!=GUILD_ID or not guild.chunked:
+            raise ValueError("Public creation is disabled")
+        panel=panel_for_kind(kind)
+        channel=await guild.fetch_channel(panel_channel(panel))
+        owner=await guild.fetch_member(interaction.user.id)
+        if (not isinstance(channel,discord.TextChannel) or interaction.channel_id!=channel.id
+                or not public_panel_authorized(kind,guild.id,channel.id,message_id,self.public_panels,
+                    enabled=self.public_enabled,bot=owner.bot,can_view=channel.permissions_for(owner).view_channel,
+                    role_ids={role.id for role in owner.roles})):
+            raise ValueError("Public panel access not verified")
+        message=await channel.fetch_message(message_id)
+        if (message.author.id!=guild.me.id or message.webhook_id
+                or not any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" and not getattr(c,"disabled",True)
+                           for row in message.components for c in row.children)):
+            raise ValueError("Public panel identity not verified")
+        return owner
+
+    async def private_pilot_channel(self,guild):
+        if guild.id!=GUILD_ID or not guild.chunked:
+            raise ValueError("Guild membership unavailable")
+        if self.pilot_channel_id in {panel_channel(p) for p in PANEL_TEXT}:
+            raise ValueError("Pilot cannot use public panel channels")
+        ch=await guild.fetch_channel(self.pilot_channel_id)
+        if not isinstance(ch,discord.TextChannel) or ch.permissions_for(guild.default_role).view_channel:
+            raise ValueError("Private pilot channel required")
+        owner=await guild.fetch_member(self.owner_id)
+        if owner.bot or not ch.permissions_for(owner).view_channel:
+            raise ValueError("Pilot applicant must be able to view the test channel")
+        for member in guild.members:
+            if member.id not in (self.owner_id,guild.me.id) and not member.guild_permissions.administrator and not is_staff(member) and ch.permissions_for(member).view_channel:
+                raise ValueError("Unexpected pilot channel viewer")
+        return ch
+
+    async def refresh_pilot_academy(self,guild,channel):
+        message_id=self.panel_ids.get("academy")
+        if not message_id:
+            return
+        message=await channel.fetch_message(message_id)
+        if message.author.id!=guild.me.id or not any(e.title==PANEL_TEXT["academy"][0] for e in message.embeds):
+            raise ValueError("Academy pilot panel identity mismatch")
+        menus=[c for row in message.components for c in row.children
+               if getattr(c,"custom_id",None)=="novus:ticket:v1:academy"]
+        if len(menus)!=1:
+            raise ValueError("Academy pilot menu identity mismatch")
+        desired=panel_options("academy")
+        actual=tuple(o.value for o in menus[0].options)
+        if actual==desired and all(str(o.emoji)==TYPES[o.value].emoji for o in menus[0].options):
+            return
+        if set(actual)!=set(desired) or len(actual)!=len(desired):
+            raise ValueError("Unexpected academy pilot options")
+        view=PanelView(self,"academy")
+        await message.edit(view=view,allowed_mentions=NO_MENTIONS)
+        fresh=await channel.fetch_message(message_id)
+        updated=[c for row in fresh.components for c in row.children
+                 if getattr(c,"custom_id",None)=="novus:ticket:v1:academy"]
+        if len(updated)!=1 or tuple(o.value for o in updated[0].options)!=desired:
+            raise ValueError("Academy pilot order readback mismatch")
+        self.bot.add_view(view,message_id=message_id)
+        self.views.append(view)
+        logger.info("Native academy pilot dropdown updated and verified message=%s order=%s",message_id,",".join(desired))
+
+    async def refresh_open_pilot_tickets(self,guild):
+        # Only persisted, currently open pilot tickets. Never rename legacy MEE6 channels.
+        records=await asyncio.to_thread(self.store.open_for_owner,self.owner_id)
+        for record in records:
+            if await asyncio.to_thread(self.store.is_public_ticket,record.number):
+                continue
+            try:
+                channel=await guild.fetch_channel(record.channel_id)
+            except discord.NotFound:
+                continue
+            if not isinstance(channel,discord.TextChannel):
+                continue
+            identity=parse_topic(channel.topic,guild.id,channel.category_id)
+            if identity!=(record.kind,self.owner_id):
+                continue
+            kind=record.kind
+            owner=await self.verified_owner(channel,kind)
+            if not owner:
+                continue
+            record=await asyncio.to_thread(self.store.by_channel,channel.id)
+            if not record or record.state!="open":
+                continue
+            desired=channel_name(record.number,await asyncio.to_thread(ticket_owner_name,owner),kind)
+            if channel.name!=desired:
+                await channel.edit(name=desired,reason="Native pilot primary RSN naming")
+                fresh=await guild.fetch_channel(channel.id)
+                if fresh.name!=desired or not await self.verified_owner(fresh,kind):
+                    raise ValueError("Pilot ticket name readback mismatch")
+                logger.info("Native pilot primary RSN ticket name verified channel=%s name=%s",channel.id,desired)
+            if TYPES[kind].emoji:
+                old_title="NOVUS | "+TYPES[kind].label
+                async for msg in channel.history(limit=30,oldest_first=True):
+                    if msg.author.id!=guild.me.id or not any(e.title in (old_title,intro_title(kind)) for e in msg.embeds):
+                        continue
+                    if not any(getattr(c,"custom_id",None)=="novus:ticket:v1:archive" for row in msg.components for c in row.children):
+                        continue
+                    embeds=[e.copy() for e in msg.embeds]
+                    for embed in embeds:
+                        if embed.title in (old_title,intro_title(kind)):
+                            embed.title=intro_title(kind)
+                            guide=raid_guide_link(kind)
+                            if guide and not any(f.name=="Resources" for f in embed.fields):
+                                embed.add_field(name="Resources",value=guide,inline=False)
+                    if [e.to_dict() for e in embeds]==[e.to_dict() for e in msg.embeds]:
+                        break
+                    await msg.edit(embeds=embeds,allowed_mentions=NO_MENTIONS)
+                    fresh=await channel.fetch_message(msg.id)
+                    if not any(e.title==intro_title(kind) for e in fresh.embeds):
+                        raise ValueError("Pilot ticket icon readback mismatch")
+                    logger.info("Native pilot ticket icon verified channel=%s message=%s",channel.id,msg.id)
+                    break
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if not self.panel_ids.get("academy"):
+            return
+        async with self.panel_lock:
+            try:
+                guild=self.bot.get_guild(GUILD_ID)
+                if guild:
+                    channel=await self.private_pilot_channel(guild)
+                    await self.refresh_pilot_academy(guild,channel)
+                    await self.refresh_open_pilot_tickets(guild)
+            except Exception:
+                logger.exception("Native academy pilot dropdown refresh withheld")
+
+    @app_commands.command(name="native_ticket_pilot",description="Publish the five private native ticket test panels")
+    @app_commands.guild_only()
+    async def publish_pilot_panels(self,interaction:discord.Interaction):
+        if interaction.guild_id!=GUILD_ID or interaction.channel_id!=self.pilot_channel_id or not is_staff(interaction.user):
+            return await interaction.response.send_message("Private pilot staff only.",ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        async with self.panel_lock:
+            try:
+                guild=interaction.guild
+                actor=await guild.fetch_member(interaction.user.id)
+                if not is_staff(actor):
+                    raise ValueError("Staff authorization unavailable")
+                channel=await self.private_pilot_channel(guild)
+                await self.refresh_pilot_academy(guild,channel)
+                await self.refresh_open_pilot_tickets(guild)
+                for panel in PANEL_TEXT:
+                    existing=self.panel_ids.get(panel)
+                    if existing:
+                        message=await channel.fetch_message(existing)
+                        if message.author.id!=guild.me.id:
+                            raise ValueError("Pilot panel author mismatch")
+                        continue
+                    # Recover an exact bot-owned opening after a crash before DB save.
+                    matches=[msg async for msg in channel.history(limit=100) if msg.author.id==guild.me.id and
+                        any(e.title==PANEL_TEXT[panel][0] for e in msg.embeds) and
+                        any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" for row in msg.components for c in row.children)]
+                    if len(matches)>1:
+                        raise ValueError("Ambiguous pilot panel; manual reconciliation required")
+                    view=PanelView(self,panel)
+                    message=matches[0] if matches else await channel.send(embed=panel_embed(panel),view=view,allowed_mentions=NO_MENTIONS)
+                    await asyncio.to_thread(self.store.save_pilot_panel,channel.id,panel,message.id)
+                    self.panel_ids[panel]=message.id
+                    self.bot.add_view(view,message_id=message.id)
+                    self.views.append(view)
+                await notice(interaction,True,"Five private pilot panels verified. No public panels changed.",ephemeral=True)
+            except Exception:
+                logger.exception("Native ticket pilot publication withheld")
+                await interaction.followup.send("Pilot panel publication could not be verified; check private channel and logs.",ephemeral=True)
+    async def public_release_preflight(self,guild):
+        if not guild or guild.id!=GUILD_ID or not guild.chunked or not guild.me:
+            raise ValueError("Full Novus guild membership unavailable")
+        await self.private_archive_channel(guild)
+        if not guild.me.guild_permissions.manage_channels or not guild.me.guild_permissions.manage_roles:
+            raise ValueError("Sync channel/role management permission unavailable")
+        required=set().union(*(reviewer_roles(kind) for kind in TYPES))
+        if any(guild.get_role(rid) is None for rid in required):
+            raise ValueError("Required reviewer role unavailable")
+        for role_name in ("verified","member","squire","trial member","clan friend","raid elder"):
+            role=guild.get_role(ROLE_IDS[role_name])
+            if not role or not role.is_assignable():
+                raise ValueError(f"Sync cannot manage {role_name}")
+        apex=diary_bot(guild,"pvm-diary")
+        if not apex.guild_permissions.manage_roles:
+            raise ValueError("Apex cannot manage ranks")
+        for rank in ("challenger","vanguard","paragon"):
+            role=guild.get_role(ROLE_IDS[rank])
+            if not role or role.managed or role>=apex.top_role:
+                raise ValueError(f"Apex cannot assign {rank}")
+        for category_id in {spec.category for spec in TYPES.values()}:
+            category=await guild.fetch_channel(category_id)
+            if not isinstance(category,discord.CategoryChannel) or not category.permissions_for(guild.me).manage_channels:
+                raise ValueError(f"Ticket category {category_id} unavailable")
+        result={}
+        for panel in PANEL_TEXT:
+            channel=await guild.fetch_channel(panel_channel(panel))
+            if not isinstance(channel,discord.TextChannel):
+                raise ValueError(f"Public panel destination unavailable: {panel}")
+            perms=channel.permissions_for(guild.me)
+            if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
+                raise ValueError(f"Cannot publish {panel} in its intended channel")
+            result[panel]=(channel,public_panel_embed(panel,guild))
+        # Opening pings are never sent by this preflight.
+        ping_ids=set().union(*(opening_ping_roles(kind,public=True) for kind in TYPES))
+        if not guild.me.guild_permissions.mention_everyone and any(not guild.get_role(rid).mentionable for rid in ping_ids):
+            raise ValueError("Sync cannot notify all configured ticket reviewer roles")
+        return result
+
+    @app_commands.command(name="native_ticket_publish",description="Preflight or explicitly publish the five public ticket panels")
+    @app_commands.guild_only()
+    @app_commands.describe(confirm="False checks readiness only. True publishes after all release gates are enabled.")
+    async def publish_public_panels(self,interaction:discord.Interaction,confirm:bool=False):
+        if interaction.guild_id!=GUILD_ID or interaction.channel_id!=self.pilot_channel_id or not is_staff(interaction.user):
+            return await interaction.response.send_message("Private release staff only.",ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        async with self.panel_lock:
+            try:
+                guild=interaction.guild
+                actor=await guild.fetch_member(interaction.user.id)
+                if not is_staff(actor):
+                    raise ValueError("Staff authorization unavailable")
+                await self.private_pilot_channel(guild)
+                targets=await self.public_release_preflight(guild)
+                if not confirm:
+                    return await interaction.followup.send("Public destinations, artwork and bot permissions passed preflight. No panels published or changed.",ephemeral=True)
+                if not (self.public_enabled and self.public_grants_enabled and os.environ.get("NATIVE_TICKET_PUBLIC_PUBLISH_ENABLED")=="true"):
+                    raise ValueError("Public publication gates are disabled")
+                for panel,(channel,embed) in targets.items():
+                    def matches(message):
+                        return (message.author.id==guild.me.id and not message.webhook_id
+                            and any(e.title==embed.title for e in message.embeds)
+                            and any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" for row in message.components for c in row.children))
+                    view=PanelView(self,panel)
+                    existing=self.public_panels.get(panel)
+                    if existing:
+                        if existing[0]!=channel.id:
+                            raise ValueError("Saved public destination mismatch")
+                        message=await channel.fetch_message(existing[1])
+                        if not matches(message):
+                            raise ValueError("Existing public panel identity mismatch")
+                        await message.edit(embed=embed,view=view,allowed_mentions=NO_MENTIONS)
+                    else:
+                        found=[msg async for msg in channel.history(limit=100) if matches(msg)]
+                        if len(found)>1:
+                            raise ValueError("Ambiguous public panel recovery")
+                        message=found[0] if found else await channel.send(embed=embed,view=view,allowed_mentions=NO_MENTIONS)
+                        if not matches(await channel.fetch_message(message.id)):
+                            raise ValueError("Public panel readback mismatch")
+                        await asyncio.to_thread(self.store.save_public_panel,panel,channel.id,message.id)
+                        self.public_panels[panel]=(channel.id,message.id)
+                    if not matches(await channel.fetch_message(message.id)):
+                        raise ValueError("Public panel verification failed")
+                    self.bot.add_view(view,message_id=message.id)
+                    self.views.append(view)
+                    logger.info("Native public panel verified panel=%s channel=%s message=%s",panel,channel.id,message.id)
+                await interaction.followup.send("All five native public panels verified. Existing MEE6 messages and controls were not modified.",ephemeral=True)
+            except Exception:
+                logger.exception("Native public panel preflight/publication stopped")
+                await interaction.followup.send("Public release stopped. Check staff logs before retrying. MEE6 was not changed.",ephemeral=True)
+
+    async def verified_owner(self,channel,kind):
+        """Trusted ownership bridge for existing review cogs; no topic-only trust."""
+        if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID:
+            return None
+        try:
+            record=await asyncio.to_thread(self.store.by_channel,channel.id)
+            if not record or record.kind!=kind or record.state!="open" or not await self.record_in_scope(record):
+                return None
+            fresh=await channel.guild.fetch_channel(channel.id)
+            owner=await fresh.guild.fetch_member(record.owner_id)
+            states=await asyncio.to_thread(self.store.participants,record.number)
+            if (owner.bot or any(v!="active" for v in states.values())
+                    or parse_topic(fresh.topic,fresh.guild.id,fresh.category_id)!=(kind,record.owner_id)
+                    or not privacy_ok(fresh,owner,kind,states)):
+                return None
+            return owner
+        except Exception:
+            logger.warning("Native review owner could not be verified channel=%s",channel.id,exc_info=True)
+            return None
+
+    async def verified_form(self,channel,kind):
+        owner=await self.verified_owner(channel,kind)
+        if not owner:
+            return None,None
+        record=await asyncio.to_thread(self.store.by_channel,channel.id)
+        if not record or record.state!="open" or record.kind!=kind or record.owner_id!=owner.id:
+            return None,None
+        answers=await asyncio.to_thread(self.store.form_answers,record.number)
+        if not answers:
+            return None,None
+        return owner,validate_answers(kind,answers)
+
+    async def verified_staff_context(self,interaction):
+        """Require fresh staff membership, persisted ownership and actual privacy."""
+        guild=interaction.guild
+        if guild is None or guild.id!=GUILD_ID:
+            raise ValueError("Not a Novus ticket")
+        record=await asyncio.to_thread(self.store.by_channel,interaction.channel_id)
+        if not record or record.state!="open" or not await self.record_in_scope(record):
+            raise ValueError("Not an open native pilot ticket")
+        actor=await guild.fetch_member(interaction.user.id)
+        channel=await guild.fetch_channel(record.channel_id)
+        owner=await guild.fetch_member(record.owner_id)
+        states=await asyncio.to_thread(self.store.participants,record.number)
+        if (not is_staff(actor) or not isinstance(channel,discord.TextChannel)
+                or not channel.permissions_for(actor).view_channel
+                or parse_topic(channel.topic,guild.id,channel.category_id)!=(record.kind,record.owner_id)
+                or any(v!="active" for v in states.values())
+                or not privacy_ok(channel,owner,record.kind,states)):
+            raise ValueError("Ticket access could not be verified")
+        return record,actor,channel,owner,states
+
+    async def open_participant_select(self,interaction,add):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            record,*_=await self.verified_staff_context(interaction)
+            if record.kind!="report":
+                raise ValueError("Participant controls are restricted to reports")
+        except Exception:
+            await interaction.followup.send("Staff only, inside a verified open report ticket.",ephemeral=True)
+            return
+        await interaction.followup.send(
+            "Choose a member. Added members can read previous messages." if add else "Choose a participant to remove.",
+            view=ParticipantSelect(self,interaction.user.id,interaction.channel_id,add),ephemeral=True)
+
+    async def change_participant(self,interaction,member_id,add):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            record,actor,channel,owner,states=await self.verified_staff_context(interaction)
+            if record.kind!="report":
+                raise ValueError("Participant controls are restricted to reports")
+            guild=channel.guild
+            member=await guild.fetch_member(member_id)
+            if (member.id in (owner.id,guild.owner_id,guild.me.id) or member.bot
+                    or member.guild_permissions.administrator
+                    or {r.id for r in member.roles}&reviewer_roles(record.kind)):
+                raise ValueError("Protected participant")
+            if add and (member.id in states or channel.permissions_for(member).view_channel):
+                raise ValueError("Already has access")
+            if not add and member.id not in states:
+                raise ValueError("Not an invited participant")
+            if not await asyncio.to_thread(self.store.begin_participant,record.number,channel.id,member.id,add):
+                raise ValueError("Concurrent or uncertain access change")
+            overwrite=participant_permissions() if add else discord.PermissionOverwrite(view_channel=False)
+            await channel.set_permissions(member,overwrite=overwrite,reason=f"Native ticket access by staff {actor.id}")
+            fresh=await guild.fetch_channel(channel.id)
+            expected=set(states)
+            if add:
+                expected.add(member.id)
+            else:
+                expected.remove(member.id)
+            if (not privacy_ok(fresh,owner,record.kind,expected)
+                    or fresh.permissions_for(member).view_channel!=add
+                    or (add and not fresh.permissions_for(member).send_messages)):
+                raise ValueError("Permission change not verified")
+            if not await asyncio.to_thread(self.store.confirm_participant,record.number,channel.id,member.id,add):
+                raise ValueError("Participant receipt not recorded")
+            await fresh.send(f"{member.mention} was {'added to' if add else 'removed from'} this ticket.",
+                allowed_mentions=NO_MENTIONS)
+            await notice(interaction,True,"Participant access verified.",ephemeral=True)
+        except Exception:
+            logger.warning("Native ticket participant change withheld or requires reconciliation",exc_info=True)
+            await interaction.followup.send("Access change could not be completed or verified. Staff must review before retrying.",ephemeral=True)
+
+    async def viewer_authorize(self,member_id):
+        try:
+            guild=self.bot.get_guild(GUILD_ID)
+            if not guild:
+                return False
+            member=await guild.fetch_member(member_id)
+            if member.bot or not is_staff(member):
+                return False
+            archive=await self.private_archive_channel(guild)
+            return archive.permissions_for(member).view_channel and archive.permissions_for(member).read_message_history
+        except Exception:
+            return False
+
+    async def viewer_archive(self,number):
+        """Retrieve only a verified recorded receipt; never accept a client URL."""
+        try:
+            record=await asyncio.to_thread(self.store.get,number)
+            expected=await asyncio.to_thread(self.store.archive_hash,number)
+            if not record or not expected or record.state not in ("archived","deleted") or not record.transcript_id:
+                return None
+            guild=self.bot.get_guild(GUILD_ID)
+            if not guild:
+                return None
+            channel=await self.private_archive_channel(guild)
+            message=await channel.fetch_message(record.transcript_id)
+            if (message.author.id!=guild.me.id or len(message.attachments)!=1
+                    or message.attachments[0].filename!=f"novus-ticket-{number}.zip"
+                    or message.attachments[0].size>24*1024*1024):
+                return None
+            data=await message.attachments[0].read()
+            return data if digest(data)==expected else None
+        except Exception:
+            return None
+
+    async def private_archive_channel(self,guild):
+        channel=await guild.fetch_channel(TRANSCRIPT_CHANNEL)
+        if (not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID
+                or not guild.chunked or guild.me is None
+                or channel.permissions_for(guild.default_role).view_channel):
+            raise ValueError("Archive destination not verified")
+        for target,overwrite in channel.overwrites.items():
+            if overwrite.view_channel is True and target.id not in STAFF_IDS|{guild.me.id,guild.owner_id}:
+                # Refuse unknown access grants, including other bot identities.
+                raise ValueError("Unexpected archive access grant")
+        for member in guild.members:
+            if (member.id in (guild.me.id,guild.owner_id) or member.guild_permissions.administrator):
+                continue
+            if channel.permissions_for(member).view_channel and not is_staff(member):
+                raise ValueError("Archive is visible outside staff")
+        permissions=channel.permissions_for(guild.me)
+        if not all((permissions.view_channel,permissions.read_message_history,
+                    permissions.send_messages,permissions.attach_files,permissions.embed_links)):
+            raise ValueError("Archive destination lacks bot permissions")
+        return channel
+
+    async def open_archive_confirmation(self,interaction):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            await self.verified_staff_context(interaction)
+            await self.private_archive_channel(interaction.guild)
+        except Exception:
+            await interaction.followup.send("Ticket or archive permissions could not be verified.",ephemeral=True)
+            return
+        await interaction.followup.send(
+            "Archive this ticket and delete the channel?",
+            view=ArchiveConfirmation(self,interaction.user.id,interaction.channel_id),ephemeral=True)
+
+    async def require_no_threads(self,channel):
+        if any(t.parent_id==channel.id for t in await channel.guild.active_threads()):
+            raise ValueError("Ticket contains active threads")
+        if any([t async for t in channel.archived_threads(limit=1)]):
+            raise ValueError("Ticket contains archived threads")
+        if any([t async for t in channel.archived_threads(limit=1,private=True)]):
+            raise ValueError("Ticket contains archived private threads")
+
+    async def archive_ticket(self,interaction):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            record,actor,channel,owner,states=await self.verified_staff_context(interaction)
+            guild=channel.guild
+            destination=await self.private_archive_channel(guild)
+            await self.require_no_threads(channel)
+            # Preflight the complete history before changing permissions.
+            messages,snapshot=await history_snapshot(channel)
+            data=await archive_bytes(record,messages,copy.deepcopy(snapshot),guild.filesize_limit)
+            if not await asyncio.to_thread(self.store.begin_archive,record.number,channel.id):
+                raise ValueError("Archive already in progress")
+            # Freeze ordinary participants and reviewer roles while retaining read access.
+            # Administrators bypass Discord overwrites; re-read history before deletion.
+            overwrites=channel.overwrites
+            for target,overwrite in overwrites.items():
+                if target.id!=guild.me.id:
+                    overwrite.send_messages=False
+                    overwrite.create_public_threads=False
+                    overwrite.create_private_threads=False
+                    overwrite.send_messages_in_threads=False
+                    overwrite.add_reactions=False
+            await channel.edit(overwrites=overwrites,reason=f"Native ticket archive by {actor.id}")
+            fresh=await guild.fetch_channel(channel.id)
+            if parse_topic(fresh.topic,guild.id,fresh.category_id)!=(record.kind,record.owner_id):
+                raise ValueError("Ticket identity changed")
+            for member in guild.members:
+                if member.id in (guild.me.id,guild.owner_id) or member.guild_permissions.administrator:
+                    continue
+                if fresh.permissions_for(member).view_channel and fresh.permissions_for(member).send_messages:
+                    raise ValueError("Ticket could not be frozen")
+            await self.require_no_threads(fresh)
+            _,current=await history_snapshot(fresh)
+            if current!=snapshot:
+                raise ValueError("Ticket changed during archive")
+            destination=await self.private_archive_channel(guild)
+            filename=f"novus-ticket-{record.number}.zip"
+            counts={}
+            for message in messages:
+                if not message.author.bot:
+                    counts[message.author.id]=counts.get(message.author.id,0)+1
+            participants=[f"{count} message{'s' if count!=1 else ''} by <@{uid}>"
+                          for uid,count in sorted(counts.items(),key=lambda item:(-item[1],item[0]))]
+            listed=[]
+            for line in participants:
+                if len("\n".join([*listed,line]))>950:
+                    break
+                listed.append(line)
+            if len(listed)<len(participants):
+                listed.append(f"+{len(participants)-len(listed)} more in transcript")
+            embed=discord.Embed(title=f"Ticket #{record.number} | {fresh.name.removeprefix(str(record.number)+'-')}",
+                description=intro_title(record.kind),color=CYAN)
+            embed.add_field(name="Created by",value=f"<@{record.owner_id}> · <t:{int(fresh.created_at.timestamp())}:R>",inline=False)
+            embed.add_field(name="Closed by",value=f"<@{actor.id}> · <t:{int(discord.utils.utcnow().timestamp())}:R>",inline=False)
+            embed.add_field(name="Participants",value="\n".join(listed) or "No participant messages",inline=False)
+            if guild.icon:
+                embed.set_thumbnail(url=guild.icon.url)
+            receipt=await destination.send(embed=embed,file=discord.File(io.BytesIO(data),filename=filename),
+                view=ArchiveView(self,record.number,reopen=record.kind in REOPEN_KINDS),allowed_mentions=NO_MENTIONS)
+            destination=await self.private_archive_channel(guild)
+            verified=await destination.fetch_message(receipt.id)
+            if (verified.author.id!=guild.me.id or len(verified.attachments)!=1
+                    or verified.attachments[0].filename!=filename
+                    or digest(await verified.attachments[0].read())!=digest(data)):
+                raise ValueError("Archive delivery not verified")
+            await self.require_no_threads(fresh)
+            _,current=await history_snapshot(fresh)
+            if current!=snapshot:
+                raise ValueError("Ticket changed after archival")
+            if not await asyncio.to_thread(self.store.confirm_archive,record.number,channel.id,receipt.id,digest(data)):
+                raise ValueError("Archive receipt not recorded")
+            if not await asyncio.to_thread(self.store.deletion_allowed,record.number,channel.id):
+                raise ValueError("Deletion is not authorized")
+            await self.private_archive_channel(guild)
+            await self.require_no_threads(fresh)
+            _,current=await history_snapshot(fresh)
+            if current!=snapshot:
+                raise ValueError("Ticket changed before deletion")
+            await fresh.delete(reason=f"Verified native archive {receipt.id}")
+            try:
+                await guild.fetch_channel(channel.id)
+            except discord.NotFound:
+                pass
+            else:
+                raise ValueError("Channel deletion not confirmed")
+            if not await asyncio.to_thread(self.store.confirm_deleted,record.number,channel.id):
+                raise ValueError("Deletion receipt not recorded")
+            # Deleting the channel invalidates its interaction webhook.
+            # Confirm durable success in logs instead of attempting a reply in it.
+            logger.info("Native ticket archive and deletion verified number=%s channel=%s receipt=%s",
+                        record.number,channel.id,receipt.id)
+        except Exception:
+            logger.exception("Native archive stopped; reconcile uncertain archive or deletion")
+            try:
+                await interaction.followup.send("Archive or deletion could not be fully verified. Staff must reconcile before retrying.",ephemeral=True)
+            except discord.NotFound:
+                logger.warning("Native archive status could not be delivered: interaction channel unavailable")
+
+    async def reopen_ticket(self,interaction):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            guild=interaction.guild
+            if guild is None or guild.id!=GUILD_ID or interaction.channel_id!=TRANSCRIPT_CHANNEL:
+                raise ValueError("Not the transcript channel")
+            actor=await guild.fetch_member(interaction.user.id)
+            if not is_staff(actor):
+                raise ValueError("Staff only")
+            archive=await self.private_archive_channel(guild)
+            message_id=getattr(interaction.message,"id",None)
+            original=await asyncio.to_thread(self.store.by_transcript,message_id)
+            if original and original.state=="deleted" and await self.record_in_scope(original) and original.kind not in REOPEN_KINDS:
+                await interaction.followup.send("This ticket type does not support reopening during the pilot.",ephemeral=True)
+                return
+            if (not original or original.state!="deleted" or original.kind not in REOPEN_KINDS
+                    or not await self.record_in_scope(original)):
+                raise ValueError("No verified deleted pilot ticket")
+            receipt=await archive.fetch_message(message_id)
+            if (receipt.author.id!=guild.me.id or len(receipt.attachments)!=1
+                    or receipt.attachments[0].filename!=f"novus-ticket-{original.number}.zip"):
+                raise ValueError("Archive receipt invalid")
+            owner=await guild.fetch_member(original.owner_id)
+            category=await guild.fetch_channel(TYPES[original.kind].category)
+            if owner.bot or not guild.chunked or not isinstance(category,discord.CategoryChannel):
+                raise ValueError("Owner or category unavailable")
+            for existing in category.text_channels:
+                if owner in existing.overwrites and existing.permissions_for(owner).view_channel:
+                    raise ValueError("Existing ticket requires review")
+            overwrites=ticket_overwrites(guild,owner,original.kind)
+            record,created=await asyncio.to_thread(self.store.reserve_reopen,original.number,receipt.id)
+            if not created:
+                raise ValueError("Ticket already reopened or pending")
+            channel=await guild.create_text_channel(channel_name(record.number,await asyncio.to_thread(ticket_owner_name,owner),record.kind),
+                category=category,topic=ticket_topic(record.kind,owner.id),overwrites=overwrites,
+                reason=f"Reopen native ticket {original.number} by {actor.id}")
+            channel=await guild.fetch_channel(channel.id)
+            if (parse_topic(channel.topic,guild.id,channel.category_id)!=(record.kind,record.owner_id)
+                    or not privacy_ok(channel,owner,record.kind)):
+                raise ValueError("Reopened ticket privacy not verified")
+            if not await asyncio.to_thread(self.store.opened,record.number,channel.id):
+                raise ValueError("Reopened ticket state not recorded")
+            embed=discord.Embed(title=intro_title(record.kind),
+                description=f"Ticket #{original.number} has been reopened. Please continue the conversation here.",color=intro_color(record.kind))
+            await channel.send(embed=embed,view=TicketControlView(self,record.kind),allowed_mentions=NO_MENTIONS)
+            # Prior transcript stays staff-only. Previous invitees are not restored.
+            await receipt.edit(view=ArchiveView(self,original.number,reopen=False) if self.viewer_origin else None)
+            await archive.send(f"Ticket #{original.number} reopened as {channel.mention}.",allowed_mentions=NO_MENTIONS)
+            await notice(interaction,True,f"Ticket reopened: {channel.mention}",ephemeral=True)
+        except Exception:
+            logger.exception("Native ticket reopening withheld or requires reconciliation")
+            await interaction.followup.send("Ticket could not be reopened or verified. Staff must review before retrying.",ephemeral=True)
+
+    async def create_ticket(self,interaction,kind,message_id,answers):
+        if not self.authorized(interaction,kind,message_id):
+            await interaction.response.send_message("This pilot is not available.",ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        guild=interaction.guild
+        try:
+            public=not self.is_pilot_request(interaction,kind,message_id)
+            if public:
+                owner=await self.public_request_owner(guild,interaction,kind,message_id)
+            else:
+                await self.private_pilot_channel(guild)
+                owner=await guild.fetch_member(interaction.user.id)
+            category=await guild.fetch_channel(TYPES[kind].category)
+            if owner.bot or not guild.chunked or not isinstance(category,discord.CategoryChannel):
+                raise ValueError("Pilot preflight failed")
+            # A category can be visible while its unsynced child tickets are private.
+            # Supply explicit overwrites atomically at creation; never inherit or
+            # change category permissions. Verify actual child visibility before posting.
+            overwrites=ticket_overwrites(guild,owner,kind)
+            role_ids=opening_ping_roles(kind,public=public)
+            roles=[guild.get_role(rid) for rid in sorted(role_ids)]
+            if any(role is None for role in roles):
+                raise ValueError("Required notification role unavailable")
+            if roles and any(not role.mentionable for role in roles) and not guild.me.guild_permissions.mention_everyone:
+                raise ValueError("Bot cannot notify configured roles")
+            # Do not create a native ticket while an existing ticket owned by
+            # this user is visible in that category. Ambiguous legacy ownership
+            # is deliberately conservative during the pilot.
+            for existing in category.text_channels:
+                if existing.permissions_for(owner).view_channel and owner in existing.overwrites:
+                    await interaction.followup.send("An existing ticket needs to be reviewed first.",ephemeral=True)
+                    return
+            record,created=await asyncio.to_thread(self.store.reserve,kind,owner.id,public=public)
+            if not created:
+                await interaction.followup.send("A request already exists or is pending reconciliation.",ephemeral=True)
+                return
+            if TYPES[kind].fields:
+                await asyncio.to_thread(self.store.save_form,record.number,answers)
+            channel=await guild.create_text_channel(channel_name(record.number,await asyncio.to_thread(ticket_owner_name,owner),kind),
+                category=category,topic=ticket_topic(kind,owner.id),overwrites=overwrites,
+                reason="Novus native ticket pilot")
+            channel=await guild.fetch_channel(channel.id)
+            if parse_topic(channel.topic,guild.id,channel.category_id)!=(kind,owner.id) or not privacy_ok(channel,owner,kind):
+                raise ValueError("Created channel privacy could not be verified")
+            if not await asyncio.to_thread(self.store.opened,record.number,channel.id):
+                raise ValueError("Ticket state could not be recorded")
+            # Ping only the intended roles, once, on actual production creation.
+            embed=intro_embed(kind,answers)
+            if kind=="pvm-diary":
+                # Apex checks this actual Sync-authored opening message, not
+                # a user-provided topic or impersonated legacy ticket.
+                embed.add_field(name="Applicant",value=f"<@{owner.id}>",inline=False)
+            if roles and any(not role.mentionable for role in roles) and not channel.permissions_for(guild.me).mention_everyone:
+                raise ValueError("Created channel notification permission not verified")
+            await channel.send(content=" ".join(role.mention for role in roles) or None,
+                embed=embed,view=TicketControlView(self,kind,public_diary=public and kind=="pvm-diary"),
+                allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False,replied_user=False) if roles else NO_MENTIONS)
+            if kind=="application":
+                adapter=self.bot.get_cog("ApplicationCog")
+                if adapter:
+                    await adapter.publish(channel)
+            elif kind=="raid-elder":
+                adapter=self.bot.get_cog("ElderCog")
+                if adapter:
+                    await adapter.scan(channel)
+            await notice(interaction,True,f"Ticket created: {channel.mention}",ephemeral=True)
+        except Exception:
+            logger.exception("Native ticket pilot failed; reservation retained for reconciliation")
+            await interaction.followup.send("Ticket creation could not be verified. Staff must review before retrying.",ephemeral=True)
+
+async def setup(bot):
+    # Production storage is independent of the private pilot database.
+    # Public creation and publication remain explicitly gated.
+    if os.environ.get("NATIVE_TICKET_PRODUCTION_ENABLED")=="true":
+        path=Path(os.environ.get("NATIVE_TICKET_DB","native_tickets.sqlite3"))
+        store=TicketStore(path)
+        await bot.add_cog(NativeTicketCog(bot,0,{},store,0))
+        return
+    if os.environ.get("NATIVE_TICKET_PILOT_ENABLED")!="true":
+        return
+    owner=int(os.environ["NATIVE_TICKET_PILOT_USER_ID"])
+    channel_id=int(os.environ["NATIVE_TICKET_PILOT_CHANNEL_ID"])
+    if owner<=0 or channel_id<=0 or channel_id in {panel_channel(p) for p in PANEL_TEXT}:
+        raise ValueError("Explicit private pilot targets required")
+    path=Path(os.environ.get("NATIVE_TICKET_PILOT_DB","native_tickets_pilot.sqlite3"))
+    store=TicketStore(path)
+    panel_ids=store.pilot_panels(channel_id)
+    await bot.add_cog(NativeTicketCog(bot,owner,panel_ids,store,channel_id))

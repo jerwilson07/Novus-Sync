@@ -426,6 +426,8 @@ class VerifyCog(commands.Cog):
     @app_commands.describe(member="The applicant to approve")
     @app_commands.guild_only()
     async def approve(self, interaction: discord.Interaction, member: discord.Member):
+        if (getattr(interaction.channel,"topic",None) or "").startswith("novus-native-ticket:"):
+            return await notice(interaction,False,"Native ticket pilot: real membership grants are disabled.",ephemeral=True)
         guild = interaction.guild
         if guild is None or guild.id != NOVUS_GUILD_ID:
             await notice(interaction, False, "This command is only available in Novus.", ephemeral=True)

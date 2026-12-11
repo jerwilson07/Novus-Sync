@@ -1,5 +1,6 @@
 """Novus applicant KC screening and staff gear review, separate from approval and tenure."""
 import asyncio
+import os
 import datetime
 from zoneinfo import ZoneInfo
 import json
@@ -19,6 +20,7 @@ from cogs.ticket_access_cog import MEE6_ID, ticket_open_state, ticket_controls, 
 from cogs.ticket_introduction import metadata, slug, ticket_name
 from discord.ext import commands, tasks
 
+from native_ticket_policy import CYAN, MEMBERSHIP_REQUIREMENTS, MEMBERSHIP_TRIAL_PATHWAYS, MEMBERSHIP_COMPLETE_PROMPT
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress, rpp_complete
@@ -91,12 +93,12 @@ def initialize():
         conn.execute("INSERT OR IGNORE INTO bot_stats (key,value) VALUES (?,?)",("application_staff_notices_enabled_at",datetime.datetime.now(datetime.timezone.utc).isoformat()))
 
 def application_staff_notice_text(roles):
-    mentions=f"{roles[0].mention} {roles[1].mention}"
+    mentions=" ".join(role.mention for role in roles)
     return f"{check()} **Application Ready for Review**\n{mentions}"
 
 
 def legacy_application_staff_notice_texts(roles):
-    mentions=f"{roles[0].mention} {roles[1].mention}"
+    mentions=" ".join(role.mention for role in roles)
     return {
         f"{mentions}\n**Reviewing application…**\n-# Application and gear screenshots are ready for review.",
         f"**Reviewing application…**\n{mentions}\n-# Application and gear screenshots are ready for review.",
@@ -1319,39 +1321,114 @@ class ApplicationCog(commands.Cog):
         # /rsn explicitly invokes this after verification succeeds, even if the nickname did not change.
         await self.reconcile_member_applications(discord_id)
 
+    @staticmethod
+    def uses_native_ticket_marker(channel):
+        return (getattr(channel,"topic",None) or "").startswith("novus-native-ticket:")
+
+    def applicant_card(self,channel,eligibility,*,submitted=False,approved=False):
+        card=applicant_status_embed(eligibility,submitted=submitted,approved=approved)
+        if not self.uses_native_ticket_marker(channel):
+            return card
+        card.color=discord.Color(CYAN)
+        if channel.guild.icon:
+            card.set_thumbnail(url=channel.guild.icon.url)
+        else:
+            card.set_thumbnail(url=None)
+        if submitted or approved:
+            # Keep the meaningful approved/trial state, but remove the redundant
+            # neutral submitted status; staff eligibility stays private and intact.
+            if not approved:
+                for i in reversed(range(len(card.fields))):
+                    f=card.fields[i]
+                    if f.name=="Application Status" and f.value=="Thanks! Your application is ready for staff review.":
+                        card.remove_field(i)
+                        card.description=(card.description or "").rstrip()+"\n\n"+f"{check()} **Ready for review**"
+            return card
+        if not any(f.name=="Application Status" and f.value==APPLICATION_PENDING_TEXT for f in card.fields):
+            return card
+        for i,field in enumerate(card.fields):
+            if field.name=="Application Status":
+                card.set_field_at(i,name="Membership Requirements",value=MEMBERSHIP_REQUIREMENTS,inline=False)
+                break
+        card.add_field(name="Trial Membership Pathways",value=MEMBERSHIP_TRIAL_PATHWAYS,inline=False)
+        card.description=(card.description or "")+"\n\n"+MEMBERSHIP_COMPLETE_PROMPT
+        image=os.environ.get("NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL","")
+        parsed=urlsplit(image)
+        if parsed.scheme=="https" and parsed.hostname and not parsed.username and not parsed.password:
+            card.set_image(url=image)
+        return card
+
+    async def native_production_approval_allowed(self,channel,actor,report_id=None):
+        # Non-native tickets continue through the existing legacy checks.
+        if not self.uses_native_ticket_marker(channel):
+            return True
+        adapter=self.bot.get_cog("NativeTicketCog")
+        if not adapter:
+            return False
+        owner=await adapter.production_ticket_owner(channel,"application")
+        row=get_report(channel.id)
+        if not owner or not row or row[0]!=owner.id or (report_id is not None and row[2]!=report_id):
+            return False
+        fresh_actor=await channel.guild.fetch_member(actor.id)
+        return is_staff(fresh_actor) and fresh_actor.id!=owner.id and not fresh_actor.bot
+
+    async def native_application_owner(self,channel):
+        adapter=self.bot.get_cog("NativeTicketCog")
+        if not adapter:
+            return None
+        return await adapter.verified_owner(channel,"application")
+
+    async def application_is_open(self,channel,applicant_id):
+        if self.uses_native_ticket_marker(channel):
+            owner=await self.native_application_owner(channel)
+            return bool(owner and owner.id==applicant_id)
+        opening=await application_ticket_opening(channel)
+        return bool(opening and ticket_open_state(opening))
+
     async def resolve_applicant(self, channel, *, return_unverified=False, allow_auto_verify=True):
         if channel.guild.id!=GUILD or channel.category_id!=CATEGORY or channel.permissions_for(channel.guild.default_role).view_channel:
             return None,None
-        candidates = []
-        for target, overwrite in channel.overwrites.items():
-            if overwrite.view_channel is not True:
-                continue
-            if isinstance(target, discord.Member):
-                member = target
-            elif isinstance(target, discord.Object) and getattr(target, "type", None) is discord.Member:
-                try:
-                    member = await channel.guild.fetch_member(target.id)
-                except discord.HTTPException:
-                    # Do not silently discard an unresolved member overwrite.
-                    return None, None
-            else:
-                continue
-            if not member.bot:
-                candidates.append(member)
-        recorded=get_report(channel.id)
-        info=metadata(channel.topic)
-        topic_id=info[2] if info else None
-        original=None
-        if len(candidates)>1 and not recorded:
-            original=await application_ticket_opening(channel)
-        selected=choose_application_owner(
-            [m.id for m in candidates],
-            saved_id=recorded[0] if recorded else None,
-            topic_id=topic_id,
-            trusted_opening=bool(original and ticket_open_state(original)),
-        )
-        if selected is None:
-            return None,None
+        if self.uses_native_ticket_marker(channel):
+            native_owner=await self.native_application_owner(channel)
+            recorded=get_report(channel.id)
+            if not native_owner or (recorded and recorded[0]!=native_owner.id):
+                return None,None
+            candidates=[native_owner]
+            selected=native_owner.id
+            # Native applicants use the explicit /rsn verification flow.
+            # Do not infer account ownership from a nickname.
+            allow_auto_verify=False
+        else:
+            candidates = []
+            for target, overwrite in channel.overwrites.items():
+                if overwrite.view_channel is not True:
+                    continue
+                if isinstance(target, discord.Member):
+                    member = target
+                elif isinstance(target, discord.Object) and getattr(target, "type", None) is discord.Member:
+                    try:
+                        member = await channel.guild.fetch_member(target.id)
+                    except discord.HTTPException:
+                        # Do not silently discard an unresolved member overwrite.
+                        return None, None
+                else:
+                    continue
+                if not member.bot:
+                    candidates.append(member)
+            recorded=get_report(channel.id)
+            info=metadata(channel.topic)
+            topic_id=info[2] if info else None
+            original=None
+            if len(candidates)>1 and not recorded:
+                original=await application_ticket_opening(channel)
+            selected=choose_application_owner(
+                [m.id for m in candidates],
+                saved_id=recorded[0] if recorded else None,
+                topic_id=topic_id,
+                trusted_opening=bool(original and ticket_open_state(original)),
+            )
+            if selected is None:
+                return None,None
         try:
             member = await channel.guild.fetch_member(selected)
         except discord.HTTPException:
@@ -1378,8 +1455,7 @@ class ApplicationCog(commands.Cog):
     async def ensure_verification_prompt(self, channel, applicant_id):
         if not applicant_id or get_report(channel.id):
             return
-        opening = await application_ticket_opening(channel)
-        if not opening or not ticket_open_state(opening):
+        if not await self.application_is_open(channel,applicant_id):
             return
         with closing(db()) as conn:
             row = conn.execute("SELECT message_id FROM application_verification_prompts WHERE channel_id=?", (channel.id,)).fetchone()
@@ -1576,9 +1652,15 @@ class ApplicationCog(commands.Cog):
             trial = await self.trial_context(channel, applicant_id) if not approved else None
             if public_report(card):
                 payload, note = await self.get_payload(rsn, applicant_id, update=False)
-                card = report_embed(rsn,payload,channel.id==TEST_CHANNEL,note,reviewer,trial=trial,logo_url=self.bot.user.display_avatar.url,applicant_id=applicant_id)
+                card = report_embed(rsn,payload,channel.id==TEST_CHANNEL,note,reviewer,trial=trial,logo_url=(channel.guild.icon.url if self.uses_native_ticket_marker(channel) and channel.guild.icon else self.bot.user.display_avatar.url),applicant_id=applicant_id)
                 store_private_eligibility(channel.id, report_id, card)
             card=active_trial_card(card,trial)
+            if self.uses_native_ticket_marker(channel):
+                card=card.copy()
+                if channel.guild.icon:
+                    card.set_thumbnail(url=channel.guild.icon.url)
+                else:
+                    card.set_thumbnail(url=None)
             view = ApplicationView(self, rsn, verified=bool(reviewer), approved=approved, submitted=bool(form_submission(channel.id,report_id)), separate_prompt=True, trial=bool(trial), graduation=trial["approval_pathway"] if graduation_ready(trial) else False, private_report_id=report_id)
             view.review_message=await interaction.followup.send(embed=card,view=view,ephemeral=True,wait=True,allowed_mentions=discord.AllowedMentions.none())
 
@@ -1801,7 +1883,8 @@ class ApplicationCog(commands.Cog):
                 with closing(db()) as conn,conn:
                     conn.execute("DELETE FROM application_form_prompts WHERE channel_id=? AND message_id=?",(channel.id,prompt_id))
         if not resolved:return
-        roles=[channel.guild.get_role(ROLE_IDS[n]) for n in ("moderator","trial moderator")]
+        role_names=("moderator","trial moderator","council") if self.uses_native_ticket_marker(channel) else ("moderator","trial moderator")
+        roles=[channel.guild.get_role(ROLE_IDS[n]) for n in role_names]
         if all(roles):
             exact=legacy_application_staff_notice_texts(roles) | {application_staff_notice_text(roles)}
             with closing(db()) as conn:
@@ -1894,7 +1977,14 @@ class ApplicationCog(commands.Cog):
             if view is not None and native_review_ticket(message.channel):
                 self.add_native_delete_control(view)
             store_private_eligibility(message.channel.id,message.id,embeds[0])
-            embeds[0] = applicant_status_embed(embeds[0], submitted=bool(details or form_submission(message.channel.id,message.id)), approved=bool(final_approval(message.channel.id,message.id)))
+            embeds[0] = self.applicant_card(message.channel,embeds[0], submitted=bool(details or form_submission(message.channel.id,message.id)), approved=bool(final_approval(message.channel.id,message.id)))
+            if self.uses_native_ticket_marker(message.channel):
+                for detail in embeds[1:]:
+                    detail.color=discord.Color(CYAN)
+                    detail.set_thumbnail(url=None)
+                    for i in reversed(range(len(detail.fields))):
+                        if detail.fields[i].name=="Gear Screenshots":
+                            detail.remove_field(i)
             return await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
         finally:
             for file in temporary:
@@ -2014,8 +2104,8 @@ class ApplicationCog(commands.Cog):
                 except Exception:
                     logger.exception("Applicant CA research baseline could not be saved; application continues")
             trial = await self.trial_context(channel, applicant_id)
-            eligibility = report_embed(rsn, payload, test, note, trial=trial, logo_url=self.bot.user.display_avatar.url, applicant_id=applicant_id)
-            message = await channel.send(embed=applicant_status_embed(eligibility), view=ApplicationView(self, rsn, separate_prompt=False, trial=trial is not None, graduation=trial.get("approval_pathway") if graduation_ready(trial) else False), allowed_mentions=discord.AllowedMentions.none())
+            eligibility = report_embed(rsn, payload, test, note, trial=trial, logo_url=(channel.guild.icon.url if self.uses_native_ticket_marker(channel) and channel.guild.icon else self.bot.user.display_avatar.url), applicant_id=applicant_id)
+            message = await channel.send(embed=self.applicant_card(channel,eligibility), view=ApplicationView(self, rsn, separate_prompt=False, trial=trial is not None, graduation=trial.get("approval_pathway") if graduation_ready(trial) else False), allowed_mentions=discord.AllowedMentions.none())
             store_private_eligibility(channel.id,message.id,eligibility)
             save_report(channel.id, applicant_id, rsn, message.id)
             await self.remove_verification_prompt(channel)
@@ -2438,6 +2528,8 @@ class ApplicationCog(commands.Cog):
                     file.close()
 
     async def open_trial_offer(self, interaction, *, report_id=None, parent=None):
+        if not await self.native_production_approval_allowed(interaction.channel,interaction.user,report_id):
+            return await notice(interaction,False,"Native trial approval is not authorized for this ticket.",ephemeral=True)
         channel=interaction.channel
         if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.category_id!=CATEGORY or not is_staff(interaction.user):
             return await notice(interaction,False,"Only staff may offer trial membership.",ephemeral=True)
@@ -2452,6 +2544,9 @@ class ApplicationCog(commands.Cog):
         await notice(interaction,False,"Select a pathway to grant Trial Member access now. This starts the trial, not full membership. Gear verification stays unchanged.",view=TrialOfferChoice(self,interaction.user.id,row[2],interaction,parent=parent),ephemeral=True)
 
     async def complete_trial_offer(self,interaction,report_id,pathway):
+        if not await self.native_production_approval_allowed(interaction.channel,interaction.user,report_id):
+            await notice(interaction,False,"Native trial approval is not authorized for this ticket.",ephemeral=True)
+            return False
         channel=interaction.channel
         if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.category_id!=CATEGORY or not is_staff(interaction.user) or pathway not in TRIAL_OFFER_PATHWAYS:
             await notice(interaction,False,"Only authorized staff may offer a trial.",ephemeral=True)
@@ -2490,6 +2585,8 @@ class ApplicationCog(commands.Cog):
                         with closing(db()) as conn,conn:
                             conn.execute("INSERT INTO application_trial_offers VALUES (?,?,?,?,?,?,NULL,NULL)",(channel.id,report_id,member.id,interaction.user.id,pathway,datetime.datetime.now(datetime.timezone.utc).isoformat()))
                     if not is_trial(member):
+                        if not await self.native_production_approval_allowed(channel,interaction.user,report_id):
+                            raise ValueError("Native trial approval authorization changed.")
                         await member.add_roles(role,reason=f"Novus application trial authorized by {interaction.user.id}: {pathway}")
                     member=await channel.guild.fetch_member(member.id)
                     if not is_trial(member):
@@ -2732,6 +2829,8 @@ class ApplicationCog(commands.Cog):
             return confirmed,already,logged,delivery
 
     async def confirm_approval(self, interaction, *, report_id=None):
+        if not await self.native_production_approval_allowed(interaction.channel,interaction.user,report_id):
+            return await notice(interaction,False,"Native membership approval is not authorized for this ticket.",ephemeral=True)
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user):
             await notice(interaction, False, "Only staff may approve applications.", ephemeral=True)
@@ -2757,6 +2856,8 @@ class ApplicationCog(commands.Cog):
         )
 
     async def complete_approval(self, interaction, message_id, pathway):
+        if not await self.native_production_approval_allowed(interaction.channel,interaction.user,message_id):
+            return await notice(interaction,False,"Native membership approval is not authorized for this ticket.",ephemeral=True)
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user) or pathway not in ("standard","alternative","rpp","raidtrial"):
             await notice(interaction, False, "Only authorized staff may approve applications.", ephemeral=True)
@@ -2829,6 +2930,8 @@ class ApplicationCog(commands.Cog):
                             if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='trial_analytics_episodes'").fetchone():
                                 current = conn.execute("SELECT episode_id FROM trial_analytics_episodes WHERE guild_id=? AND discord_id=? AND ended_at IS NULL", (GUILD, applicant_id)).fetchone()
                                 trial_episode_id = current[0] if current else None
+                    if not await self.native_production_approval_allowed(channel,interaction.user,message_id):
+                        raise ValueError("Native membership approval authorization changed.")
                     member, already, logged = await verify.approve_member(channel.guild, interaction.user, member, pathway=PATHWAYS[pathway])
                 save_final_approval(channel.id, message_id, interaction.user.id, pathway,
                                     trial_episode_id=trial_episode_id, applicant_id=applicant_id)
@@ -3274,7 +3377,20 @@ class ApplicationCog(commands.Cog):
                             current=report.embeds[0]
                             clean=compact_eligibility(current)
                             cards=[clean,*[e.copy() for e in report.embeds[1:]]]
-                            if len(cards)>1 or final_approval(cid,rid):
+                            if self.uses_native_ticket_marker(channel):
+                                # Keep the current guild icon and approved layout on
+                                # pilot cards through periodic recovery and refresh.
+                                owner=await self.native_application_owner(channel)
+                                if not owner or owner.id!=did:
+                                    continue
+                                cards[0]=self.applicant_card(channel,private_eligibility(report),submitted=bool(len(cards)>1 or form_submission(cid,rid)),approved=bool(final_approval(cid,rid)))
+                                for detail in cards[1:]:
+                                    detail.color=discord.Color(CYAN)
+                                    detail.set_thumbnail(url=None)
+                                    for i in reversed(range(len(detail.fields))):
+                                        if detail.fields[i].name=="Gear Screenshots":
+                                            detail.remove_field(i)
+                            elif len(cards)>1 or final_approval(cid,rid):
                                 for card in cards[:2]:
                                     if card.thumbnail.url:
                                         card.set_thumbnail(url=self.bot.user.display_avatar.url)
@@ -3511,7 +3627,7 @@ class ApplicationCog(commands.Cog):
                         if public_report(full):
                             # Do not overwrite eligibility if the private record is missing.
                             continue
-                        desired=applicant_status_embed(full)
+                        desired=self.applicant_card(channel,full)
                         desired_view=ApplicationView(self,row[1],trial=any(f.name=="Trial Member Graduation" for f in full.fields))
                         if report.content or desired.to_dict()!=report.embeds[0].to_dict() or application_button_layout([r.to_dict() for r in report.components])!=application_button_layout(desired_view.to_components()):
                             await report.edit(content=None,embed=desired,view=desired_view,allowed_mentions=discord.AllowedMentions.none())
@@ -3546,6 +3662,12 @@ class ApplicationCog(commands.Cog):
                 logger.exception("Application ticket recovery failed channel=%s", channel.id)
 
     async def notify_application_staff(self,channel,report_id):
+        if self.uses_native_ticket_marker(channel):
+            adapter=self.bot.get_cog("NativeTicketCog")
+            owner=await adapter.production_ticket_owner(channel,"application") if adapter else None
+            row=get_report(channel.id)
+            if not owner or not row or row[0]!=owner.id or row[2]!=report_id:
+                return
         """One notice per new application, after gear evidence and submission are saved."""
         try:
             if channel.id==TEST_CHANNEL or final_approval(channel.id,report_id) or trial_offer(channel.id,report_id):
@@ -3567,7 +3689,8 @@ class ApplicationCog(commands.Cog):
             report=await channel.fetch_message(report_id)
             if report.author.id!=self.bot.user.id or len(report.embeds)<2 or report.embeds[1].title not in DETAILS_TITLES or not report.embeds[1].image.url:
                 return
-            roles=[channel.guild.get_role(ROLE_IDS[name]) for name in ("moderator","trial moderator")]
+            role_names=("moderator","trial moderator","council") if self.uses_native_ticket_marker(channel) else ("moderator","trial moderator")
+            roles=[channel.guild.get_role(ROLE_IDS[name]) for name in role_names]
             if not channel.guild.me or any(role is None for role in roles):
                 logger.warning("Application staff notice deferred: role mapping unavailable")
                 return
@@ -3813,10 +3936,8 @@ class ApplicationCog(commands.Cog):
             applicant_id, rsn = await self.resolve_applicant(channel, allow_auto_verify=False)
             if applicant_id != row[0] or not rsn or sanitize_rsn(row[1]).casefold() == sanitize_rsn(rsn).casefold():
                 return
-            if not native_review_ticket(channel):
-                opening = await application_ticket_opening(channel)
-                if not opening or not ticket_open_state(opening):
-                    return
+            if not native_review_ticket(channel) and not await self.application_is_open(channel,applicant_id):
+                return
             await self.refresh_report_identity(channel, row, rsn)
 
     async def reconcile_member_applications(self, applicant_id):
@@ -3880,7 +4001,10 @@ class ApplicationCog(commands.Cog):
                 current_id, current_rsn = await self.resolve_applicant(fresh, allow_auto_verify=False)
                 if current_id != applicant_id or not current_rsn:
                     return await notice(interaction, True, "Applicant RSN could not be verified. Ask the applicant to use /rsn or review the saved link.", ephemeral=True)
-                if not native_review_ticket(fresh):
+                if self.uses_native_ticket_marker(fresh):
+                    if not await self.application_is_open(fresh,applicant_id):
+                        return await notice(interaction, True, "Native ticket ownership or open state could not be verified.", ephemeral=True)
+                elif not native_review_ticket(fresh):
                     opening = await application_ticket_opening(fresh)
                     if opening and not ticket_open_state(opening):
                         return await notice(interaction, True, "This application ticket is closed or its controls are inconsistent.", ephemeral=True)
