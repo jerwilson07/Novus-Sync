@@ -1543,11 +1543,13 @@ class WOMBot(
             "approve",
             "verificationreminder",
         }
-        # Preserve the normal operational allowlist, but register the isolated
-        # pilot publisher when its explicitly enabled cog is loaded.
-        if os.environ.get("NATIVE_TICKET_PILOT_ENABLED") == "true" and self.get_cog("NativeTicketCog") is not None:
-            allowed_commands.add("native_ticket_pilot")
+        # Keep the public release command registered in production as well as
+        # pilot mode. Its own fresh staff/channel checks protect publication.
+        native_tickets = self.get_cog("NativeTicketCog")
+        if native_tickets is not None:
             allowed_commands.add("native_ticket_publish")
+            if not native_tickets.production and os.environ.get("NATIVE_TICKET_PILOT_ENABLED") == "true":
+                allowed_commands.add("native_ticket_pilot")
         registered_commands = self.tree.get_commands()
         registered_names = {command.name for command in registered_commands}
         missing_commands = allowed_commands - registered_names
