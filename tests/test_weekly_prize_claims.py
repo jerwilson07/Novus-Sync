@@ -220,6 +220,8 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             for row in (boss,raid):
                 await cog.review_competition(guild,row,end+dt.timedelta(minutes=45))
             general.send.assert_not_awaited()
+            await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=29))
+            general.send.assert_not_awaited()
             await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=45))
             self.assertEqual(general.send.await_count,1)
             view=general.send.await_args.kwargs["view"]

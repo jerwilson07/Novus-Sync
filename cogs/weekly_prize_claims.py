@@ -491,6 +491,9 @@ class WeeklyPrizeClaims(commands.Cog):
         if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_ANNOUNCEMENTS_ENABLED")):
             return
         for end, pair in completed_pairs(rows,now):
+            publish_at = dt.datetime.combine(end.astimezone(ET).date(), dt.time(15,30), tzinfo=ET)
+            if now < publish_at:
+                continue
             boss, raid = claim_row(pair["BOTW"]), claim_row(pair["ROTW"])
             if not all(row is not None and row["dm_state"] in ("ready", "sent")
                        and parse_time(row["end_at"]) == end and linked_discord_id(row["player_id"]) == row["discord_id"]
@@ -667,7 +670,7 @@ class WeeklyPrizeClaims(commands.Cog):
         if ended_notice_ids(message, now):
             await self.scan()
 
-    @tasks.loop(minutes=15)
+    @tasks.loop(time=[dt.time(hour=h, minute=m, tzinfo=ET) for h in range(24) for m in (0,15,30,45)])
     async def scan(self):
         async with self.lock:
             try:
@@ -700,6 +703,7 @@ class WeeklyPrizeClaims(commands.Cog):
     @scan.before_loop
     async def before_scan(self):
         await self.bot.wait_until_ready()
+        await self.scan()
 
     def authorized_selection(self, interaction, cid):
         if flag("WOM_WINNER_PREFLIGHT_ONLY") or not (flag("WOM_WINNER_CLAIMS_ENABLED") and flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_SELECTION_ENABLED")):
