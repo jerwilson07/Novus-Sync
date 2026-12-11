@@ -28,3 +28,11 @@ class RankingRegistryTests(unittest.TestCase):
             build_registry(self.group,self.primary,[(11,"Old Name",1)],self.guild)
     def test_departed_alt_excluded(self):
         self.assertEqual(len(build_registry(self.group,self.primary,[(11,"Gone",90)],self.guild)["accounts"]),1)
+
+    def test_canonical_display_spelling_keeps_stable_id(self):
+        doc=build_registry(self.group,self.primary,[(11,"Clan Alt",2)],self.guild,
+                           spelling_resolver=lambda did,player:player["username"].upper())
+        self.assertEqual([(r["rsn"],r["wom_username"],r["wom_id"]) for r in doc["accounts"]],
+                         [("NEW NAME","New Name",1),("CLAN ALT","Clan Alt",2)])
+        with self.assertRaises(ValueError):
+            build_registry(self.group,self.primary,[],self.guild,spelling_resolver=lambda did,player:"Unrelated")
