@@ -18,6 +18,7 @@ import discord
 from discord.ext import commands
 from discord import app_commands
 from aiohttp import web
+from PIL import Image
 from native_ticket_viewer_web import create_app, valid_origin
 
 from native_ticket_policy import (
@@ -72,6 +73,56 @@ def panel_artwork(panel):
 
 def panel_artwork_file(panel,data):
     return discord.File(io.BytesIO(data),filename=PANEL_ARTWORK[panel][0])
+
+
+def same_artwork(original,received):
+    # Discord may losslessly re-encode a PNG. Exact bytes are preferred;
+    # otherwise require identical full-resolution RGBA pixels.
+    if digest(original)==digest(received):
+        return True
+    try:
+        with Image.open(io.BytesIO(original)) as a, Image.open(io.BytesIO(received)) as b:
+            if a.format!="PNG" or b.format!="PNG" or a.size!=b.size or a.width*a.height>16000000:
+                return False
+            return a.convert("RGBA").tobytes()==b.convert("RGBA").tobytes()
+    except (OSError,ValueError):
+        return False
+
+
+async def verify_public_artwork(channel,message_id,panel,original,matches):
+    # Discord's attachment/embed processing can lag message creation/edit.
+    # Recover only the exact bot-owned message, never create a second panel.
+    reason="unknown"
+    for delay in (0,1,2,4,8):
+        if delay:
+            await asyncio.sleep(delay)
+        message=await channel.fetch_message(message_id)
+        if not matches(message):
+            raise ValueError(f"{panel}: public panel identity mismatch")
+        filename=PANEL_ARTWORK[panel][0]
+        if len(message.attachments)!=1 or message.attachments[0].filename!=filename:
+            reason=f"expected one {filename}; observed {len(message.attachments)} attachment(s)"
+            continue
+        attachment=message.attachments[0]
+        if not 0<attachment.size<=max(len(original)*3,8000000):
+            raise ValueError(f"{panel}: artwork attachment size outside safe bounds")
+        try:
+            received=await attachment.read()
+        except discord.HTTPException:
+            reason="attachment CDN read unavailable"
+            continue
+        if not await asyncio.to_thread(same_artwork,original,received):
+            reason=f"original pixels differ (uploaded={len(original)} received={len(received)})"
+            continue
+        image_urls=[str(e.image.url) for e in message.embeds if e.image and e.image.url]
+        expected=urlsplit(str(attachment.url)).path
+        # Check the actual attachment reference, not just any embed image.
+        if not any(url=="attachment://"+filename or (expected and urlsplit(url).path==expected) for url in image_urls):
+            reason="embed image reference not yet available or differs from attachment"
+            continue
+        logger.info("Native public artwork verified panel=%s message=%s bytes=%s exact=%s",panel,message_id,len(received),digest(original)==digest(received))
+        return message
+    raise ValueError(f"{panel}: published original artwork failed verification: {reason}")
 
 
 def artwork_source_url(message):
@@ -858,12 +909,8 @@ class NativeTicketCog(commands.Cog):
                     verified=await channel.fetch_message(message.id)
                     if not matches(verified):
                         raise ValueError("Public panel verification failed")
-                    if artwork_bytes and (len(verified.attachments)!=1
-                            or verified.attachments[0].filename!=PANEL_ARTWORK[panel][0]
-                            or verified.attachments[0].size!=len(artwork_bytes)
-                            or digest(await verified.attachments[0].read())!=digest(artwork_bytes)
-                            or not any(e.image and e.image.url for e in verified.embeds)):
-                        raise ValueError("Published original panel artwork failed verification")
+                    if artwork_bytes:
+                        await verify_public_artwork(channel,message.id,panel,artwork_bytes,matches)
                     self.bot.add_view(view,message_id=message.id)
                     self.views.append(view)
                     logger.info("Native public panel verified panel=%s channel=%s message=%s",panel,channel.id,message.id)
