@@ -1319,39 +1319,67 @@ class ApplicationCog(commands.Cog):
         # /rsn explicitly invokes this after verification succeeds, even if the nickname did not change.
         await self.reconcile_member_applications(discord_id)
 
+    @staticmethod
+    def uses_native_ticket_marker(channel):
+        return (getattr(channel,"topic",None) or "").startswith("novus-native-ticket:")
+
+    async def native_application_owner(self,channel):
+        adapter=self.bot.get_cog("NativeTicketCog")
+        if not adapter:
+            return None
+        return await adapter.verified_owner(channel,"application")
+
+    async def application_is_open(self,channel,applicant_id):
+        if self.uses_native_ticket_marker(channel):
+            owner=await self.native_application_owner(channel)
+            return bool(owner and owner.id==applicant_id)
+        opening=await application_ticket_opening(channel)
+        return bool(opening and ticket_open_state(opening))
+
     async def resolve_applicant(self, channel, *, return_unverified=False, allow_auto_verify=True):
         if channel.guild.id!=GUILD or channel.category_id!=CATEGORY or channel.permissions_for(channel.guild.default_role).view_channel:
             return None,None
-        candidates = []
-        for target, overwrite in channel.overwrites.items():
-            if overwrite.view_channel is not True:
-                continue
-            if isinstance(target, discord.Member):
-                member = target
-            elif isinstance(target, discord.Object) and getattr(target, "type", None) is discord.Member:
-                try:
-                    member = await channel.guild.fetch_member(target.id)
-                except discord.HTTPException:
-                    # Do not silently discard an unresolved member overwrite.
-                    return None, None
-            else:
-                continue
-            if not member.bot:
-                candidates.append(member)
-        recorded=get_report(channel.id)
-        info=metadata(channel.topic)
-        topic_id=info[2] if info else None
-        original=None
-        if len(candidates)>1 and not recorded:
-            original=await application_ticket_opening(channel)
-        selected=choose_application_owner(
-            [m.id for m in candidates],
-            saved_id=recorded[0] if recorded else None,
-            topic_id=topic_id,
-            trusted_opening=bool(original and ticket_open_state(original)),
-        )
-        if selected is None:
-            return None,None
+        if self.uses_native_ticket_marker(channel):
+            native_owner=await self.native_application_owner(channel)
+            recorded=get_report(channel.id)
+            if not native_owner or (recorded and recorded[0]!=native_owner.id):
+                return None,None
+            candidates=[native_owner]
+            selected=native_owner.id
+            # Native applicants use the explicit /rsn verification flow.
+            # Do not infer account ownership from a nickname.
+            allow_auto_verify=False
+        else:
+            candidates = []
+            for target, overwrite in channel.overwrites.items():
+                if overwrite.view_channel is not True:
+                    continue
+                if isinstance(target, discord.Member):
+                    member = target
+                elif isinstance(target, discord.Object) and getattr(target, "type", None) is discord.Member:
+                    try:
+                        member = await channel.guild.fetch_member(target.id)
+                    except discord.HTTPException:
+                        # Do not silently discard an unresolved member overwrite.
+                        return None, None
+                else:
+                    continue
+                if not member.bot:
+                    candidates.append(member)
+            recorded=get_report(channel.id)
+            info=metadata(channel.topic)
+            topic_id=info[2] if info else None
+            original=None
+            if len(candidates)>1 and not recorded:
+                original=await application_ticket_opening(channel)
+            selected=choose_application_owner(
+                [m.id for m in candidates],
+                saved_id=recorded[0] if recorded else None,
+                topic_id=topic_id,
+                trusted_opening=bool(original and ticket_open_state(original)),
+            )
+            if selected is None:
+                return None,None
         try:
             member = await channel.guild.fetch_member(selected)
         except discord.HTTPException:
@@ -1378,8 +1406,7 @@ class ApplicationCog(commands.Cog):
     async def ensure_verification_prompt(self, channel, applicant_id):
         if not applicant_id or get_report(channel.id):
             return
-        opening = await application_ticket_opening(channel)
-        if not opening or not ticket_open_state(opening):
+        if not await self.application_is_open(channel,applicant_id):
             return
         with closing(db()) as conn:
             row = conn.execute("SELECT message_id FROM application_verification_prompts WHERE channel_id=?", (channel.id,)).fetchone()
@@ -3813,10 +3840,8 @@ class ApplicationCog(commands.Cog):
             applicant_id, rsn = await self.resolve_applicant(channel, allow_auto_verify=False)
             if applicant_id != row[0] or not rsn or sanitize_rsn(row[1]).casefold() == sanitize_rsn(rsn).casefold():
                 return
-            if not native_review_ticket(channel):
-                opening = await application_ticket_opening(channel)
-                if not opening or not ticket_open_state(opening):
-                    return
+            if not native_review_ticket(channel) and not await self.application_is_open(channel,applicant_id):
+                return
             await self.refresh_report_identity(channel, row, rsn)
 
     async def reconcile_member_applications(self, applicant_id):
@@ -3880,7 +3905,10 @@ class ApplicationCog(commands.Cog):
                 current_id, current_rsn = await self.resolve_applicant(fresh, allow_auto_verify=False)
                 if current_id != applicant_id or not current_rsn:
                     return await notice(interaction, True, "Applicant RSN could not be verified. Ask the applicant to use /rsn or review the saved link.", ephemeral=True)
-                if not native_review_ticket(fresh):
+                if self.uses_native_ticket_marker(fresh):
+                    if not await self.application_is_open(fresh,applicant_id):
+                        return await notice(interaction, True, "Native ticket ownership or open state could not be verified.", ephemeral=True)
+                elif not native_review_ticket(fresh):
                     opening = await application_ticket_opening(fresh)
                     if opening and not ticket_open_state(opening):
                         return await notice(interaction, True, "This application ticket is closed or its controls are inconsistent.", ephemeral=True)
