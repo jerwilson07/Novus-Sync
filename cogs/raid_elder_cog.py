@@ -11,7 +11,7 @@ from discord.ext import commands, tasks
 from cogs.ticket_access_cog import GUILD_ID, is_staff, reminder_db
 from cogs.ticket_introduction import RAID_ELDER, metadata, opening
 from novus_roles import ROLE_IDS
-from novus_logging import check, STATUS_X, STATUS_WARNING
+from novus_logging import check, STATUS_X, STATUS_WARNING, notice, start_logged_task, _dismiss_private
 
 logger = logging.getLogger("WOMBot")
 TEMPLATES = {"tob": ("Theatre of Blood / Hard Mode", (
@@ -349,7 +349,7 @@ class ConfirmSchedule(discord.ui.View):
                 logger.exception("Raid Elder schedule notice pending channel=%s raid=%s",s.channel,s.raid)
                 await i.followup.send("Trial date saved. The ticket notice is pending and will be retried.",ephemeral=True)
                 return
-            await i.followup.send("Additional trial scheduled. Previous report preserved. Use Start / Resume Evaluation when ready.",ephemeral=True)
+            await notice(i,True,"Additional trial scheduled. Previous report preserved. Use Start / Resume Evaluation when ready.",ephemeral=True)
             self.stop()
             s.stop()
 
@@ -489,7 +489,9 @@ class Confirm(discord.ui.View):
                 await i.followup.send("Decision saved, but role assignment or publication could not be verified. Check bot permissions and role hierarchy. Sync will retry while the ticket remains open.",ephemeral=True)
                 self.stop()
                 return
-            await i.followup.send(("Final decision recorded, Raid Elder role verified, and report published." if self.decision=="Approve" else "Final decision recorded and report published.") if not details["test"] else "Test decision recorded and test report published. No actual approval or role change.",ephemeral=True)
+            await notice(i,True,("Final decision recorded, Raid Elder role verified, and report published." if self.decision=="Approve" else "Final decision recorded and report published.") if not details["test"] else "Test decision recorded and test report published. No actual approval or role change.",ephemeral=True)
+            if i.message and i.message.flags.ephemeral:
+                start_logged_task(_dismiss_private(i.message),name="elder-final-confirm-dismiss")
             self.stop()
 
 class ElderCog(commands.Cog):
@@ -587,8 +589,10 @@ class ElderCog(commands.Cog):
                     lines.append(SYMBOLS[r["ratings"][str(index)]]+" "+item.rstrip("*"))
                     index+=1
                 e.add_field(name=section.upper(),value="\n".join(lines),inline=False)
-            e.add_field(name="Strengths",value=d["strengths"] or "None recorded",inline=False)
-            e.add_field(name="Areas for improvement / notes",value=d["improvements"] or "None recorded",inline=False)
+            if d.get("strengths","").strip():
+                e.add_field(name="Strengths",value=d["strengths"],inline=False)
+            if d.get("improvements","").strip():
+                e.add_field(name="Areas for improvement / notes",value=d["improvements"],inline=False)
             e.add_field(name="Next Step",value={"Approve":"Keep your teaching aligned with the Novus raid guides.","Additional Trial":"Review the areas for improvement and coordinate the next teaching run with staff.","Do Not Approve":"Review staff feedback and discuss future opportunities in this ticket."}[r["decision"]],inline=False)
             e.set_footer(text=tag)
             embeds=[e]
