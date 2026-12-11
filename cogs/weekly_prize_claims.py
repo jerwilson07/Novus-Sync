@@ -158,7 +158,7 @@ def public_winners_card(boss, raid, standings=None):
                 name = discord.utils.escape_markdown(discord.utils.escape_mentions(rsn))
                 if index == 0:
                     name = f"<@{row['discord_id']}>"
-                lines.append(f"{('🥇','🥈','🥉')[index]} {name} · **{gain:,} KC**")
+                lines.append(f"{('<:pb1:1572259759548272752>','<:pb2:1572259827885940928>','<:pb3:1572260053191491634>')[index]} {name} · **{gain:,} KC**")
             podium = "\n".join(lines)
         card.add_field(name=label,value=f"**{activity}**\n{podium}\n[Standings]({BASE}{row['competition_id']})",inline=False)
     return card
