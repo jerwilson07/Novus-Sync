@@ -7068,10 +7068,43 @@ class TasksCog(commands.Cog):
         self._mark_one_time_delivery(key, message.id)
         logger.info("Daily audit layout and promotion mentions revised and verified message=%s fields=%s", message.id, actual)
 
+    async def revise_historical_rank_icons(self, guild):
+        if guild.id != NOVUS_GUILD_ID:
+            return
+        channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            return
+        ranks = r"(squire|duellist|inquisitor|expert|knight|paladin|challenger|vanguard|paragon|master|grandmaster)"
+        pattern = re.compile(r"(?<![\w>])" + ranks + r"\s*→\s*" + ranks + r"(?!\w)", re.I)
+        async for message in channel.history(limit=500):
+            if message.author.id != self.bot.user.id or len(message.embeds) != 1:
+                continue
+            original = message.embeds[0]
+            if original.title != "Daily Audit":
+                continue
+            revised = original.copy()
+            for index, field in enumerate(original.fields):
+                if not field.name.startswith(("Automatic Discord Tenure Promotions", "In-Game Promotions Due Today", "Overdue In-Game Promotions", "Automatic Discord CA Promotions")):
+                    continue
+                value = pattern.sub(lambda m: promotion_rank_label(guild, m.group(1)) + " → " + promotion_rank_label(guild, m.group(2)), field.value)
+                if len(value) <= 1024:
+                    revised.set_field_at(index, name=field.name, value=value, inline=field.inline)
+            if revised.to_dict() != original.to_dict() and len(revised) <= 6000:
+                await message.edit(embed=revised, allowed_mentions=discord.AllowedMentions.none())
+                logger.info("Historical audit rank icons updated message=%s", message.id)
+
     @tasks.loop(minutes=15)
     async def sync_roles_loop(self):
         """Daily noon report, retried until confirmed; never duplicate a report."""
         await self.bot.wait_until_ready()
+        if not getattr(self, "_historical_rank_icons_done", False):
+            try:
+                guild = self.bot.get_guild(NOVUS_GUILD_ID)
+                if guild is not None:
+                    await self.revise_historical_rank_icons(guild)
+                    self._historical_rank_icons_done = True
+            except discord.HTTPException:
+                logger.exception("Historical audit rank icon revision deferred")
         local = datetime.datetime.now(ZoneInfo("America/New_York"))
         if local.hour < 12:
             return
