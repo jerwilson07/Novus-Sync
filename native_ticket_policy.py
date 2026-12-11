@@ -18,6 +18,7 @@ ELDER_CATEGORY = 1560644228420341770
 ACADEMY_CATEGORY = 1560642906518331402
 TRANSCRIPT_CHANNEL = 1533185114593427627
 CYAN = 0x00A8E1
+RED = 0xFF312D
 PING_STAFF = frozenset(ROLE_IDS[name] for name in ("council", "moderator", "trial moderator"))
 RAID_ELDER = ROLE_IDS["raid elder"]
 
@@ -55,13 +56,10 @@ ELDER_PROMPTS = (
     "When are you generally available to teach?",
 )
 ELDER_INTRO = (
-    "Thank you for your interest in becoming a **Raid Elder**. "
-    "Please complete the application for staff review.\n\n"
+    "Your Raid Elder application has been submitted.\n\n"
     "If selected to move forward, staff will coordinate one or more "
     "**trial teaching runs** to evaluate your raid knowledge, communication, "
-    "and teaching ability.\n\n"
-    "-# You are not expected to teach every raid. We value quality instruction "
-    "and proficiency in your chosen content."
+    "and teaching ability."
 )
 ELDER_INTRO_COLOR = 0xFF312D
 ACADEMY_FIELDS = (
@@ -79,10 +77,7 @@ ACADEMY_PROMPTS = (
     "Gear limitations, preferred team size or anything else we should know.",
 )
 ACADEMY_INTRO = (
-    "Your request has been submitted. A Raid Elder will coordinate your session "
-    "and help you work toward your goals.\n\n"
-    "Your experience, learning objectives and availability are provided below.\n\n"
-    "-# Raid Elders are volunteers. Sessions are subject to availability."
+    "A Raid Elder will coordinate your session based on the details below."
 )
 # Button styles are native Discord styles, not arbitrary embed hex colors.
 ACADEMY_BUTTON_STYLES = {
@@ -108,7 +103,7 @@ TYPES = {
     "feedback": TicketType("Feedback", GENERAL_CATEGORY, SUPPORT_CHANNEL,
         "Share your thoughts about the clan.", "Share your feedback with our staff team.", "💬"),
     "staff": TicketType("Become Staff", GENERAL_CATEGORY, SUPPORT_CHANNEL,
-        "Apply to join the Novus staff team.", "Complete the application below for staff review.",
+        "Apply to join the Novus staff team.", "Your staff application has been submitted for review.",
         "⚕️", fields=STAFF_FIELDS),
     "application": TicketType("Membership Application", APPLICATION_CATEGORY_ID, JOIN_CHANNEL,
         "Apply to Novus.", "Complete your application below for staff review."),
@@ -125,10 +120,10 @@ TYPES = {
 }
 GENERAL_OPTIONS = ("report", "support", "suggestions", "feedback", "staff")
 PANEL_TEXT = {
-    "application": ("NOVUS | Membership Application", "Ready to join Novus?", "Apply"),
+    "application": ("NOVUS | Membership Application", "Ready to join Novus?\n\nSelect **Apply** below to begin your membership application.", "Apply"),
     "general": ("NOVUS | Support & Tickets", "Select a category below to open a private ticket with our staff team.", "Select a ticket category..."),
-    "pvm-diary": ("NOVUS | PvM Diary Applications", "Use `/diary` to check your progress.", "Apply"),
-    "academy": ("NOVUS | Raid Academy", "Learn new raids, refine your mechanics, and progress into advanced raid content with guidance from our Raid Elders.\n\nSelect a raid below and complete the ticket form with your experience, goals, and availability.\n\n-# Raid Elders are volunteers. Sessions are subject to availability.", "Select a raid..."),
+    "pvm-diary": ("NOVUS | PvM Diary Applications", "Use `/diary` to check your progress.\nSelect **Apply** below for staff review.", "Apply"),
+    "academy": ("NOVUS | Raid Academy", "Learn new raids, refine your mechanics, and progress into advanced raid content with guidance from our Raid Elders.\n\nSelect a raid below.", "Select a raid..."),
     "raid-elder": ("NOVUS | Become a Raid Elder", "Help members improve through the Novus Raid Academy.\n\nWe're seeking proficient raiders who can teach current strategies and uphold Novus standards. You do **not** need to teach every raid.\n\nSelect **Apply** below for staff review.", "Apply for Raid Elder"),
 }
 CONTROLS = ("Add Member", "Remove Member", "Transcript & Delete")
@@ -175,3 +170,19 @@ def validate_answers(kind, answers):
            for (_, required), value in zip(fields, normalized)):
         raise ValueError("Incomplete or oversized form")
     return normalized
+
+
+def intro_color(kind):
+    return RED if kind in ("report","raid-elder") else CYAN
+
+def panel_options(panel):
+    if panel=="general":
+        return GENERAL_OPTIONS
+    if panel=="academy":
+        return tuple(RAIDS)
+    if panel in ("application","pvm-diary","raid-elder"):
+        return (panel,)
+    raise ValueError("Unknown panel")
+
+def panel_channel(panel):
+    return TYPES[panel_options(panel)[0]].panel_channel
