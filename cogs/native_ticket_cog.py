@@ -63,16 +63,17 @@ def ticket_overwrites(guild,owner,kind):
             read_message_history=True,attach_files=True,embed_links=True)
     return result
 
-def privacy_ok(channel,owner,kind):
+def privacy_ok(channel,owner,kind,participants=()):
     guild=channel.guild
-    if not guild.chunked or channel.category_id!=TYPES[kind].category:
+    if guild.me is None or not guild.chunked or channel.category_id!=TYPES[kind].category:
         return False
     if channel.permissions_for(guild.default_role).view_channel:
         return False
     if not channel.permissions_for(owner).view_channel or not channel.permissions_for(owner).send_messages:
         return False
     required=reviewer_roles(kind)
-    allowed=set(required)
+    participants=set(participants)
+    allowed=set(required)|participants
     # Explicit overwrites may grant only the owner, bot and reviewer roles.
     for target,overwrite in channel.overwrites.items():
         if overwrite.view_channel is True and target.id not in allowed|{owner.id,guild.me.id}:
@@ -80,7 +81,7 @@ def privacy_ok(channel,owner,kind):
     for member in guild.members:
         if member.id in (owner.id,guild.me.id,guild.owner_id) or member.guild_permissions.administrator:
             continue
-        authorized=bool({r.id for r in member.roles}&required)
+        authorized=member.id in participants or bool({r.id for r in member.roles}&required)
         if channel.permissions_for(member).view_channel != authorized:
             return False
     return True
@@ -145,6 +146,35 @@ class PanelView(discord.ui.View):
         else:
             await self.cog.create_ticket(interaction,kind,message_id,())
 
+class ParticipantSelect(discord.ui.View):
+    def __init__(self,cog,actor_id,channel_id,add):
+        super().__init__(timeout=120)
+        self.cog=cog
+        self.actor_id=actor_id
+        self.channel_id=channel_id
+        self.add=add
+        selector=discord.ui.UserSelect(placeholder="Select a member",min_values=1,max_values=1)
+        async def select(interaction):
+            if interaction.user.id!=self.actor_id or interaction.channel_id!=self.channel_id:
+                await interaction.response.send_message("This selection is not yours.",ephemeral=True)
+                return
+            await self.cog.change_participant(interaction,selector.values[0].id,self.add)
+        selector.callback=select
+        self.add_item(selector)
+
+class TicketControlView(discord.ui.View):
+    def __init__(self,cog):
+        super().__init__(timeout=None)
+        self.cog=cog
+    @discord.ui.button(label="Add Member",style=discord.ButtonStyle.secondary,
+                       custom_id="novus:ticket:v1:add")
+    async def add(self,interaction,button):
+        await self.cog.open_participant_select(interaction,True)
+    @discord.ui.button(label="Remove Member",style=discord.ButtonStyle.secondary,
+                       custom_id="novus:ticket:v1:remove")
+    async def remove(self,interaction,button):
+        await self.cog.open_participant_select(interaction,False)
+
 class NativeTicketCog(commands.Cog):
     def __init__(self,bot,owner_id,panel_ids,store):
         self.bot=bot
@@ -153,6 +183,9 @@ class NativeTicketCog(commands.Cog):
         self.store=store
         self.views=[]
     async def cog_load(self):
+        controls=TicketControlView(self)
+        self.bot.add_view(controls)
+        self.views.append(controls)
         for panel,message_id in self.panel_ids.items():
             view=PanelView(self,panel)
             self.bot.add_view(view,message_id=message_id)
@@ -166,6 +199,74 @@ class NativeTicketCog(commands.Cog):
         panel="academy" if kind in RAIDS else "general"
         return (self.panel_ids.get(panel)==message_id and
                 interaction.channel_id==panel_channel(panel))
+    async def verified_staff_context(self,interaction):
+        """Require fresh staff membership, persisted ownership and actual privacy."""
+        guild=interaction.guild
+        if guild is None or guild.id!=GUILD_ID:
+            raise ValueError("Not a Novus ticket")
+        record=await asyncio.to_thread(self.store.by_channel,interaction.channel_id)
+        if not record or record.state!="open" or record.owner_id!=self.owner_id:
+            raise ValueError("Not an open native pilot ticket")
+        actor=await guild.fetch_member(interaction.user.id)
+        channel=await guild.fetch_channel(record.channel_id)
+        owner=await guild.fetch_member(record.owner_id)
+        states=await asyncio.to_thread(self.store.participants,record.number)
+        if (not is_staff(actor) or not isinstance(channel,discord.TextChannel)
+                or not channel.permissions_for(actor).view_channel
+                or parse_topic(channel.topic,guild.id,channel.category_id)!=(record.kind,record.owner_id)
+                or any(v!="active" for v in states.values())
+                or not privacy_ok(channel,owner,record.kind,states)):
+            raise ValueError("Ticket access could not be verified")
+        return record,actor,channel,owner,states
+
+    async def open_participant_select(self,interaction,add):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            await self.verified_staff_context(interaction)
+        except Exception:
+            await interaction.followup.send("Staff only, inside a verified open native ticket.",ephemeral=True)
+            return
+        await interaction.followup.send(
+            "Choose a member. Added members can read previous messages." if add else "Choose a participant to remove.",
+            view=ParticipantSelect(self,interaction.user.id,interaction.channel_id,add),ephemeral=True)
+
+    async def change_participant(self,interaction,member_id,add):
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            record,actor,channel,owner,states=await self.verified_staff_context(interaction)
+            guild=channel.guild
+            member=await guild.fetch_member(member_id)
+            if (member.id in (owner.id,guild.owner_id,guild.me.id) or member.bot
+                    or member.guild_permissions.administrator
+                    or {r.id for r in member.roles}&reviewer_roles(record.kind)):
+                raise ValueError("Protected participant")
+            if add and (member.id in states or channel.permissions_for(member).view_channel):
+                raise ValueError("Already has access")
+            if not add and member.id not in states:
+                raise ValueError("Not an invited participant")
+            if not await asyncio.to_thread(self.store.begin_participant,record.number,channel.id,member.id,add):
+                raise ValueError("Concurrent or uncertain access change")
+            overwrite=participant_permissions() if add else discord.PermissionOverwrite(view_channel=False)
+            await channel.set_permissions(member,overwrite=overwrite,reason=f"Native ticket access by staff {actor.id}")
+            fresh=await guild.fetch_channel(channel.id)
+            expected=set(states)
+            if add:
+                expected.add(member.id)
+            else:
+                expected.remove(member.id)
+            if (not privacy_ok(fresh,owner,record.kind,expected)
+                    or fresh.permissions_for(member).view_channel!=add
+                    or (add and not fresh.permissions_for(member).send_messages)):
+                raise ValueError("Permission change not verified")
+            if not await asyncio.to_thread(self.store.confirm_participant,record.number,channel.id,member.id,add):
+                raise ValueError("Participant receipt not recorded")
+            await fresh.send(f"{member.mention} was {'added to' if add else 'removed from'} this ticket.",
+                allowed_mentions=NO_MENTIONS)
+            await interaction.followup.send("Participant access verified.",ephemeral=True)
+        except Exception:
+            logger.warning("Native ticket participant change withheld or requires reconciliation",exc_info=True)
+            await interaction.followup.send("Access change could not be completed or verified. Staff must review before retrying.",ephemeral=True)
+
     async def create_ticket(self,interaction,kind,message_id,answers):
         if not self.authorized(interaction,kind,message_id):
             await interaction.response.send_message("This pilot is not available.",ephemeral=True)
@@ -200,7 +301,7 @@ class NativeTicketCog(commands.Cog):
             if not await asyncio.to_thread(self.store.opened,record.number,channel.id):
                 raise ValueError("Ticket state could not be recorded")
             # Test observations only. No role pings during the isolated pilot.
-            await channel.send(embed=intro_embed(kind,answers),allowed_mentions=NO_MENTIONS)
+            await channel.send(embed=intro_embed(kind,answers),view=TicketControlView(self),allowed_mentions=NO_MENTIONS)
             await interaction.followup.send(f"Ticket created: {channel.mention}",ephemeral=True)
         except Exception:
             logger.exception("Native ticket pilot failed; reservation retained for reconciliation")
