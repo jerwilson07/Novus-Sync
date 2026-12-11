@@ -160,9 +160,12 @@ def overview(raid):
 def eligible(channel):
     return isinstance(channel,discord.TextChannel) and channel.guild.id==GUILD_ID and channel.category_id==RAID_ELDER and not channel.permissions_for(channel.guild.default_role).view_channel
 
-async def owner(channel):
+async def owner(channel,bot=None):
     if not eligible(channel):
         return None
+    if (channel.topic or "").startswith("novus-native-ticket:"):
+        adapter=bot.get_cog("NativeTicketCog") if bot else None
+        return await adapter.verified_owner(channel,"raid-elder") if adapter else None
     data=metadata(channel.topic)
     if not data:
         return None
@@ -269,7 +272,7 @@ class Start(discord.ui.View):
         await i.response.defer(ephemeral=True)
         async with self.cog.lock:
             r=record(i.channel_id,self.raid)
-            applicant=await owner(i.channel)
+            applicant=await owner(i.channel,self.cog.bot)
             if not r or not applicant or applicant.id!=r["applicant"] or i.message.id!=r["rubric_id"]:
                 return await deny(i,"This is not an active Raid Elder evaluation.")
             if r["decision"]=="Additional Trial" and r["report_id"]:
@@ -329,7 +332,7 @@ class ConfirmSchedule(discord.ui.View):
         await i.response.defer(ephemeral=True)
         async with s.cog.lock:
             r=record(s.channel,s.raid)
-            applicant=await owner(i.channel)
+            applicant=await owner(i.channel,self.cog.bot)
             if not r or not applicant or applicant.id!=r["applicant"]:
                 return await deny(i,"Ticket applicant could not be verified.")
             try:
@@ -473,10 +476,10 @@ class Confirm(discord.ui.View):
         await i.response.defer(ephemeral=True)
         async with self.cog.lock:
             r=record(self.channel,self.raid)
-            applicant=await owner(i.channel)
+            applicant=await owner(i.channel,self.cog.bot)
             if not r or r["decision"] or r["attempt"]!=self.attempt or r["ratings"]!=self.values or not applicant or applicant.id!=r["applicant"]:
                 return await deny(i,"Evaluation changed or ticket closed. Resume and review again.")
-            details=dict(self.details,test=is_staff(applicant))
+            details=dict(self.details,test=is_staff(applicant) or (i.channel.topic or "").startswith("novus-native-ticket:"))
             with closing(reminder_db()) as conn,conn:
                 conn.execute("UPDATE elder_eval SET decision=?,details=? WHERE channel_id=? AND raid=? AND decision IS NULL",(self.decision,json.dumps(details),self.channel,self.raid))
             try:
@@ -556,11 +559,13 @@ class ElderCog(commands.Cog):
             return
         score=tally(raid,r["ratings"])
         d=r["details"]
+        if (channel.topic or "").startswith("novus-native-ticket:") and d.get("test") is not True:
+            raise ValueError("Native pilot evaluations cannot grant roles")
         if r["decision"]=="Approve":
             if not score or score[3]!="Approve" or not isinstance(d.get("test"),bool):
                 raise ValueError("Approval score or test status could not be validated")
             if requires_elder_role(r):
-                applicant=await owner(channel)
+                applicant=await owner(channel,self.bot)
                 if not applicant or applicant.id!=r["applicant"]:
                     raise ValueError("Ticket applicant could not be verified for role grant")
                 await grant_elder_role(channel,r["applicant"],raid,d["evaluator"])
@@ -610,19 +615,29 @@ class ElderCog(commands.Cog):
         if not eligible(channel):
             return
         async with self.lock:
-            applicant=await owner(channel)
+            applicant=await owner(channel,self.bot)
             if not applicant:
                 if message:
                     logger.info("Raid Elder application detected but ticket opener not verified channel=%s",channel.id)
                 return
-            if message:
-                messages=[message]
+            if (channel.topic or "").startswith("novus-native-ticket:"):
+                adapter=self.bot.get_cog("NativeTicketCog")
+                verified,answers=await adapter.verified_form(channel,"raid-elder") if adapter else (None,None)
+                if not verified or verified.id!=applicant.id or not answers:
+                    return
+                # Reuse existing parser and rubrics only; unrecognized formats
+                # require manual staff coordination. Never infer a new rubric.
+                for raid in requested_raids("Raids You Wish to Teach: "+answers[0].replace("\n"," ")):
+                    await self.deliver(channel,raid,applicant)
             else:
-                messages=[m async for m in channel.history(limit=80)]
-            for m in messages:
-                if m.author.id==applicant.id and not m.author.bot:
-                    for raid in requested_raids(m.content):
-                        await self.deliver(channel,raid,applicant)
+                if message:
+                    messages=[message]
+                else:
+                    messages=[m async for m in channel.history(limit=80)]
+                for m in messages:
+                    if m.author.id==applicant.id and not m.author.bot:
+                        for raid in requested_raids(m.content):
+                            await self.deliver(channel,raid,applicant)
             for raid in TEMPLATES:
                 await self.publish_schedule(channel,raid)
                 await self.publish(channel,raid)
