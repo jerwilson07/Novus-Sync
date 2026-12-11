@@ -125,7 +125,7 @@ SPECIAL_ICONS = {
 
 TYPES = {
     "winnings": TicketType("Competition Rewards", GENERAL_CATEGORY, SUPPORT_CHANNEL,
-        "Competition prize claim.", "Staff will coordinate your reward delivery.", "🏆"),
+        "Competition prize claim.", "Staff will coordinate your reward delivery.", "<:pb1:1572259759548272752>"),
     "report": TicketType("Report an Issue", GENERAL_CATEGORY, SUPPORT_CHANNEL,
         "Report member conduct or server issues.",
         "Please describe the issue, including any members involved and relevant evidence.", "‼️"),

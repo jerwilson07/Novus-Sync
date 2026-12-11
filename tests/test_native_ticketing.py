@@ -21,6 +21,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(GENERAL_OPTIONS, ("report","support","suggestions","feedback","staff"))
         self.assertNotIn("donation", TYPES)
         self.assertEqual(TYPES["staff"].emoji, "⚕️")
+        self.assertEqual(TYPES["winnings"].emoji, "<:pb1:1572259759548272752>")
         self.assertEqual(len(RAIDS), 6)
         self.assertEqual(len(PANEL_TEXT), 5)
         self.assertEqual(TYPES["pvm-diary"].bot, "Novus Apex")
