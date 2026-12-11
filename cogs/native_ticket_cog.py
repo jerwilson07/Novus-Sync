@@ -46,17 +46,31 @@ def panel_embed(panel):
 PUBLIC_ARTWORK_ENV={
     "application":"NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL",
     "pvm-diary":"NATIVE_DIARY_PANEL_IMAGE_URL",
-    "academy":"NATIVE_ACADEMY_PANEL_IMAGE_URL",
 }
+# Jeremy explicitly confirmed the existing diary artwork, and requested no Academy artwork.
+CONFIRMED_ARTWORK_MESSAGES={"pvm-diary":1565518684263293022}
 
-def public_panel_embed(panel,guild):
+def artwork_source_url(message):
+    if not (message.author.bot or message.webhook_id):
+        raise ValueError("Artwork source is not a bot panel")
+    urls={str(embed.image.url) for embed in message.embeds if embed.image and embed.image.url}
+    urls.update(str(a.url) for a in message.attachments if (a.content_type or "").startswith("image/"))
+    if len(urls)!=1:
+        raise ValueError("Approved source must contain one unambiguous image")
+    url=urls.pop()
+    parsed=urlsplit(url)
+    if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("Approved image URL must be HTTPS")
+    return url
+
+def public_panel_embed(panel,guild,artwork_url=None):
     embed=panel_embed(panel)
     symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
     embed.title="NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
     if guild.icon:
         embed.set_thumbnail(url=guild.icon.url)
     if panel in PUBLIC_ARTWORK_ENV:
-        url=os.environ.get(PUBLIC_ARTWORK_ENV[panel],"")
+        url=artwork_url or os.environ.get(PUBLIC_ARTWORK_ENV[panel],"")
         parsed=urlsplit(url)
         if parsed.scheme!="https" or not parsed.hostname or parsed.username or parsed.password:
             raise ValueError(f"Approved original artwork is not configured for {panel}")
@@ -673,7 +687,7 @@ class NativeTicketCog(commands.Cog):
             return []
         lines=[]
         for panel,variable in PUBLIC_ARTWORK_ENV.items():
-            if os.environ.get(variable):
+            if os.environ.get(variable) or panel in CONFIRMED_ARTWORK_MESSAGES:
                 continue
             channel=await guild.fetch_channel(panel_channel(panel))
             if not isinstance(channel,discord.TextChannel):
@@ -728,7 +742,12 @@ class NativeTicketCog(commands.Cog):
             perms=channel.permissions_for(guild.me)
             if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
                 raise ValueError(f"Cannot publish {panel} in its intended channel")
-            result[panel]=(channel,public_panel_embed(panel,guild))
+            artwork_url=None
+            if panel in CONFIRMED_ARTWORK_MESSAGES:
+                original=await channel.fetch_message(CONFIRMED_ARTWORK_MESSAGES[panel])
+                artwork_url=artwork_source_url(original)
+                logger.info("Confirmed native artwork source verified panel=%s message=%s",panel,original.id)
+            result[panel]=(channel,public_panel_embed(panel,guild,artwork_url))
         # Opening pings are never sent by this preflight.
         ping_ids=set().union(*(opening_ping_roles(kind,public=True) for kind in TYPES))
         if not guild.me.guild_permissions.mention_everyone and any(not guild.get_role(rid).mentionable for rid in ping_ids):

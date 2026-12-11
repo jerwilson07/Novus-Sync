@@ -311,3 +311,19 @@ class RewardArchiveGateTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ValueError):
                     await prod.archive_reward_claim(guild,1,123,OWNER,CHANNEL)
             guild.fetch_channel.assert_not_awaited()
+
+class PublicArtworkTests(unittest.TestCase):
+    def test_confirmed_diary_and_no_academy_art(self):
+        from types import SimpleNamespace
+        from cogs.native_ticket_cog import public_panel_embed,artwork_source_url,CONFIRMED_ARTWORK_MESSAGES,PUBLIC_ARTWORK_ENV
+        self.assertEqual(CONFIRMED_ARTWORK_MESSAGES["pvm-diary"],1565518684263293022)
+        self.assertNotIn("academy",PUBLIC_ARTWORK_ENV)
+        guild=SimpleNamespace(icon=None)
+        self.assertFalse(public_panel_embed("academy",guild).image.url)
+        url="https://cdn.discordapp.com/attachments/1/2/diary.png"
+        msg=SimpleNamespace(author=SimpleNamespace(bot=True),webhook_id=None,embeds=[SimpleNamespace(image=SimpleNamespace(url=url))],attachments=[])
+        self.assertEqual(artwork_source_url(msg),url)
+        self.assertEqual(public_panel_embed("pvm-diary",guild,url).image.url,url)
+        msg.embeds.append(SimpleNamespace(image=SimpleNamespace(url="https://example.com/other.png")))
+        with self.assertRaises(ValueError):
+            artwork_source_url(msg)
