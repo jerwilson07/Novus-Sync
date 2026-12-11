@@ -5,7 +5,7 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from native_ticket_policy import ticket_topic, validate_answers
+from native_ticket_policy import ticket_topic, validate_answers, panel_channel
 
 @dataclass(frozen=True)
 class TicketRecord:
@@ -47,10 +47,34 @@ class TicketStore:
                 number INTEGER PRIMARY KEY, answers TEXT NOT NULL
             )""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_public_panels_v1 (
+                panel TEXT PRIMARY KEY, channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL UNIQUE
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_public_origin_v1 (
+                number INTEGER PRIMARY KEY
+            )""")
+
             db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_pilot_panels_v1 (
                 channel_id INTEGER NOT NULL, panel TEXT NOT NULL, message_id INTEGER NOT NULL UNIQUE,
                 PRIMARY KEY(channel_id,panel)
             )""")
+
+    # Separate public bindings and immutable ticket provenance. Existing pilot
+    # rows default to pilot forever, even after the public feature is enabled.
+    def public_panels(self):
+        with self.transaction() as db:
+            return {panel:(channel_id,message_id) for panel,channel_id,message_id in
+                    db.execute("SELECT panel,channel_id,message_id FROM native_ticket_public_panels_v1")}
+
+    def save_public_panel(self,panel,channel_id,message_id):
+        if channel_id!=panel_channel(panel) or type(message_id) is not int or message_id<=0:
+            raise ValueError("Invalid public panel binding")
+        with self.transaction() as db:
+            db.execute("INSERT INTO native_ticket_public_panels_v1 VALUES (?,?,?)",(panel,channel_id,message_id))
+
+    def is_public_ticket(self,number):
+        with self.transaction() as db:
+            return db.execute("SELECT 1 FROM native_ticket_public_origin_v1 WHERE number=?",(number,)).fetchone() is not None
 
     def pilot_panels(self,channel_id):
         with self.transaction() as db:
@@ -101,7 +125,7 @@ class TicketStore:
             row = db.execute("SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE channel_id=?", (channel_id,)).fetchone()
             return TicketRecord(*row) if row else None
 
-    def reserve(self, kind, owner_id):
+    def reserve(self, kind, owner_id, *, public=False):
         """Return (record, created). Uncertain creates block duplicate attempts."""
         ticket_topic(kind, owner_id)
         with self.transaction() as db:
@@ -111,6 +135,8 @@ class TicketStore:
             if row:
                 return TicketRecord(*row), False
             cur = db.execute("INSERT INTO native_tickets_v1(kind,owner_id,state) VALUES (?,?,'creating')", (kind,owner_id))
+            if public:
+                db.execute("INSERT INTO native_ticket_public_origin_v1 VALUES (?)",(cur.lastrowid,))
             return TicketRecord(cur.lastrowid,kind,owner_id,None,"creating",None), True
 
     def opened(self, number, channel_id):
@@ -209,5 +235,7 @@ class TicketStore:
             if active:
                 raise ValueError("An active ticket already exists")
             cur=db.execute("INSERT INTO native_tickets_v1(kind,owner_id,state) VALUES (?,?,'creating')",(original.kind,original.owner_id))
+            if db.execute("SELECT 1 FROM native_ticket_public_origin_v1 WHERE number=?",(previous_number,)).fetchone():
+                db.execute("INSERT INTO native_ticket_public_origin_v1 VALUES (?)",(cur.lastrowid,))
             db.execute("INSERT INTO native_ticket_reopens_v1 VALUES (?,?)",(previous_number,cur.lastrowid))
             return TicketRecord(cur.lastrowid,original.kind,original.owner_id,None,"creating",None),True
