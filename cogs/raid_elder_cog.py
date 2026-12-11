@@ -223,8 +223,24 @@ async def deny(i,message):
     else:
         await i.response.send_message(message,ephemeral=True)
 
-def staff(i):
+def final_staff(i):
     return eligible(i.channel) and isinstance(i.user,discord.Member) and is_staff(i.user)
+
+def staff(i):
+    if final_staff(i):
+        return True
+    if not eligible(i.channel) or not isinstance(i.user,discord.Member):
+        return False
+    # Existing Raid Elders can evaluate other applicants in native Elder tickets.
+    if not (i.channel.topic or "").startswith("novus-native-ticket:v1:raid-elder:"):
+        return False
+    if not any(role.id==ROLE_IDS["raid elder"] for role in i.user.roles):
+        return False
+    if not i.channel.permissions_for(i.user).view_channel:
+        return False
+    # Use the persisted evaluation owner, not a nickname or supplied user ID.
+    rows=[record(i.channel.id,raid) for raid in TEMPLATES]
+    return any(row and row["applicant"]!=i.user.id for row in rows) and not any(row and row["applicant"]==i.user.id for row in rows)
 
 def rubric_text(raid):
     title,groups=TEMPLATES[raid]
@@ -449,8 +465,8 @@ class Review(discord.ui.Modal,title="Raid Elder Final Review"):
         self.attempt=attempt
         self.decision.default=score[3]
     async def on_submit(self,i):
-        if not staff(i) or i.channel_id!=self.channel:
-            return await deny(i,"Only staff may finalize evaluations.")
+        if not final_staff(i) or i.channel_id!=self.channel:
+            return await deny(i,"Council or moderation staff must finalize evaluations.")
         r=record(self.channel,self.raid)
         if not r or r["attempt"]!=self.attempt or r["decision"] or r["ratings"]!=self.values:
             return await deny(i,"Evaluation changed. Resume and review again.")
@@ -471,8 +487,8 @@ class Confirm(discord.ui.View):
         self.attempt=attempt
     @discord.ui.button(label="Confirm Final Decision",style=discord.ButtonStyle.success)
     async def confirm(self,i,button):
-        if not staff(i) or i.channel_id!=self.channel or i.user.id!=self.user:
-            return await deny(i,"Only the reviewing staff member can confirm.")
+        if not final_staff(i) or i.channel_id!=self.channel or i.user.id!=self.user:
+            return await deny(i,"Only the authorized reviewing staff member can confirm.")
         await i.response.defer(ephemeral=True)
         async with self.cog.lock:
             r=record(self.channel,self.raid)
