@@ -67,7 +67,7 @@ class GuestRecruitmentNotice(commands.Cog):
             if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID:
                 logger.error("Guest recruitment target is not the configured Novus text channel")
                 return
-            verify=[ch for ch in guild.text_channels if ch.name=="welcome-and-verify"]
+            verify=[ch for ch in guild.text_channels if ch.id==1533538493714792539]
             if len(verify)!=1:
                 logger.warning("Guest recruitment withheld: verification channel not unique")
                 return
