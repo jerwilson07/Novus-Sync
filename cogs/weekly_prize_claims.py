@@ -652,13 +652,22 @@ class WeeklyPrizeClaims(commands.Cog):
                     row,s = legacy[0]
                     if not s["message_id"]:
                         raise ValueError("Legacy selection message ID missing")
-                    message = await channel.fetch_message(s["message_id"])
-                    expected_title = f"Next {row['kind']} | {s['metric'].replace('_',' ').title()}"
-                    if (message.author.id!=self.bot.user.id or len(message.embeds)!=1
-                            or message.embeds[0].title!=expected_title
-                            or message.embeds[0].url!=f"{BASE}{row['competition_id']}"
-                            or message.content!=f"<@{HOKAGE_ID}> Please create the upcoming WOM competition."):
-                        raise ValueError("Legacy selection handoff identity mismatch")
+                    try:
+                        message = await channel.fetch_message(s["message_id"])
+                    except discord.NotFound as exc:
+                        if exc.code != 10008:
+                            raise
+                        # A deleted legacy message is not a dependency of the
+                        # saved selections. The reserved combined send below
+                        # recovers the handoff without modifying reward state.
+                        log.info("Deleted legacy selection handoff message=%s; recovering from saved selections", s["message_id"])
+                    if message is not None:
+                        expected_title = f"Next {row['kind']} | {s['metric'].replace('_',' ').title()}"
+                        if (message.author.id!=self.bot.user.id or len(message.embeds)!=1
+                                or message.embeds[0].title!=expected_title
+                                or message.embeds[0].url!=f"{BASE}{row['competition_id']}"
+                                or message.content!=f"<@{HOKAGE_ID}> Please create the upcoming WOM competition."):
+                            raise ValueError("Legacy selection handoff identity mismatch")
                 if not reserve_selection_handoff(boss_id,raid_id):
                     continue
                 content = f"<@{HOKAGE_ID}> Please create the upcoming WOM competitions."
