@@ -334,17 +334,37 @@ class RepositoryArtworkTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import patch
         from cogs import native_ticket_cog as cog
-        data=b"RIFF1234WEBPexample"
+        data=b"\x89PNG\r\n\x1a\nexample"
+        blob=hashlib.sha1(f"blob {len(data)}\0".encode()+data).hexdigest()
         with tempfile.TemporaryDirectory() as directory:
-            path=Path(directory)/"novus-requirements.webp"
-            with patch.object(cog,"MEMBERSHIP_ARTWORK_PATH",path),patch.object(cog,"MEMBERSHIP_ARTWORK_SIZE",len(data)),patch.object(cog,"MEMBERSHIP_ARTWORK_SHA256",hashlib.sha256(data).hexdigest()):
-                self.assertIsNone(cog.membership_artwork())
-                path.write_bytes(data)
-                self.assertEqual(cog.membership_artwork(),data)
-                path.write_bytes(data[:-1]+b"x")
-                with self.assertRaises(ValueError):
-                    cog.membership_artwork()
+            root=Path(directory)
+            fixtures={"application":("reqs.png",len(data),blob),
+                      "pvm-diary":("pvm-diary.png",len(data),blob)}
+            with patch.object(cog,"ARTWORK_ROOT",root),patch.object(cog,"PANEL_ARTWORK",fixtures):
+                for panel,(filename,_,_) in fixtures.items():
+                    path=root/filename
+                    with self.assertRaises(ValueError):
+                        cog.panel_artwork(panel)
+                    path.write_bytes(data)
+                    self.assertEqual(cog.panel_artwork(panel),data)
+                    path.write_bytes(data[:-1]+b"x")
+                    with self.assertRaises(ValueError):
+                        cog.panel_artwork(panel)
         guild=SimpleNamespace(icon=None)
-        self.assertEqual(cog.public_panel_embed("application",guild,"attachment://novus-requirements.webp").image.url,"attachment://novus-requirements.webp")
-        with self.assertRaises(ValueError):
-            cog.public_panel_embed("application",guild,"attachment://other.webp")
+        for panel,(filename,_,_) in cog.PANEL_ARTWORK.items():
+            url="attachment://"+filename
+            self.assertEqual(cog.public_panel_embed(panel,guild,url).image.url,url)
+            with self.assertRaises(ValueError):
+                cog.public_panel_embed(panel,guild,"attachment://other.png")
+
+    def test_uploaded_original_files(self):
+        from cogs import native_ticket_cog as cog
+        for panel,(filename,size,_) in cog.PANEL_ARTWORK.items():
+            data=cog.panel_artwork(panel)
+            self.assertEqual(len(data),size)
+            attachment=cog.panel_artwork_file(panel,data)
+            try:
+                self.assertEqual(attachment.filename,filename)
+                self.assertEqual(attachment.fp.read(),data)
+            finally:
+                attachment.close()
