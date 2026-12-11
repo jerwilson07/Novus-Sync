@@ -11,6 +11,22 @@ def participant(pid, gain, metric="total"):
             "deltas":[{"metric":metric,"values":{"gained":gain}}]}
 
 class WinnerClaimsTests(unittest.TestCase):
+    def test_official_wom_end_notice(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        now = end + dt.timedelta(minutes=1)
+        message = SimpleNamespace(guild=SimpleNamespace(id=w.GUILD),
+            channel=SimpleNamespace(id=w.WOM_CHANNEL_ID),
+            author=SimpleNamespace(id=w.WOM_BOT_ID,bot=True),webhook_id=None,
+            created_at=end,embeds=[SimpleNamespace(title="Nex BOTW has ended!",
+                url="https://wiseoldman.net/competitions/123")])
+        self.assertEqual(w.ended_notice_ids(message,now),{123:end})
+        for overrides in ({"author":SimpleNamespace(id=77,bot=True)},
+                          {"channel":SimpleNamespace(id=77)},
+                          {"webhook_id":123},
+                          {"embeds":[SimpleNamespace(title="Nex BOTW has ended!",url="https://example.com/competitions/123")]},
+                          {"embeds":[SimpleNamespace(title="Nex BOTW has started!",url="https://wiseoldman.net/competitions/123")]}):
+            self.assertEqual(w.ended_notice_ids(SimpleNamespace(**(vars(message)|overrides)),now),{})
+
     def test_classification(self):
         row = {"groupId":w.GROUP,"type":"classic","title":"Maggot King - BOTW"}
         self.assertEqual(w.kind(row),"BOTW")
@@ -153,6 +169,24 @@ class WinnerClaimsTests(unittest.TestCase):
 
 
 class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_official_notice_bypasses_delay_but_requires_api_and_link(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        row = dict(id=123,title="Nex BOTW",groupId=w.GROUP,type="classic",
+                    startsAt="2026-12-07T20:00:00Z",endsAt=end.isoformat(),
+                    metrics=[{"metric":"nex"}],participantCount=1,
+                    participations=[participant(7,30,"nex")])
+        guild = SimpleNamespace(fetch_member=AsyncMock(return_value=SimpleNamespace(bot=False)))
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")), patch.dict(os.environ,{"WOM_WINNER_CLAIMS_WRITE":"true"}), patch.object(w,"linked_discord_id",return_value=55), patch.object(w,"has_novus_member_role",return_value=True):
+            w.initialize()
+            cog = w.WeeklyPrizeClaims(Mock())
+            cog.get = AsyncMock(return_value=row)
+            now = end+dt.timedelta(minutes=1)
+            await cog.review_competition(guild,row,now,ended_notice=end-dt.timedelta(seconds=1))
+            self.assertIsNone(w.claim_row(123))
+            await cog.review_competition(guild,row,now,ended_notice=end)
+            cog.get.assert_awaited_once_with("/competitions/123")
+            self.assertEqual(w.claim_row(123)["dm_state"],"ready")
+
     async def test_two_observations_events_posts_only_once_no_dm(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
         boss = dict(id=123,title="Nex BOTW",groupId=w.GROUP,type="classic",
