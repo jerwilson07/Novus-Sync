@@ -1330,6 +1330,10 @@ class ApplicationCog(commands.Cog):
         if not self.uses_native_ticket_marker(channel):
             return card
         card.color=discord.Color(CYAN)
+        if channel.guild.icon:
+            card.set_thumbnail(url=channel.guild.icon.url)
+        else:
+            card.remove_thumbnail()
         if submitted or approved:
             # Keep the meaningful approved/trial state, but remove the redundant
             # neutral submitted status; staff eligibility stays private and intact.
@@ -1633,9 +1637,15 @@ class ApplicationCog(commands.Cog):
             trial = await self.trial_context(channel, applicant_id) if not approved else None
             if public_report(card):
                 payload, note = await self.get_payload(rsn, applicant_id, update=False)
-                card = report_embed(rsn,payload,channel.id==TEST_CHANNEL,note,reviewer,trial=trial,logo_url=self.bot.user.display_avatar.url,applicant_id=applicant_id)
+                card = report_embed(rsn,payload,channel.id==TEST_CHANNEL,note,reviewer,trial=trial,logo_url=(channel.guild.icon.url if self.uses_native_ticket_marker(channel) and channel.guild.icon else self.bot.user.display_avatar.url),applicant_id=applicant_id)
                 store_private_eligibility(channel.id, report_id, card)
             card=active_trial_card(card,trial)
+            if self.uses_native_ticket_marker(channel):
+                card=card.copy()
+                if channel.guild.icon:
+                    card.set_thumbnail(url=channel.guild.icon.url)
+                else:
+                    card.remove_thumbnail()
             view = ApplicationView(self, rsn, verified=bool(reviewer), approved=approved, submitted=bool(form_submission(channel.id,report_id)), separate_prompt=True, trial=bool(trial), graduation=trial["approval_pathway"] if graduation_ready(trial) else False, private_report_id=report_id)
             view.review_message=await interaction.followup.send(embed=card,view=view,ephemeral=True,wait=True,allowed_mentions=discord.AllowedMentions.none())
 
@@ -2078,7 +2088,7 @@ class ApplicationCog(commands.Cog):
                 except Exception:
                     logger.exception("Applicant CA research baseline could not be saved; application continues")
             trial = await self.trial_context(channel, applicant_id)
-            eligibility = report_embed(rsn, payload, test, note, trial=trial, logo_url=self.bot.user.display_avatar.url, applicant_id=applicant_id)
+            eligibility = report_embed(rsn, payload, test, note, trial=trial, logo_url=(channel.guild.icon.url if self.uses_native_ticket_marker(channel) and channel.guild.icon else self.bot.user.display_avatar.url), applicant_id=applicant_id)
             message = await channel.send(embed=self.applicant_card(channel,eligibility), view=ApplicationView(self, rsn, separate_prompt=False, trial=trial is not None, graduation=trial.get("approval_pathway") if graduation_ready(trial) else False), allowed_mentions=discord.AllowedMentions.none())
             store_private_eligibility(channel.id,message.id,eligibility)
             save_report(channel.id, applicant_id, rsn, message.id)
@@ -3347,7 +3357,20 @@ class ApplicationCog(commands.Cog):
                             current=report.embeds[0]
                             clean=compact_eligibility(current)
                             cards=[clean,*[e.copy() for e in report.embeds[1:]]]
-                            if len(cards)>1 or final_approval(cid,rid):
+                            if self.uses_native_ticket_marker(channel):
+                                # Keep the current guild icon and approved layout on
+                                # pilot cards through periodic recovery and refresh.
+                                owner=await self.native_application_owner(channel)
+                                if not owner or owner.id!=did:
+                                    continue
+                                cards[0]=self.applicant_card(channel,private_eligibility(report),submitted=bool(len(cards)>1 or form_submission(cid,rid)),approved=bool(final_approval(cid,rid)))
+                                for detail in cards[1:]:
+                                    detail.color=discord.Color(CYAN)
+                                    detail.remove_thumbnail()
+                                    for i in reversed(range(len(detail.fields))):
+                                        if detail.fields[i].name=="Gear Screenshots":
+                                            detail.remove_field(i)
+                            elif len(cards)>1 or final_approval(cid,rid):
                                 for card in cards[:2]:
                                     if card.thumbnail.url:
                                         card.set_thumbnail(url=self.bot.user.display_avatar.url)
