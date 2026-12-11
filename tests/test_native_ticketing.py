@@ -7,6 +7,7 @@ from native_ticket_policy import (
     GENERAL_OPTIONS, TYPES, RAIDS, PANEL_TEXT, STAFF_FIELDS, GUILD_ID,
     APPLICATION_CATEGORY_ID, DIARY_CATEGORY, STAFF_IDS, RAID_ELDER,
     parse_topic, ticket_topic, channel_name, reviewer_roles, validate_answers,
+    panel_options, panel_channel, intro_color, CYAN, RED, SUPPORT_CHANNEL, ACADEMY_CHANNEL,
 )
 from native_ticket_store import TicketStore
 
@@ -22,6 +23,16 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(len(RAIDS), 6)
         self.assertEqual(len(PANEL_TEXT), 5)
         self.assertEqual(TYPES["pvm-diary"].bot, "Novus Apex")
+
+    def test_dropdown_routes_and_colors(self):
+        self.assertEqual(panel_options("general"),GENERAL_OPTIONS)
+        self.assertEqual(panel_options("academy"),tuple(RAIDS))
+        self.assertEqual(panel_channel("general"),SUPPORT_CHANNEL)
+        self.assertEqual(panel_channel("academy"),ACADEMY_CHANNEL)
+        self.assertEqual(intro_color("report"),RED)
+        self.assertEqual(intro_color("raid-elder"),RED)
+        self.assertEqual(intro_color("support"),CYAN)
+        self.assertNotIn("volunteers",PANEL_TEXT["academy"][1])
 
     def test_identity_requires_category_and_guild(self):
         topic = ticket_topic("application", OWNER)
@@ -66,6 +77,12 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(created)
         self.assertEqual(row,other)
         self.assertTrue(self.store.reserve("report",OWNER)[1])
+
+    def test_channel_lookup_after_restart(self):
+        row,_=self.store.reserve("support",OWNER)
+        self.assertIsNone(self.store.by_channel(CHANNEL))
+        self.assertTrue(self.store.opened(row.number,CHANNEL))
+        self.assertEqual(TicketStore(self.path).by_channel(CHANNEL),self.store.get(row.number))
 
     def test_concurrent_reservations(self):
         with ThreadPoolExecutor(max_workers=4) as pool:
