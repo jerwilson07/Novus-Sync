@@ -170,24 +170,30 @@ def announcement_row(boss_id, raid_id):
         c.row_factory = sqlite3.Row
         return c.execute("SELECT rowid AS number, * FROM weekly_winner_announcements WHERE boss_id=? AND raid_id=?", (boss_id, raid_id)).fetchone()
 
-def winner_view(boss, raid):
-    view = discord.ui.View(timeout=None)
-    for index, row in enumerate((boss, raid)):
+def winner_view(boss, raid, standings=None, number=None):
+    card = public_winners_card(boss, raid, standings, number)
+    view = discord.ui.LayoutView(timeout=None)
+    container = discord.ui.Container(accent_colour=0x4CADD0)
+    container.add_item(discord.ui.TextDisplay(f"## {card.title}"))
+    for row, field in zip((boss, raid), card.fields):
+        container.add_item(discord.ui.Separator())
+        container.add_item(discord.ui.TextDisplay(f"### {field.name}\n{field.value}"))
         cid = row["competition_id"]
+        buttons = discord.ui.ActionRow()
         if flag("WOM_WINNER_SELECTION_ENABLED"):
             button = SelectButton(row["kind"], cid)
             selection = selection_row(cid)
             if selection and selection["post_state"] == "sent":
                 button.item.disabled = True
                 button.item.label = "Selection Confirmed"
-            button.row = index
-            view.add_item(button)
+            buttons.add_item(button)
         button = ClaimButton(cid)
         if row["ticket_state"] == "created":
             button.item.disabled = True
             button.item.label = "Winnings Claimed"
-        button.row = index
-        view.add_item(button)
+        buttons.add_item(button)
+        container.add_item(buttons)
+    view.add_item(container)
     return view
 
 def reserve_announcement(boss_id, raid_id):
@@ -456,17 +462,16 @@ class WeeklyPrizeClaims(commands.Cog):
                 continue
             fresh = reserve_announcement(pair["BOTW"],pair["ROTW"])
             record = announcement_row(pair["BOTW"],pair["ROTW"])
-            view = winner_view(boss, raid)
-            card = public_winners_card(boss,raid,standings,record["number"])
+            view = winner_view(boss, raid, standings, record["number"])
             try:
                 if fresh:
-                    message = await channel.send(embed=card,view=view,allowed_mentions=discord.AllowedMentions.none())
+                    message = await channel.send(view=view,allowed_mentions=discord.AllowedMentions.none())
                     announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
                 elif record["state"] == "sent" and record["message_id"]:
                     message = await channel.fetch_message(record["message_id"])
                     if message.author.id != self.bot.user.id:
                         raise ValueError("Announcement ownership mismatch")
-                    await message.edit(embed=card,view=view,allowed_mentions=discord.AllowedMentions.none())
+                    await message.edit(content=None,embeds=[],view=view,allowed_mentions=discord.AllowedMentions.none())
                 else:
                     continue
                 for row in (boss,raid):
