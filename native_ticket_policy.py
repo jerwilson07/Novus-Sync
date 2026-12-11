@@ -92,6 +92,18 @@ RAIDS = {
     "hmt": "Theatre of Blood (HM)",
     "toa": "Tombs of Amascut",
 }
+# Verified Novus raid-guide channels; no inferred guide for CoX/CM.
+RAID_GUIDE_CHANNELS = {
+    "tob": 1545859377586511964,
+    "hmt": 1545859377586511964,
+    "toa": 1548732915196764261,
+    "tfa": 1562300923823263764,
+}
+
+def raid_guide_link(kind):
+    channel_id=RAID_GUIDE_CHANNELS.get(kind)
+    return f"[{RAIDS[kind]} Guide](https://discord.com/channels/{GUILD_ID}/{channel_id})" if channel_id else None
+
 TYPES = {
     "report": TicketType("Report an Issue", GENERAL_CATEGORY, SUPPORT_CHANNEL,
         "Report member conduct or server issues.",
