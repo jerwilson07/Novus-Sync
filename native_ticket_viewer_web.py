@@ -91,7 +91,7 @@ def create_app(origin,client_id,client_secret,authorize,load_archive):
         state=request.query.get("state","")
         code=request.query.get("code","")
         cookie=request.cookies.get(STATE_COOKIE,"")
-        if not state or not cookie or not secrets.compare_digest(state,cookie) or not code:
+        if not state or not cookie or not state.isascii() or not cookie.isascii() or not secrets.compare_digest(state,cookie) or not code:
             raise web.HTTPForbidden(text="Invalid login.")
         pending=states.pop(state,None)
         if not pending:
@@ -122,7 +122,7 @@ def create_app(origin,client_id,client_secret,authorize,load_archive):
         sessions[token]=(time.monotonic()+TTL,member_id)
         response=web.HTTPFound(f"/tickets/{pending[1]}")
         set_cookie(response,COOKIE,token,TTL)
-        response.del_cookie(STATE_COOKIE,path="/",secure=True,httponly=True,samesite="Lax")
+        set_cookie(response,STATE_COOKIE,"",0)
         return response
 
     async def document(request):
