@@ -271,7 +271,7 @@ class ArchiveView(discord.ui.View):
         if not reopen:
             self.remove_item(self.reopen)
         if number is not None and cog.viewer_origin:
-            self.add_item(discord.ui.Button(label="Transcript",style=discord.ButtonStyle.link,
+            self.add_item(discord.ui.Button(label="View Transcript",style=discord.ButtonStyle.link,
                 url=f"{cog.viewer_origin}/tickets/{number}"))
     @discord.ui.button(label="Reopen Ticket",style=discord.ButtonStyle.success,
                        custom_id="novus:ticket:v1:reopen")
@@ -512,8 +512,46 @@ class NativeTicketCog(commands.Cog):
                     logger.info("Native pilot ticket icon verified channel=%s message=%s",channel.id,msg.id)
                     break
 
+    async def refresh_first_reward_receipt(self):
+        # One-time, idempotent migration of the verified first production reward archive.
+        # Never infer a production ticket from a pilot ticket number.
+        if not self.production or not self.viewer_origin:
+            return
+        record=await asyncio.to_thread(self.store.get,1)
+        if (not record or record.kind!="winnings" or record.state!="deleted"
+                or record.transcript_id!=1581059174580752485):
+            return
+        guild=self.bot.get_guild(GUILD_ID)
+        if not guild or not guild.chunked:
+            return
+        channel=await self.private_archive_channel(guild)
+        receipt=await channel.fetch_message(record.transcript_id)
+        if len(receipt.embeds)!=1 or await self.viewer_archive(record.number) is None:
+            raise ValueError("Existing reward receipt failed archive verification")
+        embed=receipt.embeds[0].copy()
+        embed.description=intro_title(record.kind)
+        url=f"{self.viewer_origin}/tickets/{record.number}"
+        if (receipt.embeds[0].description==embed.description
+                and any(getattr(child,"url",None)==url and getattr(child,"label",None)=="View Transcript"
+                        for row in receipt.components for child in row.children)):
+            return
+        await receipt.edit(embed=embed,view=ArchiveView(self,record.number,reopen=False),allowed_mentions=NO_MENTIONS)
+        fresh=await channel.fetch_message(receipt.id)
+        if (len(fresh.embeds)!=1 or fresh.embeds[0].description!=embed.description
+                or not any(getattr(child,"url",None)==url and getattr(child,"label",None)=="View Transcript"
+                           for row in fresh.components for child in row.children)
+                or await self.viewer_archive(record.number) is None):
+            raise ValueError("Updated reward receipt failed verification")
+        logger.info("Verified existing reward transcript link receipt=%s",receipt.id)
+
     @commands.Cog.listener()
     async def on_ready(self):
+        if self.production and self.viewer_origin:
+            async with self.panel_lock:
+                try:
+                    await self.refresh_first_reward_receipt()
+                except Exception:
+                    logger.exception("Existing reward transcript link refresh withheld")
         if not self.panel_ids.get("academy"):
             return
         async with self.panel_lock:
