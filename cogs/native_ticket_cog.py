@@ -679,7 +679,7 @@ class NativeTicketCog(commands.Cog):
                 description=f"**Type:** {TYPES[record.kind].label}\n**Opened by:** <@{record.owner_id}>\n**Archived by:** <@{actor.id}>",
                 color=CYAN)
             receipt=await destination.send(embed=embed,file=discord.File(io.BytesIO(data),filename=filename),
-                view=ArchiveView(self,record.number),allowed_mentions=NO_MENTIONS)
+                view=ArchiveView(self,record.number,reopen=record.kind in REOPEN_KINDS),allowed_mentions=NO_MENTIONS)
             destination=await self.private_archive_channel(guild)
             verified=await destination.fetch_message(receipt.id)
             if (verified.author.id!=guild.me.id or len(verified.attachments)!=1
@@ -731,6 +731,9 @@ class NativeTicketCog(commands.Cog):
             archive=await self.private_archive_channel(guild)
             message_id=getattr(interaction.message,"id",None)
             original=await asyncio.to_thread(self.store.by_transcript,message_id)
+            if original and original.state=="deleted" and original.owner_id==self.owner_id and original.kind not in REOPEN_KINDS:
+                await interaction.followup.send("This ticket type does not support reopening during the pilot.",ephemeral=True)
+                return
             if (not original or original.state!="deleted" or original.kind not in REOPEN_KINDS
                     or original.owner_id!=self.owner_id):
                 raise ValueError("No verified deleted pilot ticket")
