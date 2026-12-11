@@ -126,6 +126,35 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(reopened.begin_archive(row.number,CHANNEL))
         self.assertFalse(reopened.begin_participant(row.number,CHANNEL,other,True))
 
+    def test_reopen_requires_confirmed_deletion_and_preserves_archive(self):
+        original,_=self.store.reserve("support",OWNER)
+        self.store.opened(original.number,CHANNEL)
+        self.store.begin_archive(original.number,CHANNEL)
+        self.store.confirm_archive(original.number,CHANNEL,TRANSCRIPT)
+        with self.assertRaises(ValueError):
+            self.store.reserve_reopen(original.number,TRANSCRIPT)
+        self.store.confirm_deleted(original.number,CHANNEL)
+        with self.assertRaises(ValueError):
+            self.store.reserve_reopen(original.number,TRANSCRIPT+1)
+        successor,created=self.store.reserve_reopen(original.number,TRANSCRIPT)
+        self.assertTrue(created)
+        self.assertNotEqual(successor.number,original.number)
+        self.assertEqual(successor.owner_id,OWNER)
+        self.assertEqual(successor.kind,"support")
+        self.assertEqual(self.store.by_transcript(TRANSCRIPT).state,"deleted")
+        self.assertEqual(self.store.participants(successor.number),{})
+        self.assertFalse(TicketStore(self.path).reserve_reopen(original.number,TRANSCRIPT)[1])
+
+    def test_reopen_blocks_when_another_active_ticket_exists(self):
+        original,_=self.store.reserve("support",OWNER)
+        self.store.opened(original.number,CHANNEL)
+        self.store.begin_archive(original.number,CHANNEL)
+        self.store.confirm_archive(original.number,CHANNEL,TRANSCRIPT)
+        self.store.confirm_deleted(original.number,CHANNEL)
+        self.store.reserve("support",OWNER)
+        with self.assertRaises(ValueError):
+            self.store.reserve_reopen(original.number,TRANSCRIPT)
+
     def test_ambiguous_archive_blocks_duplicate(self):
         row,_=self.store.reserve("support",OWNER)
         self.store.opened(row.number,CHANNEL)
