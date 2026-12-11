@@ -65,12 +65,30 @@ ELDER_INTRO = (
 )
 ELDER_INTRO_COLOR = 0xFF312D
 ACADEMY_FIELDS = (
-    ("Current KC / Experience", True),
-    ("Areas for Improvement", True),
+    ("Current Experience / KC", True),
+    ("Learning Goals", True),
+    ("Areas of Difficulty", True),
     ("Availability / Time Zone", True),
-    ("Have You Reviewed Our Raid Guide?", True),
     ("Additional Information (Optional)", False),
 )
+ACADEMY_PROMPTS = (
+    "Describe your experience with this raid, including any previous completions.",
+    "First completion, improving consistency, advanced strategies, specific roles, etc.",
+    "Which mechanics, rooms or strategies do you struggle with?",
+    "When are you generally available?",
+    "Gear limitations, preferred team size or anything else we should know.",
+)
+ACADEMY_INTRO = (
+    "Your request has been submitted. A Raid Elder will coordinate your session "
+    "and help you work toward your goals.\n\n"
+    "Your experience, learning objectives and availability are provided below.\n\n"
+    "-# Raid Elders are volunteers. Sessions are subject to availability."
+)
+# Button styles are native Discord styles, not arbitrary embed hex colors.
+ACADEMY_BUTTON_STYLES = {
+    "cox": "success", "cmcox": "success", "tob": "danger",
+    "hmt": "danger", "toa": "secondary", "tfa": "primary",
+}
 RAIDS = {
     "cox": "Chambers of Xeric",
     "cmcox": "Chambers of Xeric (CM)",
@@ -102,7 +120,7 @@ TYPES = {
         ELDER_INTRO,
         fields=ELDER_FIELDS),
     **{key: TicketType("Raid Academy Request", ACADEMY_CATEGORY, ACADEMY_CHANNEL, label,
-        "Complete the form below to help our Raid Elders coordinate your session.",
+        ACADEMY_INTRO,
         fields=ACADEMY_FIELDS, ping_roles=frozenset({RAID_ELDER})) for key, label in RAIDS.items()},
 }
 GENERAL_OPTIONS = ("report", "support", "suggestions", "feedback", "staff")
@@ -110,7 +128,7 @@ PANEL_TEXT = {
     "application": ("NOVUS | Membership Application", "Ready to join Novus?", "Apply"),
     "general": ("NOVUS | Support & Tickets", "Select a category below to open a private ticket with our staff team.", "Select a ticket category..."),
     "pvm-diary": ("NOVUS | PvM Diary Applications", "Use `/diary` to check your progress.", "Apply"),
-    "academy": ("NOVUS | Raid Academy", "Learn raids, improve your mechanics and progress into advanced content with guidance from our Raid Elders.", "Select a raid..."),
+    "academy": ("NOVUS | Raid Academy", "Learn new raids, refine your mechanics, and progress into advanced raid content with guidance from our Raid Elders.\n\nSelect a raid below and complete the ticket form with your experience, goals, and availability.\n\n-# Raid Elders are volunteers. Sessions are subject to availability.", "Select a raid..."),
     "raid-elder": ("NOVUS | Become a Raid Elder", "Help members improve through the Novus Raid Academy.\n\nWe're seeking proficient raiders who can teach current strategies and uphold Novus standards. You do **not** need to teach every raid.\n\nSelect **Apply** below for staff review.", "Apply for Raid Elder"),
 }
 CONTROLS = ("Add Member", "Remove Member", "Transcript & Delete")
