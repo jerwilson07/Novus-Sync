@@ -32,6 +32,7 @@ CUTOFF = dt.datetime(2026, 12, 10, tzinfo=UTC)
 DB = "wom_multi.db"
 ET = ZoneInfo("America/New_York")
 RAID_PREFIXES = ("chambers_of_xeric", "theatre_of_blood", "tombs_of_amascut", "the_fractured_archive")
+PAYOUT_STAFF = frozenset(ROLE_IDS[n] for n in ('founder','council','moderator'))
 PLANNING_STAFF = STAFF_IDS | {ROLE_IDS["event coordinator"], ROLE_IDS["raid elder"]}
 
 
@@ -180,6 +181,10 @@ def winner_view(boss, raid, standings=None, number=None):
         container.add_item(discord.ui.Separator())
         container.add_item(discord.ui.TextDisplay(f"### {field.name}\n{field.value}"))
         cid = row["competition_id"]
+        paid = payout_row(cid)
+        selected = selection_row(cid)
+        if paid and selected and selected["post_state"] == "sent":
+            continue
         buttons = discord.ui.ActionRow()
         if flag("WOM_WINNER_SELECTION_ENABLED"):
             button = SelectButton(row["kind"], cid)
@@ -189,7 +194,10 @@ def winner_view(boss, raid, standings=None, number=None):
                 button.item.label = "Selection Confirmed"
             buttons.add_item(button)
         button = ClaimButton(cid)
-        if row["ticket_state"] == "created":
+        if paid:
+            button.item.disabled = True
+            button.item.label = "Payout Complete"
+        elif row["ticket_state"] == "created":
             button.item.disabled = True
             button.item.label = "Winnings Claimed"
         buttons.add_item(button)
@@ -229,8 +237,13 @@ def due_followup(end, now, selected, dm_state):
         return "reminder"
     return None
 
+def payout_row(cid):
+    with sqlite3.connect(DB, timeout=15) as c:
+        return c.execute('SELECT staff_id, confirmed_at FROM weekly_payouts WHERE competition_id=?',(cid,)).fetchone()
+
 def initialize():
     with sqlite3.connect(DB, timeout=15) as c:
+        c.execute('CREATE TABLE IF NOT EXISTS weekly_payouts (competition_id INTEGER PRIMARY KEY, staff_id INTEGER NOT NULL, confirmed_at TEXT NOT NULL)')
         c.execute("""CREATE TABLE IF NOT EXISTS weekly_prize_claims (
             competition_id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
             end_at TEXT NOT NULL, player_id INTEGER NOT NULL, rsn TEXT NOT NULL,
@@ -306,6 +319,22 @@ class ClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:we
             return
         await cog.claim(interaction, self.cid)
 
+class PayoutButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:weeklypayout:(?P<cid>[1-9]\d*)"):
+    def __init__(self, cid):
+        self.cid = int(cid)
+        super().__init__(discord.ui.Button(label="Confirm Payout", style=discord.ButtonStyle.success, custom_id=f"novus:weeklypayout:{self.cid}"))
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(match["cid"])
+
+    async def callback(self, interaction):
+        cog = interaction.client.get_cog("WeeklyPrizeClaims")
+        if cog is None:
+            await interaction.response.send_message("Payout unavailable.", ephemeral=True)
+            return
+        await cog.confirm_payout(interaction, self.cid)
+
 class SelectButton(discord.ui.DynamicItem[discord.ui.Button],
                    template=r"novus:weeklyselect:(?P<category>BOTW|ROTW):(?P<cid>[1-9]\d*)"):
     def __init__(self, category, cid):
@@ -380,12 +409,12 @@ class WeeklyPrizeClaims(commands.Cog):
             log.error("Weekly prize claims require persistent NOVUS_DATA_DIR; disabled")
             return
         initialize()
-        self.bot.add_dynamic_items(ClaimButton, SelectButton)
+        self.bot.add_dynamic_items(ClaimButton, SelectButton, PayoutButton)
         self.scan.start()
 
     def cog_unload(self):
         self.scan.cancel()
-        self.bot.remove_dynamic_items(ClaimButton, SelectButton)
+        self.bot.remove_dynamic_items(ClaimButton, SelectButton, PayoutButton)
 
     async def get(self, path, params=None):
         headers = {}
@@ -742,6 +771,53 @@ class WeeklyPrizeClaims(commands.Cog):
                 log.exception("Weekly selection confirmation failed competition=%s",cid)
                 await interaction.followup.send("Could not confirm delivery. Contact staff before submitting again.",ephemeral=True)
 
+    async def confirm_payout(self, interaction, cid):
+        await interaction.response.defer(ephemeral=True)
+        async with self.lock:
+            row = claim_row(cid)
+            if (flag("WOM_WINNER_PREFLIGHT_ONLY") or not flag("WOM_WINNER_CLAIMS_WRITE")
+                    or interaction.guild_id != GUILD or not isinstance(interaction.user, discord.Member)
+                    or not any(role.id in PAYOUT_STAFF for role in interaction.user.roles)
+                    or row is None or row["ticket_state"] != "created"
+                    or row["ticket_id"] != interaction.channel_id
+                    or row["discord_id"] == interaction.user.id):
+                await interaction.followup.send("Only moderators and above in this ticket can confirm payout.", ephemeral=True)
+                return
+            now = dt.datetime.now(UTC)
+            with sqlite3.connect(DB, timeout=15) as c:
+                inserted = c.execute("INSERT OR IGNORE INTO weekly_payouts VALUES (?,?,?)",
+                    (cid, interaction.user.id, now.isoformat())).rowcount
+            staff_id, confirmed_at = payout_row(cid)
+            log.info("Weekly payout recorded competition=%s staff=%s at=%s new=%s", cid, staff_id, confirmed_at, inserted)
+            # Keep the action retryable until the native archive is verified.
+            # The original confirmer and timestamp never change on retry.
+            marker = f"NOVUS_PAYOUT_RECEIPT:{cid}"
+            receipt_text = (
+                f"**Paid in full** — {row['kind']} | {row['title']}\n"
+                f"Winner: <@{row['discord_id']}> ({row['rsn']})\n"
+                f"Confirmed by <@{staff_id}> at <t:{int(parse_time(confirmed_at).timestamp())}:F>\n"
+                f"-# {marker}"
+            )
+            try:
+                receipt = None
+                async for message in interaction.channel.history(limit=None):
+                    if message.author.id == self.bot.user.id and message.content.endswith(marker):
+                        receipt = message
+                        break
+                if receipt is None:
+                    receipt = await interaction.channel.send(receipt_text, allowed_mentions=discord.AllowedMentions.none())
+                verified = await interaction.channel.fetch_message(receipt.id)
+                if verified.author.id != self.bot.user.id or verified.content != receipt_text:
+                    raise RuntimeError("Payout receipt verification failed")
+            except Exception:
+                log.exception("Weekly payout receipt verification failed competition=%s", cid)
+                await interaction.followup.send("Payout recorded. Receipt not verified; retry confirmation without paying again.", ephemeral=True)
+                return
+            await self.refresh_announcement(interaction.guild, cid)
+            await interaction.followup.send(
+                "Payout recorded and receipt verified. Ticket retained until native transcript archival is available.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
     async def claim(self, interaction, cid):
         await interaction.response.defer(ephemeral=True)
         async with self.lock:
@@ -802,51 +878,15 @@ class WeeklyPrizeClaims(commands.Cog):
                                 f"🏆 1st place · **{row['gain']:,} KC gained**\n\n"
                                 f"[View WOM standings]({BASE}{cid})")
 
-                await channel.send(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+                payout_view = discord.ui.View(timeout=None)
+                payout_view.add_item(PayoutButton(cid))
+                await channel.send(embed=embed,view=payout_view,allowed_mentions=discord.AllowedMentions.none())
                 await interaction.followup.send(f"Your winnings ticket: {channel.mention}",ephemeral=True)
                 await self.refresh_announcement(guild, cid)
             except Exception:
                 log.exception("Weekly prize ticket creation incomplete competition=%s; staff review",cid)
                 await interaction.followup.send("Your claim may have been created. Please contact staff rather than opening another.",ephemeral=True)
 
-class WinnerTestView(discord.ui.LayoutView):
-    """Isolated interactive preview; never touches production claim state."""
-    def __init__(self, owner_id):
-        super().__init__(timeout=900)
-        self.owner_id = owner_id
-        panel = discord.ui.Container(accent_colour=0x4CADD0)
-        panel.add_item(discord.ui.TextDisplay("## Weekly Winners #1\n-# TEST ONLY · Simulated results"))
-        for category, activity, gains in (("Boss","Phantom Muspah",(327,241,186)),("Raid","The Fractured Archive",(42,36,29))):
-            panel.add_item(discord.ui.Separator())
-            podium = "\n".join(f"{emoji} {name} · **{gain} KC**" for emoji,name,gain in zip(
-                ("<:pb1:1572259759548272752>","<:pb2:1572259827885940928>","<:pb3:1572260053191491634>"),
-                (f"<@{owner_id}>","Test Player 2","Test Player 3"),gains))
-            panel.add_item(discord.ui.TextDisplay(f"### {category} of the Week\n**{activity}**\n{podium}"))
-            row = discord.ui.ActionRow()
-            for label, completed, style in ((f"Select Next {category}","Selection Confirmed",discord.ButtonStyle.primary),("Claim Winnings","Winnings Claimed",discord.ButtonStyle.success)):
-                button = discord.ui.Button(label=label,style=style)
-                async def callback(interaction, button=button, completed=completed):
-                    if interaction.user.id != self.owner_id or interaction.channel_id != 1580675660811206837:
-                        await interaction.response.send_message("Only the simulated winner can use this test button.",ephemeral=True)
-                        return
-                    button.label = completed
-                    button.disabled = True
-                    await interaction.response.edit_message(view=self)
-                    log.info("WINNER_TEST_ACTION completed=%s",completed)
-                button.callback = callback
-                row.add_item(button)
-            panel.add_item(row)
-        self.add_item(panel)
-
-class WinnerPreview(commands.Cog):
-    @discord.app_commands.command(name="winnertest",description="Preview weekly winners in the private test channel")
-    async def winnertest(self, interaction: discord.Interaction):
-        if interaction.guild_id != GUILD or interaction.channel_id != 1580675660811206837 or not isinstance(interaction.user,discord.Member) or not any(role.id in STAFF_IDS for role in interaction.user.roles):
-            await interaction.response.send_message("Staff testing channel only.",ephemeral=True)
-            return
-        await interaction.response.send_message(view=WinnerTestView(interaction.user.id),allowed_mentions=discord.AllowedMentions.none())
-        log.info("WINNER_TEST_PREVIEW posted")
 
 async def setup(bot):
     await bot.add_cog(WeeklyPrizeClaims(bot))
-    await bot.add_cog(WinnerPreview())
