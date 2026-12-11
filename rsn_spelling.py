@@ -33,12 +33,12 @@ def remember(cursor, guild_id, discord_id, names):
                        (guild_id, discord_id, key(name), name, by_name.get(key(name))))
 
 def choose_display_spelling(confirmed, chat, display, username):
-    """Use strict source priority; lower-ranked sources cannot override input."""
-    return confirmed or chat or display or username or ""
+    """Prefer verified in-game chat, then member input; WOM is fallback only."""
+    return chat or confirmed or display or username or ""
 
 
 def resolve(cursor, guild_id, discord_id, player, fallback=None, *, read_only=False):
-    """Resolve spelling from member submission, then clan chat, then WOM.
+    """Resolve spelling from verified clan chat, then member submission, then WOM.
 
     Identity is verified by the caller independently of capitalization.
     Retire old preferences on genuine renames. Clan-chat observations must
