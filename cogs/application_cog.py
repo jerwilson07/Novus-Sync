@@ -1327,10 +1327,20 @@ class ApplicationCog(commands.Cog):
 
     def applicant_card(self,channel,eligibility,*,submitted=False,approved=False):
         card=applicant_status_embed(eligibility,submitted=submitted,approved=approved)
-        if (not self.uses_native_ticket_marker(channel) or submitted or approved
-                or not any(f.name=="Application Status" and f.value==APPLICATION_PENDING_TEXT for f in card.fields)):
+        if not self.uses_native_ticket_marker(channel):
             return card
         card.color=discord.Color(CYAN)
+        if submitted or approved:
+            # Keep the meaningful approved/trial state, but remove the redundant
+            # neutral submitted status; staff eligibility stays private and intact.
+            if not approved:
+                for i in reversed(range(len(card.fields))):
+                    f=card.fields[i]
+                    if f.name=="Application Status" and f.value=="Thanks! Your application is ready for staff review.":
+                        card.remove_field(i)
+            return card
+        if not any(f.name=="Application Status" and f.value==APPLICATION_PENDING_TEXT for f in card.fields):
+            return card
         for i,field in enumerate(card.fields):
             if field.name=="Application Status":
                 card.set_field_at(i,name="Membership Requirements",value=MEMBERSHIP_REQUIREMENTS,inline=False)
@@ -1942,6 +1952,13 @@ class ApplicationCog(commands.Cog):
                 self.add_native_delete_control(view)
             store_private_eligibility(message.channel.id,message.id,embeds[0])
             embeds[0] = self.applicant_card(message.channel,embeds[0], submitted=bool(details or form_submission(message.channel.id,message.id)), approved=bool(final_approval(message.channel.id,message.id)))
+            if self.uses_native_ticket_marker(message.channel):
+                for detail in embeds[1:]:
+                    detail.color=discord.Color(CYAN)
+                    detail.remove_thumbnail()
+                    for i in reversed(range(len(detail.fields))):
+                        if detail.fields[i].name=="Gear Screenshots":
+                            detail.remove_field(i)
             return await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
         finally:
             for file in temporary:
