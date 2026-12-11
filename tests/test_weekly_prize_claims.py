@@ -92,6 +92,10 @@ class WinnerClaimsTests(unittest.TestCase):
             self.assertTrue(w.reserve_announcement(123,456))
             w.announcement_posted(123,456,999)
             w.initialize()
+            self.assertEqual(w.announcement_row(123,456)['number'],1)
+            self.assertEqual(w.announcement_row(123,456)['message_id'],999)
+            self.assertTrue(w.reserve_announcement(321,654))
+            self.assertEqual(w.announcement_row(321,654)['number'],2)
             self.assertFalse(w.reserve_announcement(123,456))
             self.assertFalse(w.reserve_announcement(123,789))
             self.assertFalse(w.reserve_announcement(321,456))
@@ -162,6 +166,7 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
         class FakeTextChannel:
             guild = SimpleNamespace(id=w.GUILD)
             send = AsyncMock(return_value=SimpleNamespace(id=999))
+            fetch_message = AsyncMock(return_value=SimpleNamespace(author=SimpleNamespace(id=77),edit=AsyncMock()))
             def permissions_for(self, member):
                 return SimpleNamespace(view_channel=True,send_messages=True,embed_links=True)
         general = FakeTextChannel()
@@ -191,10 +196,21 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(w.claim_row(123)["dm_state"],"sent")
             self.assertEqual(w.claim_row(456)["dm_state"],"sent")
             w.initialize()
-            restarted=w.WeeklyPrizeClaims(Mock())
+            restarted=w.WeeklyPrizeClaims(SimpleNamespace(user=SimpleNamespace(id=77)))
+            restarted.get = cog.get
+            w.update_state(123,'ticket_state','none','created')
+            w.reserve_selection(456,66,'the_fractured_archive',end)
+            w.selection_posted(456,1234)
             for row in (boss,raid):
                 await restarted.review_competition(guild,row,end+dt.timedelta(hours=1))
             for member in members.values():
                 member.send.assert_not_awaited()
             await restarted.announce_winners(guild,[boss,raid],end+dt.timedelta(hours=1))
             self.assertEqual(general.send.await_count,1)
+
+            general.fetch_message.assert_awaited_once_with(999)
+            edited = general.fetch_message.return_value.edit
+            edited.assert_awaited_once()
+            self.assertEqual(edited.await_args.kwargs["embed"].title,"Weekly Winners #1")
+            buttons = [item.item for item in edited.await_args.kwargs["view"].children]
+            self.assertEqual([b.disabled for b in buttons],[False,True,True,False])
