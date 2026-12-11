@@ -109,6 +109,20 @@ def raid_guide_link(kind):
     suffix=" (work in progress)" if kind in ("cox","cmcox") else ""
     return f"[{RAIDS[kind]} Guide](https://discord.com/channels/{GUILD_ID}/{channel_id}){suffix}"
 
+RAID_ICONS = {
+    "tfa": "<:tfa:1577916989454811240>",
+    "cox": "<:cox:1579020583470104626>",
+    "cmcox": "<:COX_CM:1533158243449438359>",
+    "tob": "<:tob:1571026918277652510>",
+    "hmt": "<:TOB_HM:1533159141701451886>",
+    "toa": "<:toa:1571026885293383803>",
+}
+SPECIAL_ICONS = {
+    "application": "📋",
+    "pvm-diary": "<:paragon:1537938580008206357>",
+    "raid-elder": "<:Raid_Elder:1558658764205326376>",
+}
+
 TYPES = {
     "report": TicketType("Report an Issue", GENERAL_CATEGORY, SUPPORT_CHANNEL,
         "Report member conduct or server issues.",
@@ -123,16 +137,16 @@ TYPES = {
         "Apply to join the Novus staff team.", "Your staff application has been submitted for review.",
         "⚕️", fields=STAFF_FIELDS),
     "application": TicketType("Membership Application", APPLICATION_CATEGORY_ID, JOIN_CHANNEL,
-        "Apply to Novus.", "Complete your application below for staff review."),
+        "Apply to Novus.", "Complete your application below for staff review.", SPECIAL_ICONS["application"]),
     "pvm-diary": TicketType("PvM Diary Application", DIARY_CATEGORY, SUPPORT_CHANNEL,
         "Apply for a PvM rank.", "Select your desired rank on your diary card below for staff review.",
-        bot="Novus Apex"),
+        emoji=SPECIAL_ICONS["pvm-diary"], bot="Novus Apex"),
     "raid-elder": TicketType("Raid Elder Application", ELDER_CATEGORY, ACADEMY_CHANNEL,
         "Apply to become a Raid Elder.",
-        ELDER_INTRO,
+        ELDER_INTRO, emoji=SPECIAL_ICONS["raid-elder"],
         fields=ELDER_FIELDS, ping_roles=PING_STAFF | frozenset({RAID_ELDER})),
     **{key: TicketType("Raid Academy Request", ACADEMY_CATEGORY, ACADEMY_CHANNEL, label,
-        ACADEMY_INTRO,
+        ACADEMY_INTRO, emoji=RAID_ICONS[key],
         fields=ACADEMY_FIELDS, ping_roles=frozenset({RAID_ELDER})) for key, label in RAIDS.items()},
 }
 GENERAL_OPTIONS = ("report", "support", "suggestions", "feedback", "staff")
