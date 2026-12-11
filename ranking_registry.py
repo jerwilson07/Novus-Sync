@@ -1,12 +1,12 @@
 """Read-only Ranking System registry export. No Discord mutations."""
 from novus_roles import ROLE_IDS, GUILD_ID
-from common import find_primary_wom_membership
+from common import find_primary_wom_membership, sanitize_rsn
 from cogs.tasks_cog import has_verifiable_wom_roster
 import time
 
 GROUP_ID=25802
 
-def build_registry(group, primary_links, alt_links, guild, *, now=None):
+def build_registry(group, primary_links, alt_links, guild, *, now=None, spelling_resolver=None):
     if guild.id!=GUILD_ID or not guild.chunked or not has_verifiable_wom_roster(group,GROUP_ID):
         raise ValueError("Complete Novus roster and member cache required")
     roster=group["memberships"]
@@ -15,12 +15,15 @@ def build_registry(group, primary_links, alt_links, guild, *, now=None):
     owners=set()
     def add(did, player):
         wid=player["id"]
-        name=player["username"]
-        key=" ".join(name.replace("_"," ").replace("-"," ").lower().split())
+        username=player["username"]
+        key=sanitize_rsn(username).casefold()
+        name=spelling_resolver(did,player) if spelling_resolver else username
+        if not isinstance(name,str) or sanitize_rsn(name).casefold()!=key:
+            raise ValueError("Resolved spelling must match current WOM identity")
         if wid in accounts or key in names:
             raise ValueError("Duplicate linked identity")
         names.add(key)
-        accounts[wid]={"rsn":name,"wom_id":wid,"discord_id":did,"active":True,"fingerprint":None}
+        accounts[wid]={"rsn":name,"wom_username":username,"wom_id":wid,"discord_id":did,"active":True,"fingerprint":None}
     for did,rsn,wid in primary_links:
         member=guild.get_member(did)
         if member is None or getattr(member,"bot",False):
