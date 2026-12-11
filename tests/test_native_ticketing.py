@@ -27,6 +27,7 @@ class PolicyTests(unittest.TestCase):
     def test_dropdown_routes_and_colors(self):
         self.assertEqual(panel_options("general"),GENERAL_OPTIONS)
         self.assertEqual(panel_options("academy"),tuple(RAIDS))
+        self.assertEqual(panel_options("academy"),("tfa","cox","cmcox","tob","hmt","toa"))
         self.assertEqual(panel_channel("general"),SUPPORT_CHANNEL)
         self.assertEqual(panel_channel("academy"),ACADEMY_CHANNEL)
         self.assertEqual(intro_color("report"),RED)
