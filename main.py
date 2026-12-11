@@ -1554,6 +1554,9 @@ class WOMBot(
                 "were not loaded: %s", sorted(missing_commands)
             )
         else:
+            hidden_names = registered_names - allowed_commands
+            if hidden_names:
+                logger.info("Slash commands excluded by operational allowlist: %s", ", ".join(sorted(hidden_names)))
             for command in registered_commands:
                 if command.name not in allowed_commands:
                     # Local discord.py app_commands.Command instances
@@ -1562,6 +1565,11 @@ class WOMBot(
                     self.tree.remove_command(command.name)
 
             synced_commands = await self.tree.sync()
+            actual_names = {command.name for command in synced_commands}
+            if actual_names != allowed_commands:
+                logger.error("Discord command registration mismatch: missing=%s unexpected=%s", sorted(allowed_commands - actual_names), sorted(actual_names - allowed_commands))
+            else:
+                logger.info("Discord command registration verified: %s", ", ".join(sorted(actual_names)))
             for command in synced_commands:
                 if command.name in {"rsn", "approve"}:
                     logger.info("Novus command mention: </%s:%s>", command.name, command.id)
