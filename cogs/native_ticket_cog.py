@@ -12,6 +12,8 @@ from pathlib import Path
 
 import discord
 from discord.ext import commands
+from aiohttp import web
+from native_ticket_viewer_web import create_app, valid_origin
 
 from native_ticket_policy import (
     GUILD_ID, TYPES, PANEL_TEXT, RAIDS, GENERAL_OPTIONS, CYAN, RED,
@@ -187,9 +189,14 @@ class ArchiveConfirmation(discord.ui.View):
         await interaction.response.edit_message(content="Cancelled.",view=None)
 
 class ArchiveView(discord.ui.View):
-    def __init__(self,cog):
+    def __init__(self,cog,number=None,reopen=True):
         super().__init__(timeout=None)
         self.cog=cog
+        if not reopen:
+            self.remove_item(self.reopen)
+        if number is not None and cog.viewer_origin:
+            self.add_item(discord.ui.Button(label="View Transcript",style=discord.ButtonStyle.link,
+                url=f"{cog.viewer_origin}/tickets/{number}"))
     @discord.ui.button(label="Reopen Ticket",style=discord.ButtonStyle.success,
                        custom_id="novus:ticket:v1:reopen")
     async def reopen(self,interaction,button):
@@ -220,7 +227,22 @@ class NativeTicketCog(commands.Cog):
         self.panel_ids=panel_ids
         self.store=store
         self.views=[]
+        self.viewer_origin=None
+        self.viewer_runner=None
     async def cog_load(self):
+        if os.environ.get("NATIVE_TRANSCRIPT_VIEWER_ENABLED")=="true":
+            origin=valid_origin(os.environ["NATIVE_TRANSCRIPT_ORIGIN"])
+            app=create_app(origin,os.environ["NATIVE_TRANSCRIPT_CLIENT_ID"],
+                os.environ["NATIVE_TRANSCRIPT_CLIENT_SECRET"],self.viewer_authorize,self.viewer_archive)
+            runner=web.AppRunner(app,access_log=None)
+            await runner.setup()
+            try:
+                await web.TCPSite(runner,"0.0.0.0",int(os.environ.get("NATIVE_TRANSCRIPT_PORT","8093"))).start()
+            except BaseException:
+                await runner.cleanup()
+                raise
+            self.viewer_runner=runner
+            self.viewer_origin=origin
         controls=TicketControlView(self)
         self.bot.add_view(controls)
         self.views.append(controls)
@@ -231,9 +253,11 @@ class NativeTicketCog(commands.Cog):
             view=PanelView(self,panel)
             self.bot.add_view(view,message_id=message_id)
             self.views.append(view)
-    def cog_unload(self):
+    async def cog_unload(self):
         for view in self.views:
             view.stop()
+        if self.viewer_runner:
+            await self.viewer_runner.cleanup()
     def authorized(self,interaction,kind,message_id):
         if kind not in PILOT_KINDS or interaction.guild_id!=GUILD_ID or interaction.user.id!=self.owner_id:
             return False
@@ -307,6 +331,40 @@ class NativeTicketCog(commands.Cog):
         except Exception:
             logger.warning("Native ticket participant change withheld or requires reconciliation",exc_info=True)
             await interaction.followup.send("Access change could not be completed or verified. Staff must review before retrying.",ephemeral=True)
+
+    async def viewer_authorize(self,member_id):
+        try:
+            guild=self.bot.get_guild(GUILD_ID)
+            if not guild:
+                return False
+            member=await guild.fetch_member(member_id)
+            if member.bot or not is_staff(member):
+                return False
+            archive=await self.private_archive_channel(guild)
+            return archive.permissions_for(member).view_channel and archive.permissions_for(member).read_message_history
+        except Exception:
+            return False
+
+    async def viewer_archive(self,number):
+        """Retrieve only a verified recorded receipt; never accept a client URL."""
+        try:
+            record=await asyncio.to_thread(self.store.get,number)
+            expected=await asyncio.to_thread(self.store.archive_hash,number)
+            if not record or not expected or record.state not in ("archived","deleted") or not record.transcript_id:
+                return None
+            guild=self.bot.get_guild(GUILD_ID)
+            if not guild:
+                return None
+            channel=await self.private_archive_channel(guild)
+            message=await channel.fetch_message(record.transcript_id)
+            if (message.author.id!=guild.me.id or len(message.attachments)!=1
+                    or message.attachments[0].filename!=f"novus-ticket-{number}.zip"
+                    or message.attachments[0].size>24*1024*1024):
+                return None
+            data=await message.attachments[0].read()
+            return data if digest(data)==expected else None
+        except Exception:
+            return None
 
     async def private_archive_channel(self,guild):
         channel=await guild.fetch_channel(TRANSCRIPT_CHANNEL)
@@ -390,7 +448,7 @@ class NativeTicketCog(commands.Cog):
                 description=f"**Type:** {TYPES[record.kind].label}\n**Opened by:** <@{record.owner_id}>\n**Archived by:** <@{actor.id}>",
                 color=CYAN)
             receipt=await destination.send(embed=embed,file=discord.File(io.BytesIO(data),filename=filename),
-                view=ArchiveView(self),allowed_mentions=NO_MENTIONS)
+                view=ArchiveView(self,record.number),allowed_mentions=NO_MENTIONS)
             destination=await self.private_archive_channel(guild)
             verified=await destination.fetch_message(receipt.id)
             if (verified.author.id!=guild.me.id or len(verified.attachments)!=1
@@ -401,7 +459,7 @@ class NativeTicketCog(commands.Cog):
             _,current=await history_snapshot(fresh)
             if current!=snapshot:
                 raise ValueError("Ticket changed after archival")
-            if not await asyncio.to_thread(self.store.confirm_archive,record.number,channel.id,receipt.id):
+            if not await asyncio.to_thread(self.store.confirm_archive,record.number,channel.id,receipt.id,digest(data)):
                 raise ValueError("Archive receipt not recorded")
             if not await asyncio.to_thread(self.store.deletion_allowed,record.number,channel.id):
                 raise ValueError("Deletion is not authorized")
@@ -468,7 +526,7 @@ class NativeTicketCog(commands.Cog):
                 description=f"Ticket #{original.number} has been reopened. Please continue the conversation here.",color=intro_color(record.kind))
             await channel.send(embed=embed,view=TicketControlView(self),allowed_mentions=NO_MENTIONS)
             # Prior transcript stays staff-only. Previous invitees are not restored.
-            await receipt.edit(view=None)
+            await receipt.edit(view=ArchiveView(self,original.number,reopen=False) if self.viewer_origin else None)
             await archive.send(f"Ticket #{original.number} reopened as {channel.mention}.",allowed_mentions=NO_MENTIONS)
             await interaction.followup.send(f"Ticket reopened: {channel.mention}",ephemeral=True)
         except Exception:
