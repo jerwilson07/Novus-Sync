@@ -47,6 +47,11 @@ class TicketStore:
             row = db.execute("SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE number=?", (number,)).fetchone()
             return TicketRecord(*row) if row else None
 
+    def by_channel(self, channel_id):
+        with self.transaction() as db:
+            row = db.execute("SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE channel_id=?", (channel_id,)).fetchone()
+            return TicketRecord(*row) if row else None
+
     def reserve(self, kind, owner_id):
         """Return (record, created). Uncertain creates block duplicate attempts."""
         ticket_topic(kind, owner_id)
