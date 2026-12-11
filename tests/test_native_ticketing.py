@@ -8,6 +8,7 @@ from native_ticket_policy import (
     APPLICATION_CATEGORY_ID, DIARY_CATEGORY, STAFF_IDS, RAID_ELDER,
     parse_topic, ticket_topic, channel_name, reviewer_roles, validate_answers,
     panel_options, panel_channel, intro_color, CYAN, RED, SUPPORT_CHANNEL, ACADEMY_CHANNEL,
+    primary_ticket_name,
 )
 from native_ticket_store import TicketStore
 
@@ -57,6 +58,13 @@ class PolicyTests(unittest.TestCase):
             validate_answers("staff",["","b","c","d",""])
         with self.assertRaises(ValueError):
             validate_answers("staff",["a","b","c","d","x"*4001])
+
+    def test_primary_ticket_name(self):
+        self.assertEqual(primary_ticket_name("Vecs","Alt | Other","discorduser"),"Vecs")
+        self.assertEqual(primary_ticket_name(None,"Vecs | Other","discorduser"),"Vecs")
+        self.assertEqual(primary_ticket_name(None,"Vecs (alias) / Other","discorduser"),"Vecs")
+        self.assertEqual(primary_ticket_name(None,None,"discorduser"),"discorduser")
+        self.assertEqual(channel_name(3,primary_ticket_name("Vecs","Vecs | Other","discorduser"),"support"),"3-vecs-support")
 
     def test_channel_name(self):
         name=channel_name(5,"A Name!"*100,"support")
