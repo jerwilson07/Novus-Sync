@@ -342,7 +342,7 @@ class NativeTicketCog(commands.Cog):
             view=ArchiveConfirmation(self,interaction.user.id,interaction.channel_id),ephemeral=True)
 
     async def require_no_threads(self,channel):
-        if channel.threads:
+        if any(t.parent_id==channel.id for t in await channel.guild.active_threads()):
             raise ValueError("Ticket contains active threads")
         if any([t async for t in channel.archived_threads(limit=1)]):
             raise ValueError("Ticket contains archived threads")
@@ -387,7 +387,7 @@ class NativeTicketCog(commands.Cog):
             destination=await self.private_archive_channel(guild)
             filename=f"novus-ticket-{record.number}.zip"
             embed=discord.Embed(title=f"NOVUS | Ticket #{record.number}",
-                description=f"**Type:** {TYPES[record.kind].label}\\n**Opened by:** <@{record.owner_id}>\\n**Archived by:** <@{actor.id}>",
+                description=f"**Type:** {TYPES[record.kind].label}\n**Opened by:** <@{record.owner_id}>\n**Archived by:** <@{actor.id}>",
                 color=CYAN)
             receipt=await destination.send(embed=embed,file=discord.File(io.BytesIO(data),filename=filename),
                 view=ArchiveView(self),allowed_mentions=NO_MENTIONS)
