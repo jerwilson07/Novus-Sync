@@ -106,6 +106,21 @@ class WinnerClaimsTests(unittest.TestCase):
         self.assertNotIn("999",str(card.to_dict()))
         self.assertNotIn("888",str(card.to_dict()))
 
+    def test_top_three_podium(self):
+        detail = {"metrics":[{"metric":"nex"}],"participantCount":4,
+                  "participations":[participant(1,10,"nex"),participant(2,30,"nex"),
+                                    participant(3,20,"nex"),participant(4,5,"nex")]}
+        ranked = w.ranked_players(detail)
+        self.assertEqual([p[0] for p in ranked],[30,20,10,5])
+        boss = dict(competition_id=123,title="Nex BOTW",discord_id=55,gain=30)
+        raid = dict(boss,competition_id=456,title="TFA ROTW")
+        card = w.public_winners_card(boss,raid,{123:ranked,456:ranked})
+        for field in card.fields:
+            self.assertIn("🥇 <@55> · **30 KC**",field.value)
+            self.assertIn("🥈 player3 · **20 KC**",field.value)
+            self.assertIn("🥉 player1 · **10 KC**",field.value)
+            self.assertNotIn("player4",field.value)
+
     def test_weekend_followups_and_deadline(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
         saturday = w.parse_time("2026-12-12T17:00:00Z")
