@@ -23,6 +23,7 @@ GUILD = 1532817291048124466
 GROUP = 25802
 CATEGORY = 1532957347507601419
 EVENTS_CHANNEL_ID = 1541481139204784208
+PLANNING_CHANNEL_ID = 1532825814679289996
 API = "https://api.wiseoldman.net/v2"
 BASE = "https://wiseoldman.net/competitions/"
 UTC = dt.timezone.utc
@@ -144,8 +145,9 @@ def completed_pairs(rows, now):
             if len(entries) == 2 and {category for category,_ in entries} == {"BOTW","ROTW"}
             and len({cid for _,cid in entries}) == 2]
 
-def public_winners_card(boss, raid, standings=None):
-    card = discord.Embed(title="Weekly Winners", color=0xC5A059)
+def public_winners_card(boss, raid, standings=None, number=None):
+    title = "Weekly Winners" if number is None else f"Weekly Winners #{number}"
+    card = discord.Embed(title=title, color=0x4CADD0)
     for row, label in ((boss,"Boss of the Week"),(raid,"Raid of the Week")):
         # Escape untrusted WOM title text, while keeping the original competition link.
         activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
@@ -162,6 +164,31 @@ def public_winners_card(boss, raid, standings=None):
             podium = "\n".join(lines)
         card.add_field(name=label,value=f"**{activity}**\n{podium}\n[Standings]({BASE}{row['competition_id']})",inline=False)
     return card
+
+def announcement_row(boss_id, raid_id):
+    with sqlite3.connect(DB, timeout=15) as c:
+        c.row_factory = sqlite3.Row
+        return c.execute("SELECT rowid AS number, * FROM weekly_winner_announcements WHERE boss_id=? AND raid_id=?", (boss_id, raid_id)).fetchone()
+
+def winner_view(boss, raid):
+    view = discord.ui.View(timeout=None)
+    for index, row in enumerate((boss, raid)):
+        cid = row["competition_id"]
+        if flag("WOM_WINNER_SELECTION_ENABLED"):
+            button = SelectButton(row["kind"], cid)
+            selection = selection_row(cid)
+            if selection and selection["post_state"] == "sent":
+                button.item.disabled = True
+                button.item.label = "Selection Confirmed"
+            button.row = index
+            view.add_item(button)
+        button = ClaimButton(cid)
+        if row["ticket_state"] == "created":
+            button.item.disabled = True
+            button.item.label = "Winnings Claimed"
+        button.row = index
+        view.add_item(button)
+    return view
 
 def reserve_announcement(boss_id, raid_id):
     with sqlite3.connect(DB, timeout=15) as c:
@@ -408,7 +435,7 @@ class WeeklyPrizeClaims(commands.Cog):
             return
         for end, pair in completed_pairs(rows,now):
             boss, raid = claim_row(pair["BOTW"]), claim_row(pair["ROTW"])
-            if not all(row is not None and row["dm_state"] == "ready"
+            if not all(row is not None and row["dm_state"] in ("ready", "sent")
                        and parse_time(row["end_at"]) == end and linked_discord_id(row["player_id"]) == row["discord_id"]
                        for row in (boss,raid)):
                 continue
@@ -427,18 +454,21 @@ class WeeklyPrizeClaims(commands.Cog):
                 standings[cid] = ranked
             if len(standings) != 2:
                 continue
-            if not reserve_announcement(pair["BOTW"],pair["ROTW"]):
-                continue
-            view = discord.ui.View(timeout=None)
-            for row in (boss,raid):
-                cid = row["competition_id"]
-                if flag("WOM_WINNER_SELECTION_ENABLED"):
-                    view.add_item(SelectButton(row["kind"],cid))
-                view.add_item(ClaimButton(cid))
+            fresh = reserve_announcement(pair["BOTW"],pair["ROTW"])
+            record = announcement_row(pair["BOTW"],pair["ROTW"])
+            view = winner_view(boss, raid)
+            card = public_winners_card(boss,raid,standings,record["number"])
             try:
-                message = await channel.send(embed=public_winners_card(boss,raid,standings),view=view,
-                    allowed_mentions=discord.AllowedMentions.none())
-                announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
+                if fresh:
+                    message = await channel.send(embed=card,view=view,allowed_mentions=discord.AllowedMentions.none())
+                    announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
+                elif record["state"] == "sent" and record["message_id"]:
+                    message = await channel.fetch_message(record["message_id"])
+                    if message.author.id != self.bot.user.id:
+                        raise ValueError("Announcement ownership mismatch")
+                    await message.edit(embed=card,view=view,allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    continue
                 for row in (boss,raid):
                     update_state(row["competition_id"],"dm_state","ready","sent")
             except Exception:
@@ -622,10 +652,9 @@ class WeeklyPrizeClaims(commands.Cog):
         return channel
 
     async def planning_channel(self, guild):
-        candidates = [c for c in guild.text_channels if c.name == "event-planning"]
-        if len(candidates) != 1:
-            raise ValueError("Unique event-planning channel unavailable")
-        channel = await guild.fetch_channel(candidates[0].id)
+        channel = await guild.fetch_channel(PLANNING_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD:
+            raise ValueError("Event planning channel unavailable")
         if channel.permissions_for(guild.default_role).view_channel:
             raise ValueError("Event planning channel is public")
         for role in guild.roles:
