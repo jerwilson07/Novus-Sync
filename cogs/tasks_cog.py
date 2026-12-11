@@ -1522,9 +1522,18 @@ class TasksCog(commands.Cog):
                 if member is None:
                     counts["not_in_cache"] = counts.get("not_in_cache", 0) + 1
                     continue
+                alts = alts_by_member.get(discord_id, ())
+                spellings = {}
+                with sqlite3.connect("wom_multi.db") as conn:
+                    for name, player_id in [(rsn, wom_id), *alts]:
+                        entry = find_primary_wom_membership(name, player_id, memberships)
+                        if entry is not None:
+                            player = entry["player"]
+                            spellings[player.get("id")] = resolve_rsn_spelling(
+                                conn.cursor(), guild.id, member.id, player, name)
                 status = await self._sync_nickname_only(
                     member, council_role, rsn, wom_id, memberships,
-                    alts_by_member.get(discord_id, ()),
+                    alts, spellings=spellings,
                 )
                 counts[status] = counts.get(status, 0) + 1
                 if is_requested_member(member, rsn):
