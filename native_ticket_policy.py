@@ -130,7 +130,7 @@ TYPES = {
     "raid-elder": TicketType("Raid Elder Application", ELDER_CATEGORY, ACADEMY_CHANNEL,
         "Apply to become a Raid Elder.",
         ELDER_INTRO,
-        fields=ELDER_FIELDS),
+        fields=ELDER_FIELDS, ping_roles=PING_STAFF | frozenset({RAID_ELDER})),
     **{key: TicketType("Raid Academy Request", ACADEMY_CATEGORY, ACADEMY_CHANNEL, label,
         ACADEMY_INTRO,
         fields=ACADEMY_FIELDS, ping_roles=frozenset({RAID_ELDER})) for key, label in RAIDS.items()},
@@ -188,7 +188,7 @@ def channel_name(number, display_name, kind):
 
 def reviewer_roles(kind):
     """Staff retain management; Raid Elders additionally see mentorship tickets."""
-    return STAFF_IDS | ({RAID_ELDER} if kind in RAIDS else set()) if kind in TYPES else frozenset()
+    return STAFF_IDS | ({RAID_ELDER} if kind in RAIDS or kind=="raid-elder" else set()) if kind in TYPES else frozenset()
 
 def validate_answers(kind, answers):
     fields = TYPES[kind].fields
