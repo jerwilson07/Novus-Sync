@@ -272,8 +272,17 @@ def finish_selection_handoff(boss_id, raid_id, message_id):
         c.execute("UPDATE weekly_activity_selections SET post_state='sent',message_id=? WHERE competition_id IN (?,?) AND post_state='recorded'",
                   (message_id,boss_id,raid_id))
 
-def combined_selection_card(rows, selections):
+def combined_selection_card(rows, selections, icon_url=None):
     card = discord.Embed(title="Next Weekly Competitions", color=0x4CADD0)
+    end = parse_time(rows[0]["end_at"]).astimezone(ET)
+    friday = end.date() + dt.timedelta(days=(4-end.weekday()) % 7)
+    start = dt.datetime.combine(friday + dt.timedelta(days=3), dt.time(15), tzinfo=ET)
+    finish = dt.datetime.combine(friday + dt.timedelta(days=7), dt.time(15), tzinfo=ET)
+    card.description = (f"**Start:** <t:{int(start.timestamp())}:F>\n"
+                        f"**End:** <t:{int(finish.timestamp())}:F>\n"
+                        f"[Open Novus on WOM](https://wiseoldman.net/groups/{GROUP})")
+    if icon_url:
+        card.set_thumbnail(url=str(icon_url))
     for row, selected in zip(rows, selections):
         label = "Boss of the Week" if row["kind"] == "BOTW" else "Raid of the Week"
         if selection_confirmed(selected):
@@ -442,14 +451,14 @@ class ActivityPicker(discord.ui.View):
     def __init__(self,cog,cid,metrics,page=0):
         super().__init__(timeout=120)
         self.cog,self.cid,self.metrics,self.page = cog,cid,metrics,page
-        picker = discord.ui.Select(placeholder="Select activity",options=[discord.SelectOption(label=m.replace("_"," ").title()[:100],value=m) for m in metrics[page*25:(page+1)*25]])
+        picker = discord.ui.Select(placeholder=f"Select activity ({page+1}/{(len(metrics)+24)//25})",options=[discord.SelectOption(label=m.replace("_"," ").title()[:100],value=m) for m in metrics[page*25:(page+1)*25]])
         async def choose(interaction):
             if cog.authorized_selection(interaction,cid) is None:
                 return
             await cog.confirm_selection(interaction,cid,picker.values[0])
         picker.callback=choose
         self.add_item(picker)
-        for label,delta in (("Previous",-1),("Next",1)):
+        for label,delta in (("Previous Page",-1),("Next Page",1)):
             if 0 <= page+delta < (len(metrics)+24)//25:
                 button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary)
                 async def move(interaction,delta=delta):
@@ -646,7 +655,7 @@ class WeeklyPrizeClaims(commands.Cog):
                 recipient = await guild.fetch_member(HOKAGE_ID)
                 if not channel.permissions_for(recipient).view_channel:
                     raise ValueError("Hokage cannot view event planning")
-                card = combined_selection_card(rows,selections)
+                card = combined_selection_card(rows,selections, guild.icon.url if guild.icon else None)
                 message = None
                 if legacy:
                     row,s = legacy[0]
