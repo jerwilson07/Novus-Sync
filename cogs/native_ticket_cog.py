@@ -716,8 +716,42 @@ class NativeTicketCog(commands.Cog):
             raise ValueError("Updated reward receipt failed verification")
         logger.info("Verified existing reward transcript link receipt=%s",receipt.id)
 
+    async def refresh_bound_public_panels(self,guild):
+        """Only update trusted, persisted public panel messages; never create or ping."""
+        if not self.production or not self.public_enabled or not guild or guild.id!=GUILD_ID:
+            return
+        async with self.panel_lock:
+            for panel,(channel_id,message_id) in self.public_panels.items():
+                try:
+                    if channel_id!=panel_channel(panel):
+                        raise ValueError("Saved public destination mismatch")
+                    channel=await guild.fetch_channel(channel_id)
+                    message=await channel.fetch_message(message_id)
+                    if (message.author.id!=guild.me.id or message.webhook_id or len(message.embeds)!=1
+                            or not any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" for row in message.components for c in row.children)):
+                        raise ValueError("Saved public panel identity mismatch")
+                    current=message.embeds[0]
+                    # Keep the existing attachment/image and component bindings intact.
+                    desired=public_panel_embed(panel,guild,current.image.url)
+                    if (current.title,current.description,current.colour,current.thumbnail.url)==(desired.title,desired.description,desired.colour,desired.thumbnail.url):
+                        continue
+                    current.title=desired.title
+                    current.description=desired.description
+                    current.colour=desired.colour
+                    if desired.thumbnail.url:
+                        current.set_thumbnail(url=desired.thumbnail.url)
+                    await message.edit(embed=current,allowed_mentions=NO_MENTIONS)
+                    verified=await channel.fetch_message(message_id)
+                    if (len(verified.embeds)!=1 or verified.embeds[0].title!=desired.title
+                            or verified.embeds[0].description!=desired.description or verified.embeds[0].colour!=desired.colour):
+                        raise ValueError("Public panel refresh readback mismatch")
+                    logger.info("Native bound panel refreshed panel=%s message=%s",panel,message_id)
+                except Exception:
+                    logger.exception("Native bound panel refresh withheld panel=%s",panel)
+
     @commands.Cog.listener()
     async def on_ready(self):
+        await self.refresh_bound_public_panels(self.bot.get_guild(GUILD_ID))
         if self.production and self.viewer_origin:
             async with self.panel_lock:
                 try:
