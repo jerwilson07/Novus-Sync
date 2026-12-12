@@ -1,4 +1,5 @@
 import discord
+from copy import deepcopy
 from novus_logging import start_logged_task, check, notice, alert_staff
 from discord import app_commands
 from discord.ext import tasks, commands
@@ -82,8 +83,8 @@ def inline_audit_name(name):
 
 
 def mobile_staff_promotion_embed(embed, guild):
-    # Keep staff-action mentions; highlight only the in-game promotion names.
-    result = embed.copy()
+    # Embed.copy() can share mutable fields; isolate the original for edit detection.
+    result = discord.Embed.from_dict(deepcopy(embed.to_dict()))
     for i, field in enumerate(result.fields):
         if not field.name.startswith(("In-Game Promotions Due Today", "Overdue In-Game Promotions")):
             continue
@@ -91,7 +92,7 @@ def mobile_staff_promotion_embed(embed, guild):
         for line in field.value.splitlines():
             match = re.match(r"^([-•] )(.+?)(: .+)$", line)
             if match and not match.group(2).startswith("`"):
-                name = match.group(2)
+                name = re.sub(r"\\([_*~|\\])", r"\1", match.group(2))
                 mention = re.fullmatch(r"<@!?(\d+)>", name)
                 if mention:
                     name = report_member_label(guild, mention.group(1))
@@ -107,7 +108,7 @@ NOVUS_TENURE_REPORT_EXEMPT_IDS = frozenset({299996847194505217})  # Siq: intenti
 
 
 def remove_exempt_tenure_rows(embed):
-    result = embed.copy()
+    result = discord.Embed.from_dict(deepcopy(embed.to_dict()))
     for i in reversed(range(len(result.fields))):
         field = result.fields[i]
         if not field.name.startswith(("Member Role Without Tenure (", "Linked Members With No Active RSN (")):
@@ -7133,13 +7134,14 @@ class TasksCog(commands.Cog):
         if message.author.id != self.bot.user.id or len(message.embeds) != 1 or not is_daily_audit_embed(message.embeds[0], day, complete=True):
             return
         original = message.embeds[0]
+        original_payload = deepcopy(original.to_dict())
         revised = remove_exempt_tenure_rows(mobile_staff_promotion_embed(original, guild))
         if len(revised) > 6000:
             return
         from discord.http import Route
         expected = [(f.name, f.value) for f in revised.fields]
         # Use the Discord API directly to bypass any message-edit renderer hooks.
-        if revised.to_dict() != original.to_dict():
+        if revised.to_dict() != original_payload:
             saved = await self.bot.http.request(
                 Route("PATCH", "/channels/{channel_id}/messages/{message_id}", channel_id=channel.id, message_id=message.id),
                 json={"embeds": [revised.to_dict()], "allowed_mentions": {"parse": []}},
