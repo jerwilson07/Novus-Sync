@@ -13,8 +13,12 @@ TARGETS = {
     1532825814679289996: ("event-planning", "event-planning", "📆│event-planning"),
     1545859377586511964: ("tob-guide", "tob-guide", "🩸│tob-guide"),
     1548732915196764261: ("toa-guide", "toa-guide", "🏜️│toa-guide"),
+    1549546540761350154: ("tob-talk", "tob-talk", "🩸│tob-talk"),
     1533242281014853733: ("misc-lfg", "misc-lfg", "🔎│misc-lfg"),
 }
+
+FORUM_IDS = {1545859377586511964, 1548732915196764261}
+NAME_GUARD_IDS = FORUM_IDS | {1533242281014853733, 1549546540761350154}
 
 class ApprovedChannelMigration(commands.Cog):
     def __init__(self, bot):
@@ -33,18 +37,27 @@ class ApprovedChannelMigration(commands.Cog):
         for cid, (old, base, target) in TARGETS.items():
             try:
                 channel = await self.bot.fetch_channel(cid)
-                if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD:
+                expected_type = discord.ForumChannel if cid in FORUM_IDS else discord.TextChannel
+                if not isinstance(channel, expected_type) or channel.guild.id != GUILD:
                     raise ValueError("Channel identity mismatch")
                 if channel.name == target:
                     log.info("Approved channel rename verified id=%s name=%s",cid,target)
                     continue
-                if cid in {1545859377586511964,1548732915196764261,1533242281014853733} and channel.name.split("│")[-1].split("・")[-1].strip() != base:
+                if cid in NAME_GUARD_IDS and channel.name.split("│")[-1].split("・")[-1].strip() != base:
                     raise ValueError("New migration target name mismatch")
                 # Council explicitly approved these exact static channel IDs.
                 # Prior emoji prefixes and separators must not block renaming.
                 log.info("Approved channel rename id=%s old=%r target=%r",cid,channel.name,target)
                 if guild.me is None or not channel.permissions_for(guild.me).manage_channels:
                     raise ValueError("Missing manage_channels")
+                if cid == 1537889319220551753 and guild.me.guild_permissions.view_audit_log:
+                    try:
+                        async for entry in guild.audit_logs(limit=100, action=discord.AuditLogAction.channel_update):
+                            if getattr(entry.target, "id", None) == cid and getattr(entry.after, "name", None) == channel.name:
+                                log.info("Join Novus prior rename audit actor=%s old=%r new=%r at=%s",entry.user_id,getattr(entry.before,"name",None),channel.name,entry.created_at)
+                                break
+                    except discord.HTTPException:
+                        log.warning("Join Novus prior rename audit unavailable")
                 await channel.edit(name=target, reason="Council-approved Novus channel naming migration")
                 verified = await self.bot.fetch_channel(cid)
                 if verified.name != target:
