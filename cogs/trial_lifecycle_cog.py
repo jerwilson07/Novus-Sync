@@ -24,6 +24,25 @@ STAFF_MENTIONS = (ROLE_IDS["council"],ROLE_IDS["moderator"],ROLE_IDS["trial mode
 def utcnow():
     return dt.datetime.now(dt.timezone.utc)
 
+def conclusion_response(req):
+    if not req:
+        return None
+    if req["response"]:
+        return f"{req['response']} • Review closed."
+    if req["state"]=="sent":
+        return "No response received before conclusion."
+    if req["state"]=="blocked":
+        return "Status request could not be delivered. Review closed."
+    return "Response delivery unconfirmed. Review closed."
+
+def conclusion_summary(row,req):
+    detail="Trial concluded"
+    if row["eligible"]==0:
+        detail+="; requirements not met at review"
+    if req and req["state"]=="sent" and not req["response"]:
+        detail+="; no response to status request"
+    return f"{STATUS_X} <@{row['member_id']}> | {detail}."
+
 def deadline_tag(deadline):
     return f"<t:{int(deadline.timestamp())}:f>"
 
@@ -363,9 +382,13 @@ class TrialLifecycleCog(commands.Cog):
                 return
             try:
                 await self.finish_decision(guild,store.by_message(message_id),member)
-                await self.refresh_report()
             except Exception:
                 logger.exception("Trial decision recorded; delivery will be retried")
+            finally:
+                try:
+                    await self.refresh_report()
+                except Exception:
+                    logger.exception("Trial decision report refresh pending retry")
 
     async def refresh_report(self):
         version=store.pending_refresh()
@@ -601,6 +624,62 @@ class TrialLifecycleCog(commands.Cog):
         sent=await message.reply(content,mention_author=False,allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False,replied_user=False))
         store.patch(row,followup=sent.id)
 
+    async def finalize_concluded_card(self,guild,row,msg,embed):
+        """Edit only the original staff review; send one quiet, recoverable reply."""
+        channel=msg.channel
+        if (guild.id!=GUILD_ID or channel.id!=MOD_CHAT_ID
+                or channel.permissions_for(guild.default_role).view_channel
+                or msg.author.id!=self.bot.user.id or msg.id!=row["staff_message"]
+                or row["decision"]!="concluded" or not msg.embeds
+                or msg.embeds[0].footer.text!=FOOTER
+                or msg.embeds[0].description!=f"<@{row['member_id']}>"):
+            raise ValueError("Concluded review identity or privacy not verified")
+        req=self.status_request_row(msg.id)
+        value=conclusion_response(req)
+        for i in reversed(range(len(embed.fields))):
+            if embed.fields[i].name=="Member Response":
+                embed.remove_field(i)
+        if value:
+            embed.add_field(name="Member Response",value=value,inline=False)
+        if embed.to_dict()!=msg.embeds[0].to_dict() or msg.components:
+            await msg.edit(embed=embed,view=None,allowed_mentions=discord.AllowedMentions.none())
+        verified=await channel.fetch_message(msg.id)
+        if (verified.author.id!=self.bot.user.id or not verified.embeds
+                or verified.embeds[0].title!=embed.title or verified.components
+                or [f.value for f in verified.embeds[0].fields if f.name=="Member Response"]!=([value] if value else [])):
+            raise RuntimeError("Concluded card readback failed")
+        if store.conclusion_notice(msg.id) is None:
+            content=conclusion_summary(row,req)
+            existing=None
+            async for candidate in channel.history(limit=None,after=msg):
+                if (candidate.author.id==self.bot.user.id and candidate.reference
+                        and candidate.reference.message_id==msg.id and candidate.content==content):
+                    existing=candidate
+                    break
+            if existing is None:
+                existing=await msg.reply(content,mention_author=False,allowed_mentions=discord.AllowedMentions.none())
+            confirmed=await channel.fetch_message(existing.id)
+            if (confirmed.author.id!=self.bot.user.id or confirmed.content!=content
+                    or not confirmed.reference or confirmed.reference.message_id!=msg.id):
+                raise RuntimeError("Conclusion notice readback failed")
+            store.record_conclusion_notice(msg.id,existing.id)
+        logger.info("Trial conclusion card and staff notice verified message=%s",msg.id)
+
+    async def repair_requested_conclusion(self,guild):
+        # Exact Dec 10 KC review requested by Jeremy. No historical bulk repost.
+        start=dt.datetime(2026,12,10,22,18,tzinfo=dt.timezone.utc)
+        row=store.concluded_review(320989091690840064,534469721802670093,start,start+dt.timedelta(minutes=1))
+        if not row or store.conclusion_notice(row["staff_message"]) is not None:
+            return
+        channel=guild.get_channel(MOD_CHAT_ID)
+        if not isinstance(channel,discord.TextChannel):
+            return
+        msg=await channel.fetch_message(row["staff_message"])
+        if not msg.embeds or msg.embeds[0].title!=f"{STATUS_X} Trial Concluded":
+            raise ValueError("Requested review is not the concluded card")
+        await self.finalize_concluded_card(guild,row,msg,msg.embeds[0].copy())
+        store.mark_dirty()
+
     async def finish_decision(self,guild,row,member=None):
         decision=row["decision"]
         if not decision:
@@ -663,7 +742,10 @@ class TrialLifecycleCog(commands.Cog):
             if field.name=="Status":
                 embed.set_field_at(i,name="Status",value=status,inline=False)
                 break
-        await msg.edit(embed=embed,view=ReviewView(self,disabled=True),allowed_mentions=discord.AllowedMentions.none())
+        if decision=="concluded":
+            await self.finalize_concluded_card(guild,row,msg,embed)
+        else:
+            await msg.edit(embed=embed,view=ReviewView(self,disabled=True),allowed_mentions=discord.AllowedMentions.none())
         store.patch(row,staff_final=1)
 
     async def scan_member(self,guild,tc,progress,member,now):
@@ -899,6 +981,10 @@ class TrialLifecycleCog(commands.Cog):
                     except Exception:
                         logger.exception("Trial lifecycle scan failed member=%s",cached.id)
                 await self.reconcile(guild,tc,now)
+                try:
+                    await self.repair_requested_conclusion(guild)
+                except Exception:
+                    logger.exception("Requested trial conclusion card repair withheld")
                 await self.refresh_report()
             except Exception:
                 logger.exception("Trial lifecycle scan failed")

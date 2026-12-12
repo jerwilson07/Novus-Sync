@@ -55,3 +55,26 @@ class TrialLifecycleTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class ConclusionPresentationTests(TrialLifecycleTests):
+    def test_final_response_and_notice_text(self):
+        from cogs.trial_lifecycle_cog import conclusion_response, conclusion_summary
+        req={"response":None,"state":"sent"}
+        self.assertEqual(conclusion_response(req),"No response received before conclusion.")
+        self.assertIn("requirements not met",conclusion_summary({"member_id":123,"eligible":0},req))
+        self.assertIn("no response",conclusion_summary({"member_id":123,"eligible":0},req))
+        self.assertNotIn("requirements not met",conclusion_summary({"member_id":123,"eligible":None},req))
+        self.assertNotIn("no response",conclusion_summary({"member_id":123,"eligible":0},{"response":None,"state":"blocked"}))
+        self.assertEqual(conclusion_response({"response":"Request Extension","state":"sent"}),"Request Extension • Review closed.")
+
+    def test_scoped_conclusion_and_durable_notice(self):
+        store.patch(self.row,decision="concluded",actor=456,staff_message=42)
+        self.assertIsNone(store.concluded_review(123,456,self.deadline,self.deadline+dt.timedelta(minutes=1)))
+        row=store.ensure_event(2,123,"kc",self.deadline)
+        store.patch(row,decision="concluded",actor=456,staff_message=43)
+        self.assertEqual(store.concluded_review(123,456,self.deadline,self.deadline+dt.timedelta(minutes=1))["staff_message"],43)
+        self.assertIsNone(store.concluded_review(123,789,self.deadline,self.deadline+dt.timedelta(minutes=1)))
+        store.record_conclusion_notice(43,99)
+        store.record_conclusion_notice(43,100)
+        self.assertEqual(store.conclusion_notice(43),99)
