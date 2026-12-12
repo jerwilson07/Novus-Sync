@@ -37,7 +37,7 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
             async def handler(interaction: discord.Interaction):
                 pass
 
-            for name in sorted(allowed|{"tenurehistory","tenurecredit","syncuser"}):
+            for name in sorted(allowed|{"tenurehistory","tenurecredit","syncuser","native_ticket_pilot","winnerbackendtest"}):
                 tree.add_command(app_commands.Command(
                     name=name,description=f"{name} test",callback=handler
                 ))

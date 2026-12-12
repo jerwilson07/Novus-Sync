@@ -526,9 +526,6 @@ class NativeTicketCog(commands.Cog):
         self.viewer_origin=None
         self.viewer_runner=None
     async def cog_load(self):
-        # Production never registers the private pilot publishing command.
-        if not self.pilot_channel_id:
-            self.bot.tree.remove_command("native_ticket_pilot")
         if os.environ.get("NATIVE_TRANSCRIPT_VIEWER_ENABLED")=="true":
             origin=valid_origin(os.environ["NATIVE_TRANSCRIPT_ORIGIN"])
             app=create_app(origin,os.environ["NATIVE_TRANSCRIPT_CLIENT_ID"],
@@ -1229,8 +1226,7 @@ class NativeTicketCog(commands.Cog):
             except Exception:
                 logger.exception("Native academy pilot dropdown refresh withheld")
 
-    @app_commands.command(name="native_ticket_pilot",description="Publish the five private native ticket test panels")
-    @app_commands.guild_only()
+    # Legacy helper retained for offline regression coverage only; not a Discord command.
     async def publish_pilot_panels(self,interaction:discord.Interaction):
         if interaction.guild_id!=GUILD_ID or interaction.channel_id!=self.pilot_channel_id or not is_staff(interaction.user):
             return await interaction.response.send_message("Private pilot staff only.",ephemeral=True)

@@ -1008,39 +1008,6 @@ class WOMBot(
             "Bot is online and ready!"
         )
         start_check_migration(self)
-        # Provision the explicitly requested private winner test space only.
-        if not getattr(self, "_winner_test_space_started", False):
-            self._winner_test_space_started = True
-            async def provision_winner_test_space():
-                try:
-                    guild = self.get_guild(1532817291048124466)
-                    if guild is None or guild.me is None:
-                        raise RuntimeError("Novus guild unavailable")
-                    tester = await guild.fetch_member(534469721802670093)
-                    overwrites = {
-                        guild.default_role: discord.PermissionOverwrite(view_channel=False),
-                        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True),
-                        tester: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
-                    }
-                    for role in guild.roles:
-                        if role.name in {"Founder", "Council"}:
-                            overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
-                    categories = [c for c in guild.categories if c.name == "Novus Testing"]
-                    if len(categories) > 1:
-                        raise RuntimeError("Ambiguous test category")
-                    category = categories[0] if categories else await guild.create_category("Novus Testing", overwrites=overwrites, reason="Authorized private winner workflow test")
-                    if category.overwrites != overwrites:
-                        await category.edit(overwrites=overwrites, reason="Restrict authorized winner test category to Council and Founder")
-                    channels = [c for c in category.text_channels if c.name == "winner-workflow-test"]
-                    if len(channels) > 1:
-                        raise RuntimeError("Ambiguous test channel")
-                    channel = channels[0] if channels else await guild.create_text_channel("winner-workflow-test", category=category, overwrites=overwrites, reason="Authorized private winner workflow test")
-                    if channel.overwrites != overwrites:
-                        await channel.edit(overwrites=overwrites, reason="Restrict authorized winner test channel to Council and Founder")
-                    logger.info("WINNER_TEST_SPACE_READY category=%s channel=%s", category.id, channel.id)
-                except Exception:
-                    logger.exception("Winner test space provisioning failed")
-            start_logged_task(provision_winner_test_space(), name="winner-test-space")
         if not getattr(self, "_verification_review_started", False):
             self._verification_review_started = True
             start_logged_task(self.initialize_verification_review(), name="verification-staff-review")
@@ -1548,8 +1515,6 @@ class WOMBot(
         native_tickets = self.get_cog("NativeTicketCog")
         if native_tickets is not None:
             allowed_commands.add("native_ticket_publish")
-            if not native_tickets.production and os.environ.get("NATIVE_TICKET_PILOT_ENABLED") == "true":
-                allowed_commands.add("native_ticket_pilot")
         registered_commands = self.tree.get_commands()
         registered_names = {command.name for command in registered_commands}
         missing_commands = allowed_commands - registered_names
@@ -1579,7 +1544,7 @@ class WOMBot(
             else:
                 logger.info("Discord command registration verified: %s", ", ".join(sorted(actual_names)))
             for command in synced_commands:
-                if command.name in {"rsn", "approve", "native_ticket_pilot", "native_ticket_publish"}:
+                if command.name in {"rsn", "approve", "native_ticket_publish"}:
                     logger.info("Novus command mention: </%s:%s>", command.name, command.id)
 
             logger.info(

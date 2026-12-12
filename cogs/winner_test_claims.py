@@ -340,7 +340,7 @@ class WinnerTestClaims(commands.Cog):
             raise RuntimeError("Test channel privacy check failed")
         log.info("WINNER_BACKEND_TEST_READY")
 
-    @discord.app_commands.command(name="winnerbackendtest",description="Run isolated persistent winner workflow test")
+    # Retired harness; never register a Discord command.
     async def backend_test(self, interaction: discord.Interaction):
         if interaction.guild_id != GUILD or interaction.channel_id != GENERAL_CHAT_ID or interaction.user.id != 534469721802670093:
             await interaction.response.send_message("Test restricted.",ephemeral=True)
