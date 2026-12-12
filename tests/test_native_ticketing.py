@@ -328,6 +328,70 @@ class PublicArtworkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             artwork_source_url(msg)
 
+class LivePanelTests(unittest.IsolatedAsyncioTestCase):
+    def test_config_changes_colors_only_for_supported_panels(self):
+        from types import SimpleNamespace
+        from cogs.native_ticket_cog import public_panel_embed
+        config=SimpleNamespace(values={"branding.general_color":"#123456",
+                                       "branding.diary_color":"#654321"})
+        guild=SimpleNamespace(icon=None)
+        for name in ("general","academy","application","pvm-diary","raid-elder"):
+            artwork="https://cdn.discordapp.com/attachments/1/2/art.png"
+            default=public_panel_embed(name,guild,artwork)
+            custom=public_panel_embed(name,guild,artwork,config)
+            expected=RED if name=="raid-elder" else 0x654321 if name=="pvm-diary" else 0x123456
+            self.assertEqual(custom.colour.value,expected)
+            self.assertEqual(custom.title,default.title)
+            self.assertEqual(custom.description,default.description)
+            self.assertEqual(custom.image.url,default.image.url)
+
+    async def test_targeted_refresh_updates_only_bound_panel(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from cogs.native_ticket_cog import NativeTicketCog,public_panel_embed
+        config=SimpleNamespace(revision=2,values={"branding.general_color":"#123456",
+                                                  "branding.diary_color":"#654321"})
+        cog=NativeTicketCog.__new__(NativeTicketCog)
+        cog.production=cog.public_enabled=True
+        cog.panel_lock=asyncio.Lock()
+        cog.live_branding=AsyncMock(return_value=config)
+        cog.public_panels={"general":(panel_channel("general"),123),"academy":(panel_channel("academy"),456)}
+        guild=SimpleNamespace(id=GUILD_ID,me=SimpleNamespace(id=42),icon=None)
+        msg=SimpleNamespace(author=SimpleNamespace(id=42),webhook_id=None,
+                            embeds=[public_panel_embed("general",guild)],
+                            components=[SimpleNamespace(children=[SimpleNamespace(custom_id="novus:ticket:v1:general")])],
+                            edit=AsyncMock())
+        channel=SimpleNamespace(fetch_message=AsyncMock(return_value=msg),send=AsyncMock())
+        guild.fetch_channel=AsyncMock(return_value=channel)
+        result=await cog.refresh_bound_public_panels(guild,only="general")
+        self.assertEqual(result,{"general":"verified"})
+        guild.fetch_channel.assert_awaited_once_with(panel_channel("general"))
+        msg.edit.assert_awaited_once()
+        channel.send.assert_not_awaited()
+        self.assertEqual(msg.embeds[0].colour.value,0x123456)
+        result=await cog.refresh_bound_public_panels(guild,only="general")
+        self.assertEqual(result,{"general":"unchanged"})
+        msg.edit.assert_awaited_once()
+
+    async def test_refresh_refuses_untrusted_message(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from cogs.native_ticket_cog import NativeTicketCog
+        cog=NativeTicketCog.__new__(NativeTicketCog)
+        cog.production=cog.public_enabled=True
+        cog.panel_lock=asyncio.Lock()
+        cog.live_branding=AsyncMock(return_value=SimpleNamespace(revision=0,values={}))
+        cog.public_panels={"general":(panel_channel("general"),123)}
+        msg=SimpleNamespace(author=SimpleNamespace(id=99),edit=AsyncMock())
+        channel=SimpleNamespace(fetch_message=AsyncMock(return_value=msg),send=AsyncMock())
+        guild=SimpleNamespace(id=GUILD_ID,me=SimpleNamespace(id=42),fetch_channel=AsyncMock(return_value=channel))
+        self.assertEqual(await cog.refresh_bound_public_panels(guild,only="general"),{"general":"not verified"})
+        msg.edit.assert_not_awaited()
+        channel.send.assert_not_awaited()
+
+
 class RepositoryArtworkTests(unittest.TestCase):
     def test_exact_repository_artwork_and_attachment_embed(self):
         import hashlib
