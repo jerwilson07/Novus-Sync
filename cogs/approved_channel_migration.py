@@ -11,6 +11,9 @@ TARGETS = {
     1537889319220551753: ("join-novus", "join-novus", "📝│join-novus"),
     1541481139204784208: ("events", "events", "📆│events"),
     1532825814679289996: ("event-planning", "event-planning", "📆│event-planning"),
+    1545859377586511964: ("tob-guide", "tob-guide", "🩸│tob-guide"),
+    1548732915196764261: ("toa-guide", "toa-guide", "🏜️│toa-guide"),
+    1533242281014853733: ("misc-lfg", "misc-lfg", "🔎│misc-lfg"),
 }
 
 class ApprovedChannelMigration(commands.Cog):
@@ -35,6 +38,8 @@ class ApprovedChannelMigration(commands.Cog):
                 if channel.name == target:
                     log.info("Approved channel rename verified id=%s name=%s",cid,target)
                     continue
+                if cid in {1545859377586511964,1548732915196764261,1533242281014853733} and channel.name.split("│")[-1].split("・")[-1].strip() != base:
+                    raise ValueError("New migration target name mismatch")
                 # Council explicitly approved these exact static channel IDs.
                 # Prior emoji prefixes and separators must not block renaming.
                 log.info("Approved channel rename id=%s old=%r target=%r",cid,channel.name,target)
