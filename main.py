@@ -1019,8 +1019,6 @@ class WOMBot(
         if not getattr(self, "_verification_review_started", False):
             self._verification_review_started = True
             start_logged_task(self.initialize_verification_review(), name="verification-staff-review")
-        from onyx_strategy_demo import run_demo
-        start_logged_task(run_demo(self,"Sync"),name="onyx-strategy-demo")
 
         if not getattr(self,"_footer_standard_started",False):
             self._footer_standard_started=True
