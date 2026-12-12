@@ -84,19 +84,6 @@ class VerifyView(discord.ui.View):
             return
         await interaction.response.send_modal(VerifyModal(self.cog))
 
-    @discord.ui.button(
-        label="Share Server Invite",
-        style=discord.ButtonStyle.secondary,
-        custom_id="novus:verify:share_invite:v1",
-        row=0,
-    )
-    async def share_invite_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if interaction.guild_id != NOVUS_GUILD_ID:
-            await notice(interaction, False, "This button is only available in Novus.", ephemeral=True)
-            return
-        await interaction.response.send_message(
-            "Share this permanent Novus invite with your friends:\n```https://discord.gg/novusosrs```",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 PANEL_TEXT = None
@@ -366,7 +353,8 @@ class VerifyCog(commands.Cog):
     async def migrate_welcome_panel(self,channel,message):
         """Reuse the existing verification message and original legacy artwork."""
         titles=[e.title or "" for e in message.embeds]
-        ready=(len(titles)==3 and titles[1]=="NOVUS | Welcome" and "NOVUS | RSN Verification" in titles[2])
+        ready=(len(titles) in (3,4) and titles[1]=="NOVUS | Welcome" and "NOVUS | RSN Verification" in titles[2]
+               and (len(titles)==3 or titles[3]=="NOVUS | Server Invite"))
         if not ready:
             from cogs.native_ticket_cog import fetch_embedded_artwork
             import hashlib
@@ -420,21 +408,27 @@ class VerifyCog(commands.Cog):
                     or not message.embeds[0].image.url or not message.embeds[2].image.url
                     or not any(getattr(c,"custom_id",None)=="novus:verify:rsn:v1" for row in message.components for c in row.children)):
                 raise ValueError("Native welcome verification readback mismatch")
-        # Verify the two-button row before removing only the exact obsolete native invite.
+        # Keep a visible, copyable invitation as the final embed of the same
+        # message. No separate post, second button, or navigation.
         fresh=await channel.fetch_message(message.id)
-        if (fresh.author.id!=self.bot.user.id or len(fresh.embeds)!=3
+        invite_text="Share this link with your friends:\n"+chr(96)+"https://discord.gg/novusosrs"+chr(96)
+        if len(fresh.embeds)==3:
+            invite=discord.Embed(title="NOVUS | Server Invite",description=invite_text,color=0x00A8E1)
+            await fresh.edit(embeds=[*fresh.embeds,invite],view=VerifyView(self),
+                             allowed_mentions=discord.AllowedMentions.none())
+            fresh=await channel.fetch_message(message.id)
+        if (fresh.author.id!=self.bot.user.id or len(fresh.embeds)!=4
                 or fresh.embeds[1].title!="NOVUS | Welcome"
                 or "NOVUS | RSN Verification" not in (fresh.embeds[2].title or "")
                 or not fresh.embeds[0].image.url or not fresh.embeds[2].image.url
-                or len(fresh.components)!=1 or len(fresh.components[0].children)!=2):
+                or fresh.embeds[3].title!="NOVUS | Server Invite"
+                or fresh.embeds[3].description!=invite_text
+                or len(fresh.components)!=1 or len(fresh.components[0].children)!=1):
             raise ValueError("Compact welcome panel readback mismatch")
-        verify_button,invite_button=fresh.components[0].children
+        verify_button=fresh.components[0].children[0]
         if (verify_button.custom_id!="novus:verify:rsn:v1"
-                or verify_button.style!=discord.ButtonStyle.success
-                or invite_button.style!=discord.ButtonStyle.secondary
-                or invite_button.custom_id!="novus:verify:share_invite:v1"
-                or invite_button.label!="Share Server Invite"):
-            raise ValueError("Compact welcome button identity mismatch")
+                or verify_button.style!=discord.ButtonStyle.success):
+            raise ValueError("Compact welcome verification identity mismatch")
         invites=[m async for m in channel.history(limit=100) if m.author.id==self.bot.user.id
                  and not m.webhook_id and len(m.embeds)==1 and m.embeds[0].title=="NOVUS | Server Invite"
                  and (m.embeds[0].description or "").strip()=="https://discord.gg/novusosrs"
@@ -443,7 +437,7 @@ class VerifyCog(commands.Cog):
             raise ValueError("Ambiguous native invite posts")
         if invites:
             await invites[0].delete()
-        logger.info("Native welcome compact panel verified panel=%s invite_button=ready obsolete_invite_removed=%s",
+        logger.info("Native welcome compact panel verified panel=%s shareable_invite=ready obsolete_invite_removed=%s",
                     message.id,bool(invites))
 
     @staticmethod
