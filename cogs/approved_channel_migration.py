@@ -34,8 +34,9 @@ class ApprovedChannelMigration(commands.Cog):
                 if channel.name == target:
                     log.info("Approved channel rename verified id=%s name=%s",cid,target)
                     continue
-                if channel.name not in {old,base}:
-                    raise ValueError("Unexpected existing name; refusing overwrite")
+                # Council explicitly approved these exact static channel IDs.
+                # Prior emoji prefixes and separators must not block renaming.
+                log.info("Approved channel rename id=%s old=%r target=%r",cid,channel.name,target)
                 if guild.me is None or not channel.permissions_for(guild.me).manage_channels:
                     raise ValueError("Missing manage_channels")
                 await channel.edit(name=target, reason="Council-approved Novus channel naming migration")
