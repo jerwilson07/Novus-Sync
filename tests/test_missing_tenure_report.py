@@ -47,6 +47,11 @@ class MissingTenureReportTests(unittest.TestCase):
         ]
         self.assertEqual(member_ids_without_tenure(roster, {ALIAS.id}), {1})
 
+    def test_access_only_and_trial_exemptions(self):
+        from novus_roles import ROLE_IDS
+        roster = [member(299996847194505217, MEMBER), member(7, MEMBER, role(ROLE_IDS["clan friend"], "Clan Friend")), member(8, MEMBER, role(ROLE_IDS["trial member"], "Trial Member")), member(9, MEMBER)]
+        self.assertEqual(member_ids_without_tenure(roster), {9})
+
     def test_successful_role_edits_override_stale_cache(self):
         roster = [member(1, MEMBER), member(2, MEMBER, SQUIRE), member(3, MEMBER)]
         edits = {1: ([SQUIRE], []), 2: ([], [SQUIRE]), 3: ([], [MEMBER])}

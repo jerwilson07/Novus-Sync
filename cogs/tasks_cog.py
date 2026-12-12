@@ -58,6 +58,7 @@ def promotion_entry_label(entry):
     rsn = str(entry["rsn"])
     if rsn.casefold() != member.display_name.strip().casefold():
         name += f" ({discord.utils.escape_markdown(discord.utils.escape_mentions(rsn))})"
+    name = inline_audit_name(name)
     return (f"- {name}: "
             f"{promotion_rank_label(member.guild, entry['current_rank'])} → "
             f"{promotion_rank_label(member.guild, entry['target_rank'])}")
@@ -75,9 +76,57 @@ def render_promotion_names(value, guild):
     return re.sub(r"<@!?(\d+)>", label, value)
 
 
+def inline_audit_name(name):
+    # Keep a literal label in a single inline code span, not an actual mention.
+    return "`" + str(name).replace("`", "'").replace("\n", " ").strip() + "`"
+
+
 def mobile_staff_promotion_embed(embed, guild):
-    # Keep clickable Discord mentions. The send/edit call disables notifications.
-    return embed.copy()
+    # Keep staff-action mentions; highlight only the in-game promotion names.
+    result = embed.copy()
+    for i, field in enumerate(result.fields):
+        if not field.name.startswith(("In-Game Promotions Due Today", "Overdue In-Game Promotions")):
+            continue
+        lines = []
+        for line in field.value.splitlines():
+            match = re.match(r"^([-•] )(.+?)(: .+)$", line)
+            if match and not match.group(2).startswith("`"):
+                name = match.group(2)
+                mention = re.fullmatch(r"<@!?(\d+)>", name)
+                if mention:
+                    name = report_member_label(guild, mention.group(1))
+                line = match.group(1) + inline_audit_name(name) + match.group(3)
+            lines.append(line)
+        value = "\n".join(lines)
+        if len(value) <= 1024:
+            result.set_field_at(i, name=field.name, value=value, inline=field.inline)
+    return result
+
+
+NOVUS_TENURE_REPORT_EXEMPT_IDS = frozenset({299996847194505217})  # Siq: intentional access-only exception
+
+
+def remove_exempt_tenure_rows(embed):
+    result = embed.copy()
+    for i in reversed(range(len(result.fields))):
+        field = result.fields[i]
+        if not field.name.startswith(("Member Role Without Tenure (", "Linked Members With No Active RSN (")):
+            continue
+        lines = field.value.splitlines()
+        retained = [line for line in lines if not any(
+            re.match(r"^[-•] <@!?" + str(member_id) + r">", line)
+            for member_id in NOVUS_TENURE_REPORT_EXEMPT_IDS)]
+        if len(retained) == len(lines):
+            continue
+        if not retained:
+            result.remove_field(i)
+        else:
+            # Retain the original total minus the removed visible rows.
+            name = re.sub(r"\((\d+)\)$", lambda m: f"({max(0, int(m.group(1))-len(lines)+len(retained))})", field.name)
+            result.set_field_at(i, name=name, value="\n".join(retained), inline=field.inline)
+    if not result.fields:
+        result.add_field(name="No Action Needed", value="No actionable changes.", inline=False)
+    return result
 
 
 def is_daily_audit_embed(embed, day, *, complete=False):
@@ -849,14 +898,16 @@ def member_ids_without_tenure(members, tenure_role_ids=(), role_changes=None):
     role_changes = role_changes or {}
     flagged = set()
     for member in members:
-        if getattr(member, "bot", False):
+        if getattr(member, "bot", False) or member.id in NOVUS_TENURE_REPORT_EXEMPT_IDS:
             continue
         roles = {role.id: role for role in member.roles}
         added, removed = role_changes.get(member.id, ((), ()))
         for role in removed:
             roles.pop(role.id, None)
         roles.update((role.id, role) for role in added)
-        if not any(role.name.strip().casefold() == "member" for role in roles.values()):
+        if any(role.id in (CANONICAL_ROLE_IDS["clan friend"], CANONICAL_ROLE_IDS["trial member"]) for role in roles.values()):
+            continue
+        if not any(role.id == CANONICAL_ROLE_IDS["member"] or role.name.strip().casefold() == "member" for role in roles.values()):
             continue
         if any(
             role.id in tenure_role_ids or role.name.strip().casefold() in NOVUS_TENURE_ROLES
@@ -6139,9 +6190,10 @@ class TasksCog(commands.Cog):
                 "unlinked_full_wom_accounts"
             ]
         )
-        linked_members_without_active_rsn = link_audit["linked_members_without_active_rsn"]
+        linked_members_without_active_rsn = [line for line in link_audit["linked_members_without_active_rsn"]
+            if not any(re.match(r"^[-•] <@!?" + str(mid) + r">", line) for mid in NOVUS_TENURE_REPORT_EXEMPT_IDS)]
         known_missing_lines = set(linked_members_without_active_rsn)
-        for discord_id in sorted(missing_memberships):
+        for discord_id in sorted(missing_memberships - NOVUS_TENURE_REPORT_EXEMPT_IDS):
             line = f"- <@{discord_id}>: no linked RSN is currently active in Novus"
             if line not in known_missing_lines:
                 linked_members_without_active_rsn.append(line)
@@ -7066,6 +7118,40 @@ class TasksCog(commands.Cog):
         self._mark_one_time_delivery(key, message.id)
         logger.info("Daily audit layout and promotion mentions revised and verified message=%s fields=%s", message.id, actual)
 
+    async def revise_current_audit_labels(self, guild, day, message_id):
+        """Edit the verified existing report only; never rerun roles or repost."""
+        if guild.id != NOVUS_GUILD_ID or not message_id:
+            return
+        key = f"daily_audit_name_boxes_v1:{guild.id}:{day}"
+        with closing(sqlite3.connect("wom_multi.db")) as conn:
+            if self._one_time_delivery_sent(conn.cursor(), key):
+                return
+        channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            return
+        message = await channel.fetch_message(int(message_id))
+        if message.author.id != self.bot.user.id or len(message.embeds) != 1 or not is_daily_audit_embed(message.embeds[0], day, complete=True):
+            return
+        original = message.embeds[0]
+        revised = remove_exempt_tenure_rows(mobile_staff_promotion_embed(original, guild))
+        if len(revised) > 6000:
+            return
+        if revised.to_dict() != original.to_dict():
+            await message.edit(embed=revised, allowed_mentions=discord.AllowedMentions.none())
+        confirmed = await channel.fetch_message(message.id)
+        if confirmed.author.id != self.bot.user.id or len(confirmed.embeds) != 1 or [(f.name, f.value) for f in confirmed.embeds[0].fields] != [(f.name, f.value) for f in revised.fields]:
+            raise RuntimeError("Daily audit name box readback failed")
+        if day == "2026-12-12":
+            obsolete = "Please sync the Novus clan with Wise Old Man so the latest in-game ranks and join dates are available."
+            async for prior in channel.history(limit=100, before=message):
+                if prior.created_at.astimezone(ZoneInfo("America/New_York")).date().isoformat() != day:
+                    break
+                if prior.author.id == self.bot.user.id and prior.content.strip() == obsolete and not prior.embeds and not prior.attachments:
+                    await prior.delete()
+                    logger.info("Removed obsolete WOM reminder message=%s", prior.id)
+        self._mark_one_time_delivery(key, message.id)
+        logger.info("Daily audit inline name boxes and tenure exemptions verified message=%s", message.id)
+
     async def revise_historical_rank_icons(self, guild):
         if guild.id != NOVUS_GUILD_ID:
             return
@@ -7122,6 +7208,8 @@ class TasksCog(commands.Cog):
                     completed = self._one_time_delivery_sent(conn.cursor(), key)
                     row = conn.execute("SELECT value FROM bot_stats WHERE key=?", (msg_key,)).fetchone()
                 if completed:
+                    if guild_id == NOVUS_GUILD_ID:
+                        await self.revise_current_audit_labels(guild, day, row[0] if row else completed)
                     if guild_id == NOVUS_GUILD_ID and day == "2026-12-05" and row:
                         await self._revise_dec5_daily_audit(guild, group_id, day, row[0])
                     if guild_id == NOVUS_GUILD_ID and day == "2026-11-30":
