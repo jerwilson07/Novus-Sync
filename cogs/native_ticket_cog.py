@@ -749,9 +749,95 @@ class NativeTicketCog(commands.Cog):
                 except Exception:
                     logger.exception("Native bound panel refresh withheld panel=%s",panel)
 
+    async def inventory_legacy_public_panels(self,guild):
+        """Read-only inventory of possible superseded controls; never delete by label."""
+        if not self.production or not self.public_enabled or not guild or guild.id!=GUILD_ID:
+            return
+        if set(self.public_panels)!=set(PANEL_TEXT):
+            return
+        protected={message_id for _,message_id in self.public_panels.values()}
+        for channel_id in sorted({panel_channel(p) for p in PANEL_TEXT}):
+            channel=await guild.fetch_channel(channel_id)
+            if not isinstance(channel,discord.TextChannel):
+                continue
+            async for message in channel.history(limit=100):
+                if message.id in protected or not (message.author.bot or message.webhook_id):
+                    continue
+                labels=[str(getattr(c,"label",None) or getattr(c,"placeholder",None) or "")[:80]
+                        for row in message.components for c in row.children]
+                titles=[str(e.title or "")[:120] for e in message.embeds]
+                if labels or "NOVUS | Leadership & Staff" in titles:
+                    logger.info("Legacy panel inventory channel=%s message=%s author=%s webhook=%s titles=%r controls=%r pinned=%s",
+                        channel.id,message.id,message.author.id,message.webhook_id,titles,labels,message.pinned)
+
+    async def refresh_staff_roster(self,guild):
+        """Edit the existing Sync-authored roster only; do not duplicate another bot's post."""
+        if not self.production or not guild or guild.id!=GUILD_ID or not guild.chunked:
+            return
+        async with self.panel_lock:
+            try:
+                channel=await guild.fetch_channel(panel_channel("application"))
+                if not isinstance(channel,discord.TextChannel):
+                    return
+                matches=[m async for m in channel.history(limit=100)
+                         if m.author.bot and len(m.embeds)==1
+                         and m.embeds[0].title=="NOVUS | Leadership & Staff"]
+                if len(matches)!=1:
+                    logger.warning("Staff roster refresh withheld: expected one roster, found %s",len(matches))
+                    return
+                message=matches[0]
+                if message.author.id!=guild.me.id or message.webhook_id or message.components:
+                    logger.info("Staff roster ownership requires migration channel=%s message=%s author=%s",channel.id,message.id,message.author.id)
+                    return
+                sections=[]
+                for name,icon_id in (("founder",1534758826199355483),("council",1534759015052083310),
+                        ("moderator",1534759333881970839),("trial moderator",1534759524475474155)):
+                    role=guild.get_role(ROLE_IDS[name])
+                    if role is None:
+                        raise ValueError("Staff role unavailable")
+                    emoji=guild.get_emoji(icon_id)
+                    members=sorted((m for m in role.members if not m.bot),key=lambda m:m.id)
+                    header=role.mention+(" "+str(emoji) if emoji else "")
+                    sections.append(header+"\n"+("\n".join(m.mention for m in members) or "*Vacant*"))
+                description="\n\n".join(sections)
+                if len(description)>4096:
+                    raise ValueError("Staff roster exceeds embed limit")
+                embed=message.embeds[0]
+                if embed.description==description and not embed.fields:
+                    return
+                embed.description=description
+                embed.clear_fields()
+                await message.edit(embed=embed,allowed_mentions=NO_MENTIONS)
+                fresh=await channel.fetch_message(message.id)
+                if len(fresh.embeds)!=1 or fresh.embeds[0].description!=description:
+                    raise ValueError("Staff roster readback mismatch")
+                logger.info("Staff roster updated message=%s",message.id)
+            except Exception:
+                logger.exception("Staff roster refresh withheld")
+
+    @commands.Cog.listener()
+    async def on_member_update(self,before,after):
+        if ({r.id for r in before.roles}&STAFF_IDS)!=({r.id for r in after.roles}&STAFF_IDS):
+            await self.refresh_staff_roster(after.guild)
+
+    @commands.Cog.listener()
+    async def on_member_remove(self,member):
+        if {r.id for r in member.roles}&STAFF_IDS:
+            await self.refresh_staff_roster(member.guild)
+
+    @commands.Cog.listener()
+    async def on_member_join(self,member):
+        if {r.id for r in member.roles}&STAFF_IDS:
+            await self.refresh_staff_roster(member.guild)
+
     @commands.Cog.listener()
     async def on_ready(self):
         await self.refresh_bound_public_panels(self.bot.get_guild(GUILD_ID))
+        try:
+            await self.inventory_legacy_public_panels(self.bot.get_guild(GUILD_ID))
+        except Exception:
+            logger.exception("Legacy panel inventory withheld")
+        await self.refresh_staff_roster(self.bot.get_guild(GUILD_ID))
         if self.production and self.viewer_origin:
             async with self.panel_lock:
                 try:
