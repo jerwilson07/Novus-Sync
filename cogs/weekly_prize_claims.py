@@ -352,6 +352,10 @@ def initialize():
         c.execute("""CREATE TABLE IF NOT EXISTS weekly_wom_creation (
             source_id INTEGER PRIMARY KEY, state TEXT NOT NULL, wom_id INTEGER
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS weekly_publication (
+            wom_id INTEGER NOT NULL, stage TEXT NOT NULL, object_id INTEGER,
+            PRIMARY KEY (wom_id,stage)
+        )""")
         c.execute("""CREATE TABLE IF NOT EXISTS weekly_selection_followups (
             competition_id INTEGER NOT NULL, action TEXT NOT NULL,
             state TEXT NOT NULL, PRIMARY KEY (competition_id,action)
@@ -695,6 +699,74 @@ class WeeklyPrizeClaims(commands.Cog):
             log.info("Weekly WOM competition verified source=%s wom=%s",cid,wom_id)
         return created
 
+    async def publish_next_week(self, guild, rows, selections, created, now):
+        if not flag("WOM_WEEKLY_PUBLICATION_ENABLED") or set(created) != {"BOTW","ROTW"}:
+            return
+        end = parse_time(rows[0]["end_at"])
+        start, finish = next_competition_window(end)
+        if not selection_deadline(end)+dt.timedelta(hours=1) <= now < start:
+            return
+        channel = await self.events_channel(guild)
+        for row, selected in zip(rows,selections):
+            cid = created[row["kind"]]
+            url = f"{BASE}{cid}"
+            label = "Boss of the Week" if row["kind"] == "BOTW" else "Raid of the Week"
+            activity = selected["metric"].replace("_"," ").title()
+            title = f"{label} | {activity}"
+            events = await guild.fetch_scheduled_events()
+            matches = [e for e in events if getattr(e,"location",None)==url or url in (e.description or "").split()]
+            if len(matches)>1:
+                raise ValueError("Duplicate Discord competition events; staff review")
+            with sqlite3.connect(DB,timeout=15) as c:
+                previous = c.execute("SELECT object_id FROM weekly_publication WHERE wom_id=? AND stage='event'",(cid,)).fetchone()
+            if matches:
+                event = matches[0]
+                if event.start_time != start or event.end_time != finish:
+                    raise ValueError("Discord competition dates conflict; staff review")
+            elif previous:
+                log.warning("Weekly Discord event reserved but missing wom=%s; staff review",cid)
+                continue
+            else:
+                if any(e.name==title and e.start_time==start for e in events):
+                    raise ValueError("Existing unlinked Discord competition event; staff review")
+                with sqlite3.connect(DB,timeout=15) as c:
+                    reserved=c.execute("INSERT OR IGNORE INTO weekly_publication(wom_id,stage) VALUES (?,'event')",(cid,)).rowcount
+                if not reserved:
+                    continue
+                event=await guild.create_scheduled_event(name=title,start_time=start,end_time=finish,
+                    entity_type=discord.EntityType.external,privacy_level=discord.PrivacyLevel.guild_only,
+                    location=url,description=f"Compete with Novus on Wise Old Man.\n{url}")
+            with sqlite3.connect(DB,timeout=15) as c:
+                c.execute("INSERT INTO weekly_publication VALUES (?,'event',?) ON CONFLICT(wom_id,stage) DO UPDATE SET object_id=excluded.object_id",(cid,event.id))
+                previous=c.execute("SELECT object_id FROM weekly_publication WHERE wom_id=? AND stage='post'",(cid,)).fetchone()
+            if previous and previous[0]:
+                continue
+            existing=[]
+            async for message in channel.history(limit=None,after=selection_deadline(end)-dt.timedelta(days=2)):
+                if any(e.url==url or url in (e.description or "") or any(url in field.value for field in e.fields) for e in message.embeds) or url in message.content:
+                    existing.append(message)
+            if existing:
+                if len(existing)!=1:
+                    raise ValueError("Multiple Discord announcements for WOM competition; staff review")
+                message=existing[0]
+            elif previous:
+                log.warning("Weekly announcement reserved but missing wom=%s; staff review",cid)
+                continue
+            else:
+                with sqlite3.connect(DB,timeout=15) as c:
+                    reserved=c.execute("INSERT OR IGNORE INTO weekly_publication(wom_id,stage) VALUES (?,'post')",(cid,)).rowcount
+                if not reserved:
+                    continue
+                card=discord.Embed(title=title,url=url,color=0x4CADD0,
+                    description=f"**Start:** <t:{int(start.timestamp())}:F>\n**End:** <t:{int(finish.timestamp())}:F>\n[WOM competition]({url})\n[Discord event](https://discord.com/events/{guild.id}/{event.id})")
+                icon=getattr(getattr(guild,"icon",None),"url",None)
+                if icon:
+                    card.set_thumbnail(url=str(icon))
+                message=await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+            with sqlite3.connect(DB,timeout=15) as c:
+                c.execute("INSERT INTO weekly_publication VALUES (?,'post',?) ON CONFLICT(wom_id,stage) DO UPDATE SET object_id=excluded.object_id",(cid,message.id))
+            log.info("Weekly Discord publication verified wom=%s event=%s message=%s",cid,event.id,message.id)
+
     async def combined_selection_handoffs(self, guild, now):
         # The caller holds the shared interaction/scan lock. Keep uncertain
         # sends reserved for staff reconciliation instead of pinging twice.
@@ -723,6 +795,7 @@ class WeeklyPrizeClaims(commands.Cog):
                             or message.embeds[0].title != "Next Weekly Competitions"):
                         raise ValueError("Combined handoff identity mismatch")
                     created = await self.ensure_next_wom(rows,selections,now)
+                    await self.publish_next_week(guild,rows,selections,created,now)
                     card = combined_selection_card(rows,selections, getattr(getattr(guild, "icon", None), "url", None), created)
                     existing = message.embeds[0]
                     if (existing.description != card.description
