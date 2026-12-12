@@ -643,8 +643,24 @@ class WeeklyPrizeClaims(commands.Cog):
                 if not all(selection_confirmed(s) for s in selections) and now < selection_deadline(end):
                     continue
                 with sqlite3.connect(DB, timeout=15) as c:
-                    if c.execute("SELECT 1 FROM weekly_selection_handoffs WHERE boss_id=? AND raid_id=?",(boss_id,raid_id)).fetchone():
+                    handoff = c.execute("SELECT state,message_id FROM weekly_selection_handoffs WHERE boss_id=? AND raid_id=?",(boss_id,raid_id)).fetchone()
+                    if handoff and (handoff[0] != "sent" or not handoff[1]):
                         continue
+                if handoff:
+                    channel = await self.planning_channel(guild)
+                    message = await channel.fetch_message(handoff[1])
+                    if (message.author.id != self.bot.user.id or len(message.embeds) != 1
+                            or message.embeds[0].title != "Next Weekly Competitions"):
+                        raise ValueError("Combined handoff identity mismatch")
+                    card = combined_selection_card(rows,selections, getattr(getattr(guild, "icon", None), "url", None))
+                    existing = message.embeds[0]
+                    if (existing.description != card.description
+                            or existing.thumbnail.url != card.thumbnail.url
+                            or [(f.name,f.value) for f in existing.fields] != [(f.name,f.value) for f in card.fields]):
+                        await message.edit(embed=card,allowed_mentions=discord.AllowedMentions.none())
+                        log.info("Combined weekly planning card refreshed in place message=%s",message.id)
+                    continue
+                with sqlite3.connect(DB, timeout=15) as c:
                     if c.execute("SELECT 1 FROM weekly_selection_followups WHERE competition_id IN (?,?) AND action='fallback'",(boss_id,raid_id)).fetchone():
                         continue
                 legacy = [(row,s) for row,s in zip(rows,selections) if s is not None and s["post_state"]=="sent"]
