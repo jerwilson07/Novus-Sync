@@ -108,7 +108,7 @@ def winning_player(row):
 def selection_deadline(end):
     local = end.astimezone(ET)
     sunday = local.date() + dt.timedelta(days=(6-local.weekday()) % 7)
-    return dt.datetime.combine(sunday, dt.time(12), tzinfo=ET)
+    return dt.datetime.combine(sunday, dt.time(9), tzinfo=ET)
 
 def normalize_metric(value):
     return re.sub(r"[^a-z0-9]+", "_", value.casefold()).strip("_")
@@ -642,7 +642,7 @@ class WeeklyPrizeClaims(commands.Cog):
         if not code:
             raise ValueError("WOM group verification credential unavailable")
         start, finish = next_competition_window(parse_time(rows[0]["end_at"]))
-        if now >= start:
+        if now < selection_deadline(parse_time(rows[0]["end_at"])) or now >= start:
             return {}
         created = {}
         for row, selection in zip(rows, selections):
