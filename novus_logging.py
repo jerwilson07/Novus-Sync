@@ -5,7 +5,6 @@ import logging
 import os
 import re
 import sys
-import time
 
 import discord
 from discord import app_commands
@@ -301,7 +300,6 @@ async def migrate_existing_checks(client):
     guild = client.get_guild(_NOVUS_GUILD)
     if guild is None:
         return
-    replacement = check()
     # Use the exact usable server emoji; never create a replacement emoji.
     import sqlite3
     state_path = os.path.join(os.getenv("NOVUS_DATA_DIR") or ("/data" if os.path.isdir("/data") and os.access("/data", os.W_OK) else "."), "novus-ui-migrations.sqlite3")
@@ -518,7 +516,6 @@ def _replace_trial_fields(value):
 async def migrate_retired_trial_commands(client):
     """Refresh retired trial guide commands in bot-owned messages, preserving controls."""
     import sqlite3
-    from datetime import timedelta
     from discord.http import Route
     guild = client.get_guild(_NOVUS_GUILD)
     if guild is None or client.user is None:
