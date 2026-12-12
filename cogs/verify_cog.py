@@ -600,16 +600,7 @@ class VerifyCog(commands.Cog):
         if (member.guild.id!=NOVUS_GUILD_ID or member.bot
                 or os.environ.get("NOVUS_NATIVE_WELCOME_ENABLED")!="true"):
             return
-        channel=member.guild.get_channel(1532824813016580266)
-        if isinstance(channel,discord.TextChannel):
-            try:
-                await channel.send(f"➡️ {member.mention} joined Novus.",
-                    allowed_mentions=discord.AllowedMentions.none())
-                logger.info("Native landing-pad join delivered member=%s",member.id)
-            except discord.HTTPException:
-                logger.exception("Native landing-pad join failed member=%s",member.id)
-        else:
-            logger.warning("Native landing-pad unavailable")
+        # Discord's native system messages handle public arrivals in landing-pad.
         # Onboarding is private and independent of the public announcement.
         verification_url=f"https://discord.com/channels/{NOVUS_GUILD_ID}/1533538493714792539"
         rules_url=f"https://discord.com/channels/{NOVUS_GUILD_ID}/1532827531487477800"
