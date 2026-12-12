@@ -1088,7 +1088,7 @@ class NativeTicketCog(commands.Cog):
             logger.info("Native join batch verified roster=%s standard=%s application=%s legacy retained",*ids)
 
     async def publish_community_rules(self,guild):
-        """Publish the Council-approved concise rules once, without pings."""
+        """Publish or refresh the single approved rules embed, without pings."""
         if not self.production or not guild or guild.id!=GUILD_ID:
             return
         async with self.panel_lock:
@@ -1099,21 +1099,31 @@ class NativeTicketCog(commands.Cog):
             title="NOVUS | Community Rules"
             description=(
                 "**1. Respect Everyone**\n"
-                "No harassment, discrimination, personal attacks, stalking, intimidation, racism or hate speech. Hate speech may result in immediate removal or a permanent ban.\n\n"
-                "**2. Leave Your Ego at the Door**\n"
-                "No elitism, gatekeeping, belittling, drama, flaming or excessive blame. Keep feedback constructive.\n\n"
-                "**3. No Scamming or Luring**\n"
+                "No harassment, discrimination, personal attacks, stalking or intimidation.\n\n"
+                "**2. No Racism or Hate Speech**\n"
+                "Racism, slurs and hate speech may result in immediate removal or a permanent ban.\n\n"
+                "**3. Leave Your Ego at the Door**\n"
+                "Confidence is welcome. No elitism, gatekeeping or belittling others.\n\n"
+                "**4. No Drama**\n"
+                "Keep personal disputes and unnecessary conflict out of Novus.\n\n"
+                "**5. Keep It Constructive**\n"
+                "Feedback is encouraged. No flaming, raging or excessive blaming.\n\n"
+                "**6. No Scamming or Luring**\n"
                 "Scamming, luring or intentionally deceiving members will result in **immediate removal**.\n\n"
-                "**4. Split Drops by Default**\n"
+                "**7. Split Drops by Default**\n"
                 "All PvM is split unless everyone agrees to FFA beforehand, including Ironmen.\n"
                 "-# The player requesting FFA must retain proof of unanimous agreement.\n\n"
-                "**5. Respect Channels & Voice Chat**\n"
-                "Use designated channels. Avoid disruptive noise, talking over others, spam, excessive pings and unapproved advertising.\n\n"
-                "**6. Play Fair**\n"
+                "**8. Use Appropriate Channels**\n"
+                "Keep conversations, LFG and media in designated channels.\n\n"
+                "**9. Respect Voice Channels**\n"
+                "Avoid excessive noise, talking over others and disruptive behavior.\n\n"
+                "**10. No Spam or Advertising**\n"
+                "No spam, excessive pings or unapproved advertising.\n\n"
+                "**11. Play Fair**\n"
                 "Do not engage in or promote botting, RWT, cheating or other violations of Jagex's rules.\n\n"
-                "**7. Have Fun**\n"
+                "**12. Have Fun**\n"
                 "Help maintain a welcoming, skilled and enjoyable PvM community.\n\n"
-                "-# Staff reserve the right to address harmful behavior, even if not explicitly listed above."
+                "-# Staff reserve the right to address behavior that negatively impacts the community, even if not explicitly listed above."
             )
             embed=discord.Embed(title=title,description=description,color=CYAN)
             def receipt():
@@ -1121,11 +1131,20 @@ class NativeTicketCog(commands.Cog):
                     db.execute("CREATE TABLE IF NOT EXISTS native_community_rules_v1 (id INTEGER PRIMARY KEY CHECK(id=1), message_id INTEGER NOT NULL)")
                     return db.execute("SELECT message_id FROM native_community_rules_v1 WHERE id=1").fetchone()
             saved=await asyncio.to_thread(receipt)
-            if saved:
-                return
             def matches(m):
                 return (m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
                         and m.embeds[0].title==title and not m.components and not m.attachments)
+            if saved:
+                message=await channel.fetch_message(saved[0])
+                if not matches(message):
+                    raise ValueError("Saved native rules identity mismatch")
+                if message.embeds[0].description!=description or message.embeds[0].colour!=discord.Colour(CYAN):
+                    await message.edit(embed=embed,allowed_mentions=NO_MENTIONS)
+                    fresh=await channel.fetch_message(message.id)
+                    if not matches(fresh) or fresh.embeds[0].description!=description or fresh.embeds[0].colour!=discord.Colour(CYAN):
+                        raise ValueError("Rules refresh readback mismatch")
+                    logger.info("Native community rules refreshed channel=%s message=%s",channel.id,message.id)
+                return
             existing=[m async for m in channel.history(limit=100) if matches(m)]
             if len(existing)>1:
                 raise ValueError("Ambiguous native rules posts")
