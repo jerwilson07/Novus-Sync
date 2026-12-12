@@ -354,52 +354,46 @@ class VerifyCog(commands.Cog):
         ready=(len(titles)==3 and titles[1]=="NOVUS | Welcome" and "NOVUS | RSN Verification" in titles[2])
         if not ready:
             from cogs.native_ticket_cog import fetch_embedded_artwork
-            sources=[]
-            async for candidate in channel.history(limit=100):
-                if not (candidate.author.bot or candidate.webhook_id) or candidate.author.id==self.bot.user.id:
-                    continue
-                # Legacy MEE6 custom-bot/webhook identity can differ from its application ID.
-                # Match the exact original titles and a unique same-author banner in this canonical channel.
-                for index,e in enumerate(candidate.embeds):
-                    title=(e.title or "").strip()
-                    if title=="NOVUS | Welcome" or "NOVUS | RSN Verification" in title or (not title and e.image and e.image.url):
-                        sources.append((candidate.id,index,candidate.author.id,e))
-                logger.info("Legacy welcome inventory message=%s author=%s embeds=%r",candidate.id,candidate.author.id,
-                    [(e.title or "",urlsplit(str(e.image.url or "")).hostname) for e in candidate.embeds])
-            welcome=[row for row in sources if row[3].title=="NOVUS | Welcome"]
-            verify=[row for row in sources if "NOVUS | RSN Verification" in (row[3].title or "")]
-            if len(welcome)!=1 or len(verify)!=1 or welcome[0][2]!=verify[0][2]:
-                raise ValueError("Original welcome/verification embeds not uniquely identified")
-            banners=[row for row in sources if not (row[3].title or "").strip()
-                     and row[2]==welcome[0][2] and (row[0],row[1])<(welcome[0][0],welcome[0][1])]
-            if len(banners)!=1:
-                raise ValueError("Original welcome banner not uniquely identified")
-            banner,welcome,verify=[row[3].copy() for row in (banners[0],welcome[0],verify[0])]
-            files=[]
-            for index,embed in enumerate((banner,verify)):
-                url=str(embed.image.url or "")
-                parsed=urlsplit(url)
-                if (parsed.scheme=="https" and parsed.netloc in ("cdn.discordapp.com","media.discordapp.net")
-                        and re.fullmatch(r"/attachments/[0-9]+/[0-9]+/[^/]+",parsed.path)):
-                    data=await fetch_embedded_artwork(url,8*1024*1024)
-                    if data[:6] in (b"GIF87a",b"GIF89a"):
-                        ext="gif"
-                    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
-                        ext="png"
-                    elif data.startswith(b"\xff\xd8\xff"):
-                        ext="jpg"
-                    elif data.startswith(b"RIFF") and data[8:12]==b"WEBP":
-                        ext="webp"
-                    else:
-                        raise ValueError("Unsupported original welcome artwork")
-                    filename=f"novus-welcome-{index}.{ext}"
-                    files.append(discord.File(io.BytesIO(data),filename=filename))
-                    embed.set_image(url="attachment://"+filename)
-                elif url=="https://raw.githubusercontent.com/jerwilson07/Novus-PB-Board/main/assets/novus_pb_banner.gif":
-                    # Existing approved, durable repository asset.
-                    pass
-                else:
-                    raise ValueError("Original welcome artwork URL is not a verified source")
+            import hashlib
+            # Exact legacy message IDs confirmed by production inventory. The
+            # uploaded original GIF is byte-identical to the Apex repository asset.
+            originals=[]
+            for mid,title in ((1580796993549246478,""),(1580796996929851514,"NOVUS | Welcome"),
+                              (1580796999110758411,"NOVUS | RSN Verification")):
+                original=await channel.fetch_message(mid)
+                if original.author.id!=1574993086369505382 or len(original.embeds)!=1:
+                    raise ValueError("Legacy welcome source ownership mismatch")
+                e=original.embeds[0]
+                actual=e.title or ""
+                if (title=="NOVUS | RSN Verification" and not actual.endswith(title)) or (title!="NOVUS | RSN Verification" and actual!=title):
+                    raise ValueError("Legacy welcome source title mismatch")
+                originals.append(e.copy())
+            banner,welcome,verify=originals
+            data=await fetch_embedded_artwork(
+                "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets/novus_pb_banner.gif",2*1024*1024)
+            if (len(data)!=1361057 or hashlib.sha256(data).hexdigest()!="c40c76852a01ae100de9e375b32df29158da90333542a024dcbc701a6105bb6c"):
+                raise ValueError("Original uploaded Novus banner hash mismatch")
+            files=[discord.File(io.BytesIO(data),filename="novus-animated-banner.gif")]
+            banner.set_image(url="attachment://novus-animated-banner.gif")
+            url=str(verify.image.url or "")
+            parsed=urlsplit(url)
+            if (parsed.scheme!="https" or parsed.netloc not in ("cdn-longterm.mee6.xyz","cdn.discordapp.com","media.discordapp.net")
+                    or not parsed.path or parsed.username or parsed.password):
+                raise ValueError("Original RSN artwork CDN source mismatch")
+            data=await fetch_embedded_artwork(url,8*1024*1024)
+            if data[:6] in (b"GIF87a",b"GIF89a"):
+                ext="gif"
+            elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+                ext="png"
+            elif data.startswith(b"\xff\xd8\xff"):
+                ext="jpg"
+            elif data.startswith(b"RIFF") and data[8:12]==b"WEBP":
+                ext="webp"
+            else:
+                raise ValueError("Unsupported original RSN verification artwork")
+            filename=f"novus-rsn-verification.{ext}"
+            files.append(discord.File(io.BytesIO(data),filename=filename))
+            verify.set_image(url="attachment://"+filename)
             for embed in (banner,welcome,verify):
                 embed.colour=discord.Colour(0x00A8E1)
             # Keep the same persistent custom ID and original message ID.
