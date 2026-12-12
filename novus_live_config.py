@@ -24,8 +24,6 @@ DEFAULTS = MappingProxyType({
     "branding.general_color": "#00A8E1",
     "branding.diary_color": "#FF626A",
     "branding.admin_color": "#EAC17B",
-    "welcome.heading": "Welcome to Novus",
-    "welcome.member_label": "Server Member",
 })
 
 
@@ -34,14 +32,9 @@ def validate(key, value):
         raise ConfigError("Unsupported configuration key")
     if not isinstance(value, str):
         raise ConfigError("Configuration values must be strings")
-    if key.startswith("branding."):
-        if not re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
-            raise ConfigError("Use a six-digit hexadecimal color")
-        return value.upper()
-    value = value.strip()
-    if not 1 <= len(value) <= 36 or not re.fullmatch(r"[\w .!'-]+", value):
-        raise ConfigError("Use 1-36 plain-text characters")
-    return value
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
+        raise ConfigError("Use a six-digit hexadecimal color")
+    return value.upper()
 
 
 @dataclass(frozen=True)
