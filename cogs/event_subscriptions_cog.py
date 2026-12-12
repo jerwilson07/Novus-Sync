@@ -12,6 +12,8 @@ DB="wom_multi.db"
 ASSIGN_CHANNEL=1532961221698129990
 ELIGIBLE={ROLE_IDS["member"],ROLE_IDS["trial member"]}
 TITLE="Event Notifications"
+REDUNDANT_PANEL_ID=1581206202497368095
+EVENT_CHANNEL=1541481139204784208
 
 def eligible(member):
     return member.guild.id==GUILD_ID and not member.bot and bool(ELIGIBLE & {r.id for r in member.roles})
@@ -41,29 +43,14 @@ def manageable(guild):
         return None
     return role
 
-class PreferenceView(discord.ui.View):
-    def __init__(self,cog):
-        super().__init__(timeout=None)
-        self.cog=cog
-    @discord.ui.button(label="Enable Events",style=discord.ButtonStyle.success,custom_id="novus:events:enable")
-    async def enable(self,interaction,button):
-        await self.cog.preference(interaction,True)
-    @discord.ui.button(label="Disable Events",style=discord.ButtonStyle.secondary,custom_id="novus:events:disable")
-    async def disable(self,interaction,button):
-        await self.cog.preference(interaction,False)
-
 class EventSubscriptions(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
         self.lock=asyncio.Lock()
         self.ready=False
         self.running=False
-        self.view=PreferenceView(self)
     async def cog_load(self):
         initialize()
-        self.bot.add_view(self.view)
-    def cog_unload(self):
-        self.view.stop()
     async def grant_default(self,member):
         if not eligible(member):
             return "ineligible"
@@ -105,74 +92,56 @@ class EventSubscriptions(commands.Cog):
                 await self.grant_default(member)
             except Exception:
                 log.exception("Events default join failed member=%s",member.id)
-    async def preference(self,interaction,enable):
-        if interaction.guild_id!=GUILD_ID or interaction.channel_id!=ASSIGN_CHANNEL:
-            await interaction.response.send_message("Use this control in Novus Assign Roles.",ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True)
-        async with self.lock:
-            try:
-                guild=interaction.guild
-                role=manageable(guild)
-                member=await guild.fetch_member(interaction.user.id)
-                if role is None or not eligible(member):
-                    await interaction.followup.send("Available to Novus full and trial members when the Events role is manageable.",ephemeral=True)
-                    return
-                record(member.id,"user-enabled" if enable else "user-disabled")
-                if enable and role not in member.roles:
-                    await member.add_roles(role,reason="Member enabled Events notifications")
-                elif not enable and role in member.roles:
-                    await member.remove_roles(role,reason="Member disabled Events notifications")
-                fresh=await guild.fetch_member(member.id)
-                if (role in fresh.roles)!=enable:
-                    raise ValueError("Events preference readback mismatch")
-            except Exception:
-                log.exception("Events preference failed user=%s",interaction.user.id)
-                await interaction.followup.send("Role change could not be confirmed. Please try again.",ephemeral=True)
-                return
-            await interaction.followup.send("Event notifications enabled." if enable else "Event notifications disabled.",ephemeral=True)
     async def ensure_panel(self,guild):
+        """Use the existing reaction-role card, never create a competing panel."""
         channel=await guild.fetch_channel(ASSIGN_CHANNEL)
         if not isinstance(channel,discord.TextChannel) or channel.id!=ASSIGN_CHANNEL or channel.guild.id!=GUILD_ID:
             raise ValueError("Assign Roles destination mismatch")
         perms=channel.permissions_for(guild.me)
-        if not all(getattr(perms,key,False) for key in ("view_channel","read_message_history","send_messages","embed_links")):
+        if not all(getattr(perms,key,False) for key in ("view_channel","read_message_history")):
             return False
-        # Both membership roles must be able to reach the opt-out controls.
         for rid in ELIGIBLE:
-            member_role=guild.get_role(rid)
-            if member_role is None or not channel.permissions_for(member_role).view_channel:
+            role=guild.get_role(rid)
+            if role is None:
+                return False
+            effective=channel.permissions_for(role)
+            if not all(getattr(effective,key,False) for key in ("view_channel","read_message_history")):
                 log.warning("Events rollout withheld: Assign Roles inaccessible to role=%s",rid)
                 return False
-        def matches(msg):
-            return (msg.author.id==self.bot.user.id and not getattr(msg,"webhook_id",None)
-                and len(msg.embeds)==1 and msg.embeds[0].title==TITLE
-                and {getattr(c,"custom_id",None) for row in msg.components for c in row.children}
-                    =={"novus:events:enable","novus:events:disable"})
-        with sqlite3.connect(DB,timeout=15) as c:
-            saved=c.execute("SELECT message_id FROM event_preference_panel WHERE singleton=1").fetchone()
-        if saved and saved[0]:
-            return matches(await channel.fetch_message(saved[0]))
-        existing=[msg async for msg in channel.history(limit=None) if matches(msg)]
-        if len(existing)>1:
-            raise ValueError("Multiple Events preference panels")
-        if existing:
-            msg=existing[0]
-        else:
-            with sqlite3.connect(DB,timeout=15) as c:
-                reserved=c.execute("INSERT OR IGNORE INTO event_preference_panel(singleton) VALUES (1)").rowcount
-            if not reserved:
+        def existing_reaction_card(msg):
+            if (not msg.author.bot or len(msg.embeds)!=1 or getattr(msg,"components",None)
+                    or msg.id==REDUNDANT_PANEL_ID):
                 return False
-            sent=await channel.send(embed=discord.Embed(title=TITLE,color=0x00A8E1,
-                description="Events notifications are enabled by default for full and trial members. You can turn them off or back on here at any time."),
-                view=self.view,allowed_mentions=discord.AllowedMentions.none())
-            msg=await channel.fetch_message(sent.id)
-            if not matches(msg):
-                raise ValueError("Events preference panel readback failed")
-        with sqlite3.connect(DB,timeout=15) as c:
-            c.execute("INSERT INTO event_preference_panel VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET message_id=excluded.message_id",(msg.id,))
-        log.info("Events preference panel verified channel=%s message=%s",channel.id,msg.id)
-        return True
+            embed=msg.embeds[0]
+            return ((embed.title or "").strip().lstrip("🎉 ").strip()==TITLE
+                    and "react below" in (embed.description or "").casefold()
+                    and any(str(r.emoji)=="🎉" for r in msg.reactions))
+        cards=[msg async for msg in channel.history(limit=None) if existing_reaction_card(msg)]
+        if len(cards)!=1:
+            log.warning("Events rollout withheld: existing reaction card count=%s",len(cards))
+            return False
+        log.info("Existing Events reaction role card verified channel=%s message=%s author=%s",
+                 channel.id,cards[0].id,cards[0].author.id)
+        # The single redundant message was created by this bot. Delete only
+        # that exact message after verifying its original component IDs.
+        try:
+            redundant=await channel.fetch_message(REDUNDANT_PANEL_ID)
+        except discord.NotFound:
+            return True
+        if (redundant.author.id!=self.bot.user.id or getattr(redundant,"webhook_id",None)
+                or len(redundant.embeds)!=1 or redundant.embeds[0].title!=TITLE
+                or {getattr(c,"custom_id",None) for row in redundant.components for c in row.children}
+                   !={"novus:events:enable","novus:events:disable"}):
+            log.warning("Redundant Events panel identity mismatch; left untouched")
+            return False
+        await redundant.delete()
+        try:
+            await channel.fetch_message(REDUNDANT_PANEL_ID)
+        except discord.NotFound:
+            log.info("Redundant Events button panel removed message=%s",REDUNDANT_PANEL_ID)
+            return True
+        raise ValueError("Redundant Events panel deletion could not be verified")
+
     @commands.Cog.listener()
     async def on_ready(self):
         if self.running:
@@ -184,7 +153,7 @@ class EventSubscriptions(commands.Cog):
                 log.warning("Events rollout withheld: role not manageable")
                 return
             if not await self.ensure_panel(guild):
-                log.warning("Events rollout withheld: opt-out panel unavailable")
+                log.warning("Events rollout withheld: existing reaction role unavailable")
                 return
             self.ready=True
             counts={}

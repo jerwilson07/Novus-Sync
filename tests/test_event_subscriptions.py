@@ -35,3 +35,35 @@ class EventDefaultsTests(unittest.IsolatedAsyncioTestCase):
                 member.roles=[full]
                 member.bot=True
                 self.assertEqual(await cog.grant_default(member),"ineligible")
+
+
+    async def test_existing_reaction_panel_kept_and_duplicate_removed(self):
+        import discord
+        role=SimpleNamespace(id=e.EVENTS_ROLE_ID)
+        existing=SimpleNamespace(id=123,author=SimpleNamespace(id=88,bot=True),
+            embeds=[discord.Embed(title="🎉 Event Notifications",description="React below to stay notified")],
+            components=[],reactions=[SimpleNamespace(emoji="🎉")],delete=AsyncMock())
+        duplicate=SimpleNamespace(id=e.REDUNDANT_PANEL_ID,author=SimpleNamespace(id=77,bot=True),
+            webhook_id=None,embeds=[discord.Embed(title=e.TITLE)],
+            components=[SimpleNamespace(children=[SimpleNamespace(custom_id="novus:events:enable"),
+                SimpleNamespace(custom_id="novus:events:disable")])],reactions=[],delete=AsyncMock())
+        class Channel:
+            id=e.ASSIGN_CHANNEL
+            guild=SimpleNamespace(id=e.GUILD_ID)
+            def permissions_for(self,r):
+                return SimpleNamespace(view_channel=True,read_message_history=True)
+            async def history(self,**kwargs):
+                yield existing
+                yield duplicate
+            send=AsyncMock()
+        channel=Channel()
+        response=SimpleNamespace(status=404,reason="Not Found")
+        channel.fetch_message=AsyncMock(side_effect=[duplicate,discord.NotFound(response,"Unknown Message")])
+        guild=SimpleNamespace(id=e.GUILD_ID,me=object(),get_role=lambda rid:role,
+            fetch_channel=AsyncMock(return_value=channel))
+        cog=e.EventSubscriptions(SimpleNamespace(user=SimpleNamespace(id=77)))
+        with patch.object(e.discord,"TextChannel",Channel):
+            self.assertTrue(await cog.ensure_panel(guild))
+        duplicate.delete.assert_awaited_once()
+        existing.delete.assert_not_awaited()
+        channel.send.assert_not_awaited()
