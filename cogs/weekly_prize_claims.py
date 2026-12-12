@@ -60,6 +60,15 @@ def reward_notification_roles(guild, channel):
 def flag(name):
     return os.getenv(name, "").lower() == "true"
 
+def workflow_flags():
+    """Non-secret startup diagnostics; never log environment values or credentials."""
+    names = ("WOM_WINNER_CLAIMS_ENABLED", "WOM_WINNER_CLAIMS_WRITE",
+             "WOM_WINNER_ANNOUNCEMENTS_ENABLED", "WOM_WINNER_SELECTION_ENABLED",
+             "WOM_AUTO_CREATE_ENABLED", "WOM_WEEKLY_PUBLICATION_ENABLED",
+             "WOM_WINNER_PREFLIGHT_ONLY", "NATIVE_REWARD_ARCHIVE_ENABLED")
+    return {name: flag(name) for name in names}
+
+
 def parse_time(value):
     t = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     if t.tzinfo is None:
@@ -510,7 +519,9 @@ class WeeklyPrizeClaims(commands.Cog):
         self.lock = asyncio.Lock()
 
     async def cog_load(self):
+        log.info("Weekly prize workflow switches: %s", workflow_flags())
         if not flag("WOM_WINNER_CLAIMS_ENABLED"):
+            log.info("Weekly prize workflow disabled by configuration")
             return
         if not os.getenv("NOVUS_DATA_DIR"):
             log.error("Weekly prize claims require persistent NOVUS_DATA_DIR; disabled")
@@ -518,6 +529,7 @@ class WeeklyPrizeClaims(commands.Cog):
         initialize()
         self.bot.add_dynamic_items(ClaimButton, SelectButton, PayoutButton)
         self.scan.start()
+        log.info("Weekly prize workflow scanner scheduled; persistent storage configured")
 
     def cog_unload(self):
         self.scan.cancel()
@@ -1048,13 +1060,17 @@ class WeeklyPrizeClaims(commands.Cog):
                 except Exception:
                     log.warning("WOM notification history unavailable; using polling safeguards", exc_info=True)
                     notices = {}
+                review_errors = 0
                 for row in rows:
                     try:
                         await self.review_competition(guild,row,now,ended_notice=notices.get(int(row["id"])))
                     except Exception:
+                        review_errors += 1
                         log.exception("Weekly prize review failed competition=%s",row.get("id"))
                 await self.announce_winners(guild,rows,now)
                 await self.selection_followups(guild,now)
+                log.info("Weekly prize scan completed competitions=%s weekly=%s review_errors=%s end_notices=%s",
+                         len(rows), sum(kind(row) is not None for row in rows), review_errors, len(notices))
             except Exception:
                 log.exception("Weekly prize scan failed; retry next interval")
 
@@ -1175,7 +1191,8 @@ class WeeklyPrizeClaims(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         async with self.lock:
             row = claim_row(cid)
-            if (flag("WOM_WINNER_PREFLIGHT_ONLY") or not flag("WOM_WINNER_CLAIMS_WRITE")
+            if (flag("WOM_WINNER_PREFLIGHT_ONLY") or not flag("WOM_WINNER_CLAIMS_ENABLED")
+                    or not flag("WOM_WINNER_CLAIMS_WRITE")
                     or interaction.guild_id != GUILD or not isinstance(interaction.user, discord.Member)
                     or not any(role.id in PAYOUT_STAFF for role in interaction.user.roles)
                     or row is None or row["ticket_state"] != "created"

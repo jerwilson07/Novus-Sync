@@ -407,6 +407,7 @@ class PayoutArchiveRegressionTests(unittest.IsolatedAsyncioTestCase):
                 w, "DB", os.path.join(directory, "test.db")), patch.object(
                 w.discord, "Member", FakeMember), patch.dict(os.environ, {
                     "WOM_WINNER_PREFLIGHT_ONLY": "false",
+                    "WOM_WINNER_CLAIMS_ENABLED": "true",
                     "WOM_WINNER_CLAIMS_WRITE": "true",
                     "NATIVE_REWARD_ARCHIVE_ENABLED": "true"}):
             w.initialize()
@@ -419,6 +420,9 @@ class PayoutArchiveRegressionTests(unittest.IsolatedAsyncioTestCase):
                            interaction(56, [staff_role], channel_id=43),
                            interaction(56, [staff_role], guild_id=1)):
                 await cog.confirm_payout(denied, 123)
+                self.assertIsNone(w.payout_row(123))
+            with patch.dict(os.environ, {"WOM_WINNER_CLAIMS_ENABLED":"false"}):
+                await cog.confirm_payout(interaction(56, [staff_role]), 123)
                 self.assertIsNone(w.payout_row(123))
             channel.send.assert_not_awaited()
             native.archive_reward_claim.assert_not_awaited()
@@ -441,3 +445,13 @@ class PayoutArchiveRegressionTests(unittest.IsolatedAsyncioTestCase):
             await cog.confirm_payout(interaction(57, [staff_role]), 123)
             self.assertEqual(native.archive_reward_claim.await_count, 2)
             self.assertEqual(channel.send.await_count, 1)
+
+
+class WorkflowSwitchTests(unittest.TestCase):
+    def test_diagnostics_report_only_boolean_switches(self):
+        with patch.dict(os.environ, {"WOM_WINNER_CLAIMS_ENABLED":"true","WOM_WINNER_CLAIMS_WRITE":"false","WOM_API_KEY":"example-secret"}, clear=True):
+            flags=w.workflow_flags()
+            self.assertTrue(flags["WOM_WINNER_CLAIMS_ENABLED"])
+            self.assertFalse(flags["WOM_WINNER_CLAIMS_WRITE"])
+            self.assertTrue(all(type(value) is bool for value in flags.values()))
+            self.assertNotIn("WOM_API_KEY",flags)
