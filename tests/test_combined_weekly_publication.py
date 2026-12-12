@@ -6,6 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from cogs import weekly_prize_claims as w
+from event_mentions import EVENTS_ROLE_ID
 
 
 class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
@@ -21,9 +22,12 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.rows=[{"kind":kind,"end_at":end.isoformat()} for kind in ("BOTW","ROTW")]
         self.selections=[{"metric":"nex"},{"metric":"the_fractured_archive"}]
         self.created={"BOTW":123,"ROTW":456}
+        self.role=SimpleNamespace(id=EVENTS_ROLE_ID,mention=f"<@&{EVENTS_ROLE_ID}>",mentionable=False)
         self.events=[]
         self.posts=[]
         self.guild=SimpleNamespace(id=w.GUILD,icon=None,fetch_scheduled_events=AsyncMock(side_effect=lambda:list(self.events)))
+        self.guild.me=object()
+        self.guild.get_role=lambda rid:self.role if rid==EVENTS_ROLE_ID else None
         async def create(**kwargs):
             event=SimpleNamespace(id=111,creator_id=77,**kwargs)
             self.events.append(event)
@@ -39,6 +43,9 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
             return post
         self.channel=SimpleNamespace(history=history,send=AsyncMock(side_effect=send),
             fetch_message=AsyncMock(side_effect=lambda mid:next(m for m in self.posts if m.id==mid)))
+        self.channel.id=w.EVENTS_CHANNEL_ID
+        self.channel.guild=self.guild
+        self.channel.permissions_for=lambda member:SimpleNamespace(mention_everyone=True)
         self.cog=w.WeeklyPrizeClaims(SimpleNamespace(user=SimpleNamespace(id=77)))
         self.cog.events_channel=AsyncMock(return_value=self.channel)
 
@@ -51,6 +58,9 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         await self.publish()
         self.guild.create_scheduled_event.assert_awaited_once()
         self.channel.send.assert_awaited_once()
+        kwargs=self.channel.send.await_args.kwargs
+        self.assertEqual(kwargs['content'],self.role.mention)
+        self.assertEqual(kwargs['allowed_mentions'].to_dict(),{'roles':[EVENTS_ROLE_ID],'parse':[]})
         self.assertEqual(self.events[0].name,"BOTW & ROTW")
         self.assertEqual(self.events[0].location,"Gielinor")
         self.assertEqual(len(self.posts[0].embeds[0].fields),2)

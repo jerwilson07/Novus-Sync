@@ -57,7 +57,7 @@ class EventTests(unittest.IsolatedAsyncioTestCase):
                     return posts[0]
             channel=Channel()
             guild=SimpleNamespace(id=e.GUILD,me=object(),
-                fetch_channel=AsyncMock(return_value=channel))
+                fetch_channel=AsyncMock(return_value=channel),get_role=lambda rid:None)
             bot=SimpleNamespace(user=SimpleNamespace(id=77))
             with patch.object(e.discord,"TextChannel",Channel):
                 await e.announce(bot,guild,db,event)

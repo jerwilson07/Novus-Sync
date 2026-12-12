@@ -4,6 +4,7 @@ import logging
 import sqlite3
 from zoneinfo import ZoneInfo
 import discord
+from event_mentions import event_announcement_mentions
 
 log = logging.getLogger(__name__)
 GUILD = 1532817291048124466
@@ -110,7 +111,7 @@ async def announce(bot,guild,database,event):
                 return
             card=discord.Embed(title=TITLE,color=0xEAC17B,
                 description=f"{DESCRIPTION}\n\n**When:** <t:{int(START.timestamp())}:F>\n**Where:** {LOCATION}\n[View Event / Interested]({url})")
-            sent=await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+            sent=await channel.send(embed=card,**event_announcement_mentions(guild,channel))
             message=await channel.fetch_message(sent.id)
             if message.author.id!=bot.user.id or not linked(message):
                 raise ValueError("GM announcement readback mismatch")

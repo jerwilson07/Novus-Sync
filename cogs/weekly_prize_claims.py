@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 import discord
+from event_mentions import event_announcement_mentions
 from discord.ext import commands, tasks
 from common import has_novus_member_role
 from novus_roles import STAFF_IDS, ROLE_IDS
@@ -815,7 +816,7 @@ class WeeklyPrizeClaims(commands.Cog):
             icon=getattr(getattr(guild,"icon",None),"url",None)
             if icon:
                 card.set_thumbnail(url=str(icon))
-            sent=await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+            sent=await channel.send(embed=card,**event_announcement_mentions(guild,channel))
             message=await channel.fetch_message(sent.id)
             verify_post(message,event.id)
         record("post",message.id)
