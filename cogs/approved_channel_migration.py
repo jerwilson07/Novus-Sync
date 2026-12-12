@@ -9,7 +9,7 @@ GUILD = 1532817291048124466
 TARGETS = {
     1534250518107390067: ("osrs-news", "osrs-updates", "📰│osrs-updates"),
     1537889319220551753: ("join-novus", "join-novus", "📝│join-novus"),
-    1541481139204784208: ("events", "events", "📅│events"),
+    1541481139204784208: ("events", "events", "📆│events"),
 }
 
 class ApprovedChannelMigration(commands.Cog):
