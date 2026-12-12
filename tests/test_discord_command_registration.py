@@ -51,3 +51,12 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class RetiredStartupFeaturesTests(unittest.TestCase):
+    def test_retired_dashboard_and_completed_channel_rename_not_shipped(self):
+        root=Path(__file__).resolve().parents[1]
+        for name in ("cogs/api_cog.py","cogs/approved_channel_migration.py","nginx/nginx.conf"):
+            self.assertFalse((root/name).exists(),name)
+        self.assertNotIn("  nginx:",(root/"docker-compose.yml").read_text())
+        self.assertNotIn('"cogs.api_cog"',(root/"main.py").read_text())

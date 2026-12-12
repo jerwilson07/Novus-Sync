@@ -1454,21 +1454,6 @@ class WOMBot(
             aiohttp.ClientSession()
         )
 
-        # Load api_cog first. In Novus Sync this cog is a
-        # lightweight placeholder because the original
-        # Flask/Gunicorn dashboard is disabled.
-        try:
-            await self.load_extension(
-                "cogs.api_cog"
-            )
-
-            logger.info(
-                "Loaded cog: api_cog"
-            )
-
-        except Exception:
-            logger.exception("Failed to load cog api_cog")
-
         for filename in os.listdir(
             COGS_DIR
         ):
@@ -1477,7 +1462,8 @@ class WOMBot(
                     ".py"
                 )
                 and filename != "__init__.py"
-                and filename != "api_cog.py"
+                # Do not load completed startup migrations or retired dashboard code if restored.
+                and filename not in {"api_cog.py", "approved_channel_migration.py"}
                 # Historical harnesses are retired; do not load if accidentally restored.
                 and filename not in {"winner_test_claims.py", "winner_test_cog.py"}
                 # Imported by trial_progress_cog; not a standalone Discord cog.
