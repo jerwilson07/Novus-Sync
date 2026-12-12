@@ -858,13 +858,15 @@ class NativeTicketCog(commands.Cog):
                     raise ValueError("Ambiguous native staff roster")
                 message=matches[0] if matches else None
                 sections=[]
+                listed=set()
                 for name,icon_id in (("founder",1534758826199355483),("council",1534759015052083310),
                         ("moderator",1534759333881970839),("trial moderator",1534759524475474155)):
                     role=guild.get_role(ROLE_IDS[name])
                     if role is None:
                         raise ValueError("Staff role unavailable")
                     emoji=guild.get_emoji(icon_id)
-                    members=sorted((m for m in role.members if not m.bot),key=lambda m:m.id)
+                    members=sorted((m for m in role.members if not m.bot and m.id not in listed),key=lambda m:m.id)
+                    listed.update(m.id for m in members)
                     header=role.mention+(" "+str(emoji) if emoji else "")
                     sections.append(header+"\n"+("\n".join(m.mention for m in members) or "*Vacant*"))
                 description="\n\n".join(sections)
