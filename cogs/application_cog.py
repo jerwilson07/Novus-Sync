@@ -3192,7 +3192,7 @@ class ApplicationCog(commands.Cog):
             guild=self.bot.get_guild(GUILD)
             if not guild:return
             hub=guild.get_channel(TRIAL_HUB_ID)
-            if not isinstance(hub,discord.TextChannel) or hub.name!="trial-member-hub":return
+            if not isinstance(hub,discord.TextChannel) or hub.id!=TRIAL_HUB_ID or hub.guild.id!=GUILD:return
             with closing(db()) as conn,conn:
                 conn.execute("""INSERT OR IGNORE INTO trial_graduation_hub_delivery
                     (episode_id,applicant_id,approved_at)

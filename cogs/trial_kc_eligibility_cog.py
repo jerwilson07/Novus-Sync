@@ -607,7 +607,7 @@ class TrialKCEligibilityCog(commands.Cog):
             return
         did=owner[0]
         hub=guild.get_channel(HUB)
-        if not isinstance(hub,discord.TextChannel) or hub.name!="trial-member-hub":
+        if not isinstance(hub,discord.TextChannel) or hub.id!=HUB or hub.guild.id!=GUILD:
             return
         deadline=dt.datetime.fromisoformat(done[5])
         msg=await hub.fetch_message(hub_notice[0])
@@ -705,7 +705,7 @@ class TrialKCEligibilityCog(commands.Cog):
         if not hub_notice:
             progress_cog=self.bot.get_cog("TrialProgressCog")
             hub=guild.get_channel(HUB)
-            if progress_cog and isinstance(hub,discord.TextChannel) and hub.name=="trial-member-hub":
+            if progress_cog and isinstance(hub,discord.TextChannel) and hub.id==HUB and hub.guild.id==GUILD:
                 mark_dirty()
                 if await progress_cog.publish(force=True):
                     content=rpp_pathway_notice(member.id,deadline)
@@ -890,7 +890,7 @@ class TrialKCEligibilityCog(commands.Cog):
         if not guild or not rp or not guild.me:
             return
         hub = guild.get_channel(HUB)
-        if not isinstance(hub,discord.TextChannel) or hub.name != "trial-member-hub":
+        if not isinstance(hub,discord.TextChannel) or hub.id!=HUB or hub.guild.id!=GUILD:
             return
         perms = hub.permissions_for(guild.me)
         if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
@@ -1054,7 +1054,7 @@ class TrialKCEligibilityCog(commands.Cog):
         if not guild:
             return
         channel = guild.get_channel(HUB)
-        if not isinstance(channel,discord.TextChannel) or channel.name != "trial-member-hub" or guild.me is None:
+        if not isinstance(channel,discord.TextChannel) or channel.id!=HUB or channel.guild.id!=GUILD or guild.me is None:
             return
         permissions = channel.permissions_for(guild.me)
         if not (permissions.view_channel and permissions.send_messages and permissions.embed_links and permissions.read_message_history):
@@ -1096,7 +1096,7 @@ class TrialKCEligibilityCog(commands.Cog):
         if getattr(self,"_staff_schedule_revised",False):
             return
         channel=guild.get_channel(1532835276567613531)
-        if not isinstance(channel,discord.TextChannel) or channel.name!="mod-chat" or not guild.me:
+        if not isinstance(channel,discord.TextChannel) or channel.id!=1532835276567613531 or channel.guild.id!=GUILD or not guild.me:
             return
         if channel.permissions_for(guild.default_role).view_channel:
             return

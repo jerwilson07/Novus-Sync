@@ -247,7 +247,7 @@ class VerifyCog(commands.Cog):
         """Update only the requested approval card, without touching roles."""
         guild = self.bot.get_guild(NOVUS_GUILD_ID)
         channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID) if guild else None
-        if not isinstance(channel, discord.TextChannel) or channel.name != "mod-chat":
+        if not isinstance(channel, discord.TextChannel) or channel.id != NOVUS_MOD_CHAT_CHANNEL_ID or channel.guild.id != NOVUS_GUILD_ID or channel.permissions_for(guild.default_role).view_channel:
             return
         message = await channel.fetch_message(1577027921749475585)
         if message.author.id != self.bot.user.id or len(message.embeds) != 1:

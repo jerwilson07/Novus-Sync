@@ -485,7 +485,7 @@ class TrialProgressCog(commands.Cog):
             if not guild or not tc or not guild.me:
                 return
             hub=guild.get_channel(HUB)
-            if not isinstance(hub,discord.TextChannel) or hub.name!="trial-member-hub":
+            if not isinstance(hub,discord.TextChannel) or hub.id!=HUB or hub.guild.id!=GUILD:
                 return
             perms=hub.permissions_for(guild.me)
             if not (perms.send_messages and perms.read_message_history):
