@@ -35,3 +35,14 @@ class WeeklySyncIssueTests(unittest.TestCase):
         other="- <@1> - WOM tenure rank is not mapped"
         self.assertEqual(deduplicate_skipped_link_issues([duplicate,distinct,other],
             ["- <@1>: no linked RSN is currently active in Novus"]),[distinct,other])
+
+
+class LegacyWomReminderTests(unittest.TestCase):
+    def test_novus_excluded_from_role_inactivity_reminder(self):
+        import ast
+        from pathlib import Path
+        source=(Path(__file__).resolve().parents[1]/"cogs"/"tasks_cog.py").read_text()
+        node=next(n for n in ast.walk(ast.parse(source)) if isinstance(n,ast.AsyncFunctionDef) and n.name=="check_reminders")
+        query=next(n for n in ast.walk(node) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=="execute" and n.args and isinstance(n.args[0],ast.Constant) and "reminder_interval_days" in str(n.args[0].value))
+        self.assertIn("AND guild_id != ?",query.args[0].value)
+        self.assertEqual(ast.unparse(query.args[1]),"(NOVUS_GUILD_ID,)")

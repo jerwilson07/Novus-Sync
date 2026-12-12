@@ -7454,9 +7454,14 @@ class TasksCog(commands.Cog):
             WHERE group_id IS NOT NULL
             AND reminder_interval_days > 0
             AND inactive_since IS NULL
-            """
+            AND guild_id != ?
+            """,
+            (NOVUS_GUILD_ID,)
         )
 
+        # last_change_timestamp measures Discord role changes, not WOM clan
+        # synchronization freshness. Novus uses its verified daily roster audit
+        # instead of this legacy inactivity reminder.
         guilds_to_check = c.fetchall()
 
         now = datetime.datetime.now()
