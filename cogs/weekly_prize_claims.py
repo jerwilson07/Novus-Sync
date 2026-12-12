@@ -700,72 +700,126 @@ class WeeklyPrizeClaims(commands.Cog):
         return created
 
     async def publish_next_week(self, guild, rows, selections, created, now):
+        """Publish one paired event and one paired announcement, never a split duplicate."""
         if not flag("WOM_WEEKLY_PUBLICATION_ENABLED") or set(created) != {"BOTW","ROTW"}:
             return
+        if guild.id != GUILD or len(rows)!=2 or len(selections)!=2 or {r["kind"] for r in rows} != {"BOTW","ROTW"}:
+            raise ValueError("Invalid weekly competition pair")
+        if not all(selection_confirmed(s) for s in selections):
+            return
         end = parse_time(rows[0]["end_at"])
+        if parse_time(rows[1]["end_at"]) != end:
+            raise ValueError("Competition end times differ")
         start, finish = next_competition_window(end)
         if not selection_deadline(end)+dt.timedelta(hours=1) <= now < start:
             return
+        ids = (created["BOTW"],created["ROTW"])
+        if any(type(cid) is not int or cid<=0 for cid in ids) or ids[0]==ids[1]:
+            raise ValueError("Invalid WOM competition IDs")
+        metrics = {row["kind"]:selected["metric"] for row,selected in zip(rows,selections)}
         channel = await self.events_channel(guild)
-        for row, selected in zip(rows,selections):
-            cid = created[row["kind"]]
-            url = f"{BASE}{cid}"
-            label = "Boss of the Week" if row["kind"] == "BOTW" else "Raid of the Week"
-            activity = selected["metric"].replace("_"," ").title()
-            title = f"{label} | {activity}"
-            events = await guild.fetch_scheduled_events()
-            matches = [e for e in events if getattr(e,"location",None)==url or url in (e.description or "").split()]
-            if len(matches)>1:
-                raise ValueError("Duplicate Discord competition events; staff review")
-            with sqlite3.connect(DB,timeout=15) as c:
-                previous = c.execute("SELECT object_id FROM weekly_publication WHERE wom_id=? AND stage='event'",(cid,)).fetchone()
-            if matches:
-                event = matches[0]
-                if event.start_time != start or event.end_time != finish:
-                    raise ValueError("Discord competition dates conflict; staff review")
-            elif previous:
-                log.warning("Weekly Discord event reserved but missing wom=%s; staff review",cid)
-                continue
-            else:
-                if any(e.name==title and e.start_time==start for e in events):
-                    raise ValueError("Existing unlinked Discord competition event; staff review")
-                with sqlite3.connect(DB,timeout=15) as c:
-                    reserved=c.execute("INSERT OR IGNORE INTO weekly_publication(wom_id,stage) VALUES (?,'event')",(cid,)).rowcount
-                if not reserved:
-                    continue
-                event=await guild.create_scheduled_event(name=title,start_time=start,end_time=finish,
-                    entity_type=discord.EntityType.external,privacy_level=discord.PrivacyLevel.guild_only,
-                    location=url,description=f"Compete with Novus on Wise Old Man.\n{url}")
-            with sqlite3.connect(DB,timeout=15) as c:
-                c.execute("INSERT INTO weekly_publication VALUES (?,'event',?) ON CONFLICT(wom_id,stage) DO UPDATE SET object_id=excluded.object_id",(cid,event.id))
-                previous=c.execute("SELECT object_id FROM weekly_publication WHERE wom_id=? AND stage='post'",(cid,)).fetchone()
-            if previous and previous[0]:
-                continue
-            existing=[]
-            async for message in channel.history(limit=None,after=selection_deadline(end)-dt.timedelta(days=2)):
-                if any(e.url==url or url in (e.description or "") or any(url in field.value for field in e.fields) for e in message.embeds) or url in message.content:
-                    existing.append(message)
-            if existing:
-                if len(existing)!=1:
-                    raise ValueError("Multiple Discord announcements for WOM competition; staff review")
-                message=existing[0]
-            elif previous:
-                log.warning("Weekly announcement reserved but missing wom=%s; staff review",cid)
-                continue
-            else:
-                with sqlite3.connect(DB,timeout=15) as c:
-                    reserved=c.execute("INSERT OR IGNORE INTO weekly_publication(wom_id,stage) VALUES (?,'post')",(cid,)).rowcount
-                if not reserved:
-                    continue
-                card=discord.Embed(title=title,url=url,color=0x00A8E1,
-                    description=f"**Start:** <t:{int(start.timestamp())}:F>\n**End:** <t:{int(finish.timestamp())}:F>\n[WOM competition]({url})\n[Discord event](https://discord.com/events/{guild.id}/{event.id})")
-                icon=getattr(getattr(guild,"icon",None),"url",None)
-                if icon:
-                    card.set_thumbnail(url=str(icon))
-                message=await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
-            with sqlite3.connect(DB,timeout=15) as c:
-                c.execute("INSERT INTO weekly_publication VALUES (?,'post',?) ON CONFLICT(wom_id,stage) DO UPDATE SET object_id=excluded.object_id",(cid,message.id))
-            log.info("Weekly Discord publication verified wom=%s event=%s message=%s",cid,event.id,message.id)
+        bot_id = self.bot.user.id
+        urls = tuple(f"{BASE}{cid}" for cid in ids)
+        title = "BOTW & ROTW"
+
+        def reserve(stage):
+            # Reuse the existing per-competition ledger, atomically reserving
+            # BOTH IDs. Any legacy split or uncertain write blocks a new send.
+            with sqlite3.connect(DB,timeout=15) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                previous=conn.execute("SELECT wom_id,object_id FROM weekly_publication WHERE wom_id IN (?,?) AND stage=?",(*ids,stage)).fetchall()
+                if previous:
+                    return False
+                conn.executemany("INSERT INTO weekly_publication(wom_id,stage) VALUES (?,?)",[(cid,stage) for cid in ids])
+                return True
+
+        def record(stage, object_id):
+            with sqlite3.connect(DB,timeout=15) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                previous=conn.execute("SELECT object_id FROM weekly_publication WHERE wom_id IN (?,?) AND stage=?",(*ids,stage)).fetchall()
+                if any(row[0] is not None and row[0]!=object_id for row in previous):
+                    raise ValueError("Conflicting prior weekly publication; staff review")
+                conn.executemany("INSERT INTO weekly_publication VALUES (?,?,?) ON CONFLICT(wom_id,stage) DO UPDATE SET object_id=excluded.object_id",[(cid,stage,object_id) for cid in ids])
+
+        def references(text):
+            return {int(value) for value in re.findall(r"https://wiseoldman\.net/competitions/([0-9]+)(?![0-9])",text or "")} & set(ids)
+
+        def event_refs(event):
+            return references(f"{getattr(event,'location','')}\n{event.description or ''}")
+
+        def post_refs(message):
+            parts=[message.content or ""]
+            for embed in message.embeds:
+                parts.extend([embed.url or "",embed.description or ""])
+                parts.extend(field.value for field in embed.fields)
+            return references("\n".join(parts))
+
+        def verify_event(event):
+            if (event_refs(event)!=set(ids) or event.start_time!=start
+                    or event.end_time!=finish or event.name!=title):
+                raise ValueError("Existing weekly event is split or conflicts; staff review")
+
+        def verify_post(message,event_id):
+            if (message.author.id!=bot_id or getattr(message,"webhook_id",None)
+                    or post_refs(message)!=set(ids)
+                    or len(message.embeds)!=1 or message.embeds[0].title!=title
+                    or f"https://discord.com/events/{guild.id}/{event_id}" not in (message.embeds[0].description or "")):
+                raise ValueError("Existing weekly announcement is split or conflicts; staff review")
+
+        events=await guild.fetch_scheduled_events()
+        matching=[event for event in events if event_refs(event)]
+        # Never publish alongside an unlinked/manual weekly event in the
+        # same time window. Staff can reconcile it without automatic deletion.
+        if any(not event_refs(e) and e.start_time<finish and e.end_time and e.end_time>start
+               and re.search(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b",e.name,re.I) for e in events):
+            raise ValueError("Unlinked weekly event already exists; staff review")
+        if len(matching)>1:
+            raise ValueError("Multiple weekly events already exist; staff review")
+        # Check posts before creating anything, including split legacy posts.
+        posts=[]
+        async for message in channel.history(limit=None,after=selection_deadline(end)-dt.timedelta(days=2)):
+            if post_refs(message):
+                posts.append(message)
+        if len(posts)>1 or (posts and (post_refs(posts[0])!=set(ids) or posts[0].author.id!=bot_id)):
+            raise ValueError("Conflicting weekly announcements; staff review")
+        if matching:
+            event=matching[0]
+            verify_event(event)
+        else:
+            if posts:
+                raise ValueError("Existing weekly announcement without verified event; staff review")
+            if not reserve("event"):
+                log.warning("Combined weekly event reserved but missing boss=%s raid=%s; staff review",*ids)
+                return
+            description=f"**Boss of the Week:** {metrics['BOTW'].replace('_',' ').title()}\n{urls[0]}\n\n**Raid of the Week:** {metrics['ROTW'].replace('_',' ').title()}\n{urls[1]}"
+            sent=await guild.create_scheduled_event(name=title,start_time=start,end_time=finish,
+                entity_type=discord.EntityType.external,privacy_level=discord.PrivacyLevel.guild_only,
+                location="Gielinor",description=description)
+            event=await guild.fetch_scheduled_event(sent.id)
+            verify_event(event)
+            if event.creator_id!=bot_id:
+                raise ValueError("Created weekly event author mismatch")
+        record("event",event.id)
+        if posts:
+            message=posts[0]
+            verify_post(message,event.id)
+        else:
+            if not reserve("post"):
+                log.warning("Combined weekly announcement reserved but missing boss=%s raid=%s; staff review",*ids)
+                return
+            card=discord.Embed(title=title,color=0x00A8E1,
+                description=f"**Start:** <t:{int(start.timestamp())}:F>\n**End:** <t:{int(finish.timestamp())}:F>\n[Discord event](https://discord.com/events/{guild.id}/{event.id})")
+            for category,url in zip(("BOTW","ROTW"),urls):
+                card.add_field(name="Boss of the Week" if category=="BOTW" else "Raid of the Week",
+                    value=f"[{metrics[category].replace('_',' ').title()}]({url})",inline=False)
+            icon=getattr(getattr(guild,"icon",None),"url",None)
+            if icon:
+                card.set_thumbnail(url=str(icon))
+            sent=await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+            message=await channel.fetch_message(sent.id)
+            verify_post(message,event.id)
+        record("post",message.id)
+        log.info("Combined weekly Discord publication verified boss=%s raid=%s event=%s message=%s",*ids,event.id,message.id)
 
     async def combined_selection_handoffs(self, guild, now):
         # The caller holds the shared interaction/scan lock. Keep uncertain

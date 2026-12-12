@@ -1,0 +1,76 @@
+"""Regression coverage for one paired weekly event and announcement."""
+import datetime as dt
+import os
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+from cogs import weekly_prize_claims as w
+
+
+class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.enterContext(patch.object(w,"DB",os.path.join(self.temp.name,"test.db")))
+        self.enterContext(patch.dict(os.environ,{"WOM_WEEKLY_PUBLICATION_ENABLED":"true"}))
+        self.enterContext(patch.object(w,"selection_confirmed",return_value=True))
+        w.initialize()
+        end=w.parse_time("2026-12-11T20:00:00Z")
+        self.now=w.selection_deadline(end)+dt.timedelta(hours=1)
+        self.rows=[{"kind":kind,"end_at":end.isoformat()} for kind in ("BOTW","ROTW")]
+        self.selections=[{"metric":"nex"},{"metric":"the_fractured_archive"}]
+        self.created={"BOTW":123,"ROTW":456}
+        self.events=[]
+        self.posts=[]
+        self.guild=SimpleNamespace(id=w.GUILD,icon=None,fetch_scheduled_events=AsyncMock(side_effect=lambda:list(self.events)))
+        async def create(**kwargs):
+            event=SimpleNamespace(id=111,creator_id=77,**kwargs)
+            self.events.append(event)
+            return event
+        self.guild.create_scheduled_event=AsyncMock(side_effect=create)
+        self.guild.fetch_scheduled_event=AsyncMock(side_effect=lambda mid:next(e for e in self.events if e.id==mid))
+        async def history(**kwargs):
+            for post in self.posts:
+                yield post
+        async def send(**kwargs):
+            post=SimpleNamespace(id=222,author=SimpleNamespace(id=77),webhook_id=None,content="",embeds=[kwargs["embed"]])
+            self.posts.append(post)
+            return post
+        self.channel=SimpleNamespace(history=history,send=AsyncMock(side_effect=send),
+            fetch_message=AsyncMock(side_effect=lambda mid:next(m for m in self.posts if m.id==mid)))
+        self.cog=w.WeeklyPrizeClaims(SimpleNamespace(user=SimpleNamespace(id=77)))
+        self.cog.events_channel=AsyncMock(return_value=self.channel)
+
+    async def publish(self):
+        await self.cog.publish_next_week(self.guild,self.rows,self.selections,self.created,self.now)
+
+    async def test_pair_publishes_once_and_survives_restart(self):
+        await self.publish()
+        w.initialize()
+        await self.publish()
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(self.events[0].name,"BOTW & ROTW")
+        self.assertEqual(self.events[0].location,"Gielinor")
+        self.assertEqual(len(self.posts[0].embeds[0].fields),2)
+        with w.sqlite3.connect(w.DB) as conn:
+            self.assertEqual(conn.execute("SELECT wom_id,stage,object_id FROM weekly_publication ORDER BY wom_id,stage").fetchall(),
+                [(123,"event",111),(123,"post",222),(456,"event",111),(456,"post",222)])
+
+    async def test_legacy_split_event_blocks_all_new_publication(self):
+        start,finish=w.next_competition_window(w.parse_time(self.rows[0]["end_at"]))
+        self.events.append(SimpleNamespace(id=12,name="Boss of the Week",start_time=start,end_time=finish,
+            location=w.BASE+"123",description=""))
+        with self.assertRaises(ValueError):
+            await self.publish()
+        self.guild.create_scheduled_event.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+
+    async def test_uncertain_event_creation_not_retried(self):
+        self.guild.create_scheduled_event.side_effect=RuntimeError("uncertain")
+        with self.assertRaises(RuntimeError):
+            await self.publish()
+        await self.publish()
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.channel.send.assert_not_awaited()
