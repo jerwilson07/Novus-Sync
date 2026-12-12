@@ -114,3 +114,27 @@ class RosterExportTests(unittest.TestCase):
             self.assertEqual(read_link_snapshot(path,GUILD_ID),{1:{"primary":[{"rsn":"Main","wom_id":"42"}],"alternates":[{"rsn":"Alt","wom_id":"43"}]}})
             with self.assertRaises(sqlite3.OperationalError):
                 read_link_snapshot(Path(tmp)/"missing.db",GUILD_ID)
+
+
+class ChannelCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unknown_channel_type_does_not_abort_export(self):
+        from unittest.mock import AsyncMock, patch
+        from cogs import server_export_cog as export
+        raw = [{"id":"123","type":0},{"id":"456","type":20,"name":"private unknown"}]
+        http = SimpleNamespace(get_all_guild_channels=AsyncMock(return_value=raw))
+        guild = SimpleNamespace(id=GUILD_ID,_state=SimpleNamespace(http=http),
+            fetch_channels=AsyncMock(side_effect=export.discord.InvalidData("Unknown channel type 20")))
+        def factory(**kwargs):
+            return SimpleNamespace(id=int(kwargs["data"]["id"]))
+        with patch("discord.channel._guild_channel_factory", side_effect=lambda typ: (factory if typ==0 else None,typ)):
+            channels, unsupported = await export.fetch_export_channels(guild)
+        self.assertEqual([ch.id for ch in channels],[123])
+        self.assertEqual(unsupported,{"20":1})
+        http.get_all_guild_channels.assert_awaited_once_with(GUILD_ID)
+
+    async def test_normal_inventory_uses_public_api(self):
+        from unittest.mock import AsyncMock
+        from cogs.server_export_cog import fetch_export_channels
+        channel=object()
+        guild=SimpleNamespace(fetch_channels=AsyncMock(return_value=[channel]))
+        self.assertEqual(await fetch_export_channels(guild),([channel],{}))

@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from datetime import datetime, timezone
@@ -176,9 +177,36 @@ def permission_summary(permissions):
     return {name: bool(getattr(permissions, name, False)) for name in AUDIT_PERMISSIONS}
 
 
+async def fetch_export_channels(guild):
+    """Retain supported channels even if Discord introduces an unknown type."""
+    try:
+        return await guild.fetch_channels(), {}
+    except discord.InvalidData:
+        # The public API converts the entire response at once. Reuse its
+        # channel factory on the fresh raw inventory, not stale cached channels.
+        from discord.channel import _guild_channel_factory
+        raw = await guild._state.http.get_all_guild_channels(guild.id)
+        channels = []
+        unsupported = Counter()
+        seen = set()
+        for item in raw:
+            ident = int(item["id"])
+            if ident in seen:
+                raise ValueError("Duplicate channel in fresh inventory")
+            seen.add(ident)
+            factory, _ = _guild_channel_factory(item["type"])
+            if factory is None:
+                # Do not export private names, IDs or permissions whose
+                # visibility cannot be checked by the library.
+                unsupported[str(item["type"])] += 1
+                continue
+            channels.append(factory(guild=guild, state=guild._state, data=item))
+        return channels, dict(unsupported)
+
+
 async def build_permission_audit(guild, requester, bot_member):
-    """One complete configuration export from a fresh channel inventory."""
-    channels = await guild.fetch_channels()
+    """Fresh channel inventory, explicitly accounting for unsupported types."""
+    channels, unsupported = await fetch_export_channels(guild)
     data = build_export(guild, requester, bot_member, channels)
     records = {record["id"]: record for record in data["channels"]}
     targets = {key: [c for c in channels if c.id == cid]
@@ -235,8 +263,10 @@ async def build_permission_audit(guild, requester, bot_member):
         for key, matches in targets.items()
     }
     data["channel_inventory"] = {
-        "fetched": len(channels), "exported": len(records),
+        "fetched": len(channels) + sum(unsupported.values()), "exported": len(records),
         "not_visible_to_both": len(channels) - len(records),
+        "unsupported_channel_types": unsupported,
+        "unsupported_count": sum(unsupported.values()),
     }
     return data
 
@@ -289,6 +319,9 @@ class ServerExportCog(commands.Cog):
             f"Events role: {coverage['with_events']}/{coverage['total']} Members and Trials\n"
             "Council only. Includes member roles, linked RSNs and explicit permission overrides; keep private."
         )
+        omitted = data["channel_inventory"]["unsupported_count"]
+        if omitted:
+            summary += f"\n{omitted} unsupported channel(s) omitted; member roster unaffected."
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
         if len(payload) > guild.filesize_limit:
             # Do not silently truncate or send private data elsewhere.
