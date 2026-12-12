@@ -4,6 +4,11 @@ import datetime
 import logging
 import re
 import sqlite3
+import io
+import os
+from urllib.parse import urlsplit
+
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import discord
 from novus_logging import check, notice, _dismiss_private, start_logged_task
@@ -343,6 +348,130 @@ class VerifyCog(commands.Cog):
         if self.restore_task is not None:
             self.restore_task.cancel()
 
+    async def migrate_welcome_panel(self,channel,message):
+        """Reuse the existing verification message and original legacy artwork."""
+        titles=[e.title or "" for e in message.embeds]
+        ready=(len(titles)==3 and titles[1]=="NOVUS | Welcome" and "NOVUS | RSN Verification" in titles[2])
+        if not ready:
+            from cogs.native_ticket_cog import fetch_embedded_artwork
+            legacy=[]
+            async for candidate in channel.history(limit=100):
+                if candidate.author.id not in (1565513296889516072,159985870458322944) or candidate.webhook_id:
+                    continue
+                embeds=list(candidate.embeds)
+                welcome=[e for e in embeds if e.title=="NOVUS | Welcome"]
+                verify=[e for e in embeds if "NOVUS | RSN Verification" in (e.title or "")]
+                banner=[e for e in embeds if not e.title and e.image and e.image.url]
+                if len(welcome)==len(verify)==len(banner)==1:
+                    legacy.append((banner[0],welcome[0],verify[0]))
+            if len(legacy)!=1:
+                raise ValueError("Original welcome artwork source not uniquely identified")
+            banner,welcome,verify=[e.copy() for e in legacy[0]]
+            files=[]
+            for index,embed in enumerate((banner,verify)):
+                url=str(embed.image.url or "")
+                parsed=urlsplit(url)
+                if (parsed.scheme=="https" and parsed.netloc in ("cdn.discordapp.com","media.discordapp.net")
+                        and re.fullmatch(r"/attachments/[0-9]+/[0-9]+/[^/]+",parsed.path)):
+                    data=await fetch_embedded_artwork(url,8*1024*1024)
+                    if data[:6] in (b"GIF87a",b"GIF89a"):
+                        ext="gif"
+                    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+                        ext="png"
+                    elif data.startswith(b"\xff\xd8\xff"):
+                        ext="jpg"
+                    elif data.startswith(b"RIFF") and data[8:12]==b"WEBP":
+                        ext="webp"
+                    else:
+                        raise ValueError("Unsupported original welcome artwork")
+                    filename=f"novus-welcome-{index}.{ext}"
+                    files.append(discord.File(io.BytesIO(data),filename=filename))
+                    embed.set_image(url="attachment://"+filename)
+                elif url=="https://raw.githubusercontent.com/jerwilson07/Novus-PB-Board/main/assets/novus_pb_banner.gif":
+                    # Existing approved, durable repository asset.
+                    pass
+                else:
+                    raise ValueError("Original welcome artwork URL is not a verified source")
+            for embed in (banner,welcome,verify):
+                embed.colour=discord.Colour(0x00A8E1)
+            # Keep the same persistent custom ID and original message ID.
+            await message.edit(content=None,embeds=[banner,welcome,verify],attachments=files,
+                view=VerifyView(self),allowed_mentions=discord.AllowedMentions.none())
+            message=await channel.fetch_message(message.id)
+            if (len(message.embeds)!=3 or message.embeds[1].title!="NOVUS | Welcome"
+                    or "NOVUS | RSN Verification" not in (message.embeds[2].title or "")
+                    or not message.embeds[0].image.url or not message.embeds[2].image.url
+                    or not any(getattr(c,"custom_id",None)=="novus:verify:rsn:v1" for row in message.components for c in row.children)):
+                raise ValueError("Native welcome verification readback mismatch")
+        # One separate invite after the combined banner/welcome/verification post.
+        invites=[m async for m in channel.history(limit=100) if m.author.id==self.bot.user.id
+                 and not m.webhook_id and len(m.embeds)==1 and m.embeds[0].title=="NOVUS | Server Invite"
+                 and not m.components]
+        if len(invites)>1:
+            raise ValueError("Ambiguous native invite posts")
+        if invites:
+            invite=invites[0]
+        else:
+            invite=await channel.send(embed=discord.Embed(title="NOVUS | Server Invite",
+                description="https://discord.gg/novusosrs",color=0x00A8E1),
+                allowed_mentions=discord.AllowedMentions.none())
+        fresh=await channel.fetch_message(invite.id)
+        if (fresh.author.id!=self.bot.user.id or invite.id<=message.id or len(fresh.embeds)!=1
+                or fresh.embeds[0].title!="NOVUS | Server Invite"):
+            raise ValueError("Native invite identity/order mismatch")
+        logger.info("Native welcome verified panel=%s invite=%s legacy retained",message.id,invite.id)
+
+    @staticmethod
+    def render_welcome_card(avatar_bytes,name,count):
+        image=Image.new("RGB",(900,320),(13,21,34))
+        draw=ImageDraw.Draw(image)
+        draw.rounded_rectangle((10,10,890,310),radius=22,outline="#00A8E1",width=3)
+        draw.rounded_rectangle((20,20,880,300),radius=16,outline="#C5A059",width=1)
+        with Image.open(io.BytesIO(avatar_bytes)) as original:
+            avatar=ImageOps.fit(original.convert("RGB"),(156,156))
+        mask=Image.new("L",(156,156),0)
+        ImageDraw.Draw(mask).ellipse((0,0,155,155),fill=255)
+        draw.ellipse((42,80,210,248),fill="#00A8E1")
+        image.paste(avatar,(48,86),mask)
+        def font(size):
+            try:
+                return ImageFont.truetype("DejaVuSans.ttf",size)
+            except OSError:
+                return ImageFont.load_default(size=size)
+        draw.text((244,52),"N O V U S",font=font(29),fill="#EAC17B")
+        draw.text((244,105),"WELCOME",font=font(24),fill="#00A8E1")
+        label=name[:64]
+        while len(label)>1 and draw.textlength(label,font=font(38))>610:
+            label=label[:-1]
+        if label!=name:
+            label=label.rstrip()+"…"
+        draw.text((244,147),label,font=font(38),fill="#F5F7FA")
+        draw.text((244,209),f"Member #{count:,}",font=font(24),fill="#A9C9FF")
+        result=io.BytesIO()
+        image.save(result,format="PNG")
+        result.seek(0)
+        return result
+
+    @commands.Cog.listener()
+    async def on_member_join(self,member):
+        if (member.guild.id!=NOVUS_GUILD_ID or member.bot
+                or os.environ.get("NOVUS_NATIVE_WELCOME_ENABLED")!="true"):
+            return
+        channel=member.guild.get_channel(1532824813016580266)
+        if not isinstance(channel,discord.TextChannel):
+            logger.warning("Native landing-pad unavailable")
+            return
+        try:
+            data=await member.display_avatar.with_size(256).with_static_format("png").read()
+            count=member.guild.member_count or len(member.guild.members)
+            card=await asyncio.to_thread(self.render_welcome_card,data,member.display_name,count)
+            await channel.send(f"Welcome to **Novus**, {member.mention}!",
+                file=discord.File(card,filename="novus-welcome.png"),
+                allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False))
+            logger.info("Native landing-pad welcome delivered member=%s",member.id)
+        except Exception:
+            logger.exception("Native landing-pad welcome failed member=%s",member.id)
+
     async def ensure_panel(self, force=False):
         # Reuse the same panel across restarts; never delete existing welcome embeds.
         async with self.panel_lock:
@@ -394,7 +523,11 @@ class VerifyCog(commands.Cog):
                         for component in action_row.children
                     ):
                         raise RuntimeError("Saved message is not a verification panel")
-                    async for newer in channel.history(limit=100, after=message, oldest_first=False):
+                    if message.embeds and any("NOVUS | RSN Verification" in (e.title or "") for e in message.embeds):
+                        newer_messages=[]
+                    else:
+                        newer_messages=[m async for m in channel.history(limit=100, after=message, oldest_first=False)]
+                    for newer in newer_messages:
                         if newer.author.id != self.bot.user.id and self.is_welcome_post(newer):
                             old_panel = message
                             message = None
@@ -417,6 +550,10 @@ class VerifyCog(commands.Cog):
                     except discord.NotFound:
                         pass
                 logger.info("Novus verification panel ready: %s/%s", channel.id, message.id)
+                try:
+                    await self.migrate_welcome_panel(channel,message)
+                except Exception:
+                    logger.exception("Native welcome migration withheld; existing verification remains available")
             except Exception:
                 logger.exception("Could not publish Novus verification panel")
             finally:
