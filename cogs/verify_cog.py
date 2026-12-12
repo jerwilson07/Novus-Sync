@@ -99,6 +99,8 @@ class VerifyCog(commands.Cog):
         self.panel_channel_id = None
         self.restore_task = None
         self.restore_generation = 0
+        self.welcome_compass_bytes = None
+        self.welcome_compass_lock = asyncio.Lock()
 
     def lock(self, member):
         return self.locks.setdefault(member.id, asyncio.Lock())
@@ -520,7 +522,31 @@ class VerifyCog(commands.Cog):
         image.paste(avatar,(ax,ay),mask)
         draw=ImageDraw.Draw(image)
         draw.line((194,38,194,172),fill="#655236",width=1)
-        draw.text((224,34),"WELCOME TO NOVUS",font=font(20,serif=True),fill=gold)
+        # Soft colored halo, a restrained shadow, and a raised metallic face.
+        from PIL import ImageFilter
+        def raised_text(position,value,face,top,bottom,glow,anchor="la",radius=3):
+            x,y=position
+            m=Image.new("L",(W,H),0)
+            ImageDraw.Draw(m).text((x,y),value,font=face,anchor=anchor,fill=255)
+            halo=m.filter(ImageFilter.GaussianBlur(radius))
+            image.paste(glow,(0,0,W,H),halo.point(lambda v: int(v*.70)))
+            shadow=Image.new("L",(W,H),0)
+            ImageDraw.Draw(shadow).text((x+1,y+2),value,font=face,anchor=anchor,fill=255)
+            image.paste("#03060b",(0,0,W,H),shadow)
+            rim=Image.new("L",(W,H),0)
+            ImageDraw.Draw(rim).text((x,y-1),value,font=face,anchor=anchor,fill=255)
+            image.paste(top,(0,0,W,H),rim)
+            bounds=m.getbbox()
+            if bounds:
+                gradient=Image.new("RGB",(W,H),top)
+                gd=ImageDraw.Draw(gradient)
+                for py in range(bounds[1],bounds[3]):
+                    t=(py-bounds[1])/max(1,bounds[3]-bounds[1]-1)
+                    gd.line((bounds[0],py,bounds[2],py),
+                            fill=tuple(round(p+(q-p)*t) for p,q in zip(top,bottom)))
+                image.paste(gradient,(0,0),m)
+        raised_text((224,34),"WELCOME TO NOVUS",font(20,serif=True),
+                    (255,235,180),(205,151,73),"#9b6929")
         name_font=font(40,bold=True)
         label=(str(name).strip() or "New member")[:80]
         original_label=label
@@ -528,16 +554,44 @@ class VerifyCog(commands.Cog):
             label=label[:-1]
         if label!=original_label:
             label=label.rstrip()+"…"
-        draw.text((222,98),label,font=name_font,fill="#f1f4f8",anchor="lm")
-        draw.text((224,145),f"Server Member #{count:,}",font=font(22),fill="#aebacb",anchor="lm")
-        cx,cy=785,47
-        draw.ellipse((cx-13,cy-13,cx+13,cy+13),outline=gold,width=1)
-        draw.polygon([(cx,cy-17),(cx+3,cy-3),(cx+17,cy),(cx+3,cy+3),
-                      (cx,cy+17),(cx-3,cy+3),(cx-17,cy),(cx-3,cy-3)],fill="#51baff")
+        raised_text((222,98),label,name_font,(255,255,255),(190,215,240),"#316698",anchor="lm",radius=4)
+        raised_text((224,145),f"Server Member #{count:,}",font(22),(209,225,242),(137,158,183),"#304761",anchor="lm",radius=2)
+        if emblem_bytes:
+            # This is the exact central blue compass from the original Novus banner.
+            with Image.open(io.BytesIO(emblem_bytes)) as source:
+                icon=ImageOps.contain(source.convert("RGBA"),(58,58),Image.Resampling.LANCZOS)
+            image.paste(icon,(785-icon.width//2,47-icon.height//2),icon)
         result=io.BytesIO()
         image.save(result,format="PNG")
         result.seek(0)
         return result
+
+    async def get_welcome_compass(self):
+        async with self.welcome_compass_lock:
+            if self.welcome_compass_bytes is not None:
+                return self.welcome_compass_bytes
+            from cogs.native_ticket_cog import fetch_embedded_artwork
+            import hashlib
+            data=await fetch_embedded_artwork(
+                "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets/novus_pb_banner.gif",2*1024*1024)
+            if hashlib.sha256(data).hexdigest()!="c40c76852a01ae100de9e375b32df29158da90333542a024dcbc701a6105bb6c":
+                raise ValueError("Original Novus compass source hash mismatch")
+            with Image.open(io.BytesIO(data)) as original:
+                if original.size!=(960,540):
+                    raise ValueError("Original Novus compass source dimensions mismatch")
+                icon=original.convert("RGBA").crop((325,193,437,305))
+            # Feather the edge into the navy card, preserving the actual compass.
+            alpha=Image.new("L",icon.size,0)
+            ap=alpha.load()
+            for y in range(icon.height):
+                for x in range(icon.width):
+                    distance=((x-55.5)**2+(y-55.5)**2)**0.5
+                    ap[x,y]=int(255*max(0,min(1,(56-distance)/9)))
+            icon.putalpha(alpha)
+            output=io.BytesIO()
+            icon.save(output,format="PNG")
+            self.welcome_compass_bytes=output.getvalue()
+            return self.welcome_compass_bytes
 
     @commands.Cog.listener()
     async def on_member_join(self,member):
@@ -552,11 +606,10 @@ class VerifyCog(commands.Cog):
             data=await member.display_avatar.with_size(256).with_static_format("png").read()
             count=member.guild.member_count or len(member.guild.members)
             emblem=None
-            if member.guild.icon:
-                try:
-                    emblem=await member.guild.icon.with_size(128).with_static_format("png").read()
-                except discord.HTTPException:
-                    logger.warning("Native welcome emblem unavailable")
+            try:
+                emblem=await self.get_welcome_compass()
+            except Exception:
+                logger.exception("Native welcome compass unavailable; sending welcome without emblem")
             card=await asyncio.to_thread(self.render_welcome_card,data,member.display_name,count,emblem)
             await channel.send(f"Welcome to **Novus**, {member.mention}!",
                 file=discord.File(card,filename="novus-welcome.png"),
