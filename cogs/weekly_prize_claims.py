@@ -276,8 +276,8 @@ def combined_selection_card(rows, selections, icon_url=None):
     card = discord.Embed(title="Next Weekly Competitions", color=0x4CADD0)
     end = parse_time(rows[0]["end_at"]).astimezone(ET)
     friday = end.date() + dt.timedelta(days=(4-end.weekday()) % 7)
-    start = dt.datetime.combine(friday + dt.timedelta(days=3), dt.time(15), tzinfo=ET)
-    finish = dt.datetime.combine(friday + dt.timedelta(days=7), dt.time(15), tzinfo=ET)
+    start = dt.datetime.combine(friday + dt.timedelta(days=3), dt.time(10), tzinfo=ET)
+    finish = dt.datetime.combine(friday + dt.timedelta(days=7), dt.time(14), tzinfo=ET)
     card.description = (f"**Start:** <t:{int(start.timestamp())}:F>\n"
                         f"**End:** <t:{int(finish.timestamp())}:F>\n"
                         f"[Open Novus on WOM](https://wiseoldman.net/groups/{GROUP})")
@@ -553,7 +553,7 @@ class WeeklyPrizeClaims(commands.Cog):
         if not (flag("WOM_WINNER_CLAIMS_WRITE") and flag("WOM_WINNER_ANNOUNCEMENTS_ENABLED")):
             return
         for end, pair in completed_pairs(rows,now):
-            publish_at = dt.datetime.combine(end.astimezone(ET).date(), dt.time(15,30), tzinfo=ET)
+            publish_at = end.astimezone(ET) + dt.timedelta(minutes=30)
             if now < publish_at:
                 continue
             boss, raid = claim_row(pair["BOTW"]), claim_row(pair["ROTW"])
