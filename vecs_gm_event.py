@@ -7,6 +7,7 @@ import discord
 
 log = logging.getLogger(__name__)
 GUILD = 1532817291048124466
+EVENTS_CHANNEL = 1541481139204784208
 KEY = "vecs-grandmaster-20261213"
 TITLE = "Vecs | Road to Grandmaster"
 START = dt.datetime(2026,12,13,18,tzinfo=ZoneInfo("America/New_York"))
@@ -30,7 +31,11 @@ async def publish(bot, database, *, now=None):
         conn.execute("CREATE TABLE IF NOT EXISTS novus_one_time_events (request_id TEXT PRIMARY KEY, event_id INTEGER)")
         receipt=conn.execute("SELECT event_id FROM novus_one_time_events WHERE request_id=?",(KEY,)).fetchone()
     if receipt and receipt[0]:
-        log.info("Vecs GM event previously verified event=%s",receipt[0])
+        event=await guild.fetch_scheduled_event(receipt[0])
+        if not matches(event):
+            log.warning("Vecs GM event changed; announcement withheld")
+            return
+        await announce(bot,guild,database,event)
         return
     events=await guild.fetch_scheduled_events()
     candidates=[e for e in events if e.name==TITLE or ("vecs" in e.name.casefold() and "grandmaster" in e.name.casefold())]
@@ -57,3 +62,58 @@ async def publish(bot, database, *, now=None):
     with sqlite3.connect(database,timeout=15) as conn:
         conn.execute("INSERT INTO novus_one_time_events VALUES (?,?) ON CONFLICT(request_id) DO UPDATE SET event_id=excluded.event_id",(KEY,event.id))
     log.info("Vecs GM event verified event=%s url=https://discord.com/events/%s/%s",event.id,GUILD,event.id)
+    await announce(bot,guild,database,event)
+
+
+async def announce(bot,guild,database,event):
+    """Send a single linked #events announcement, recover it after restart."""
+    if guild.id!=GUILD or not matches(event):
+        raise ValueError("Unverified GM event")
+    url=f"https://discord.com/events/{GUILD}/{event.id}"
+    with sqlite3.connect(database,timeout=15) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS novus_one_time_event_posts (request_id TEXT PRIMARY KEY, message_id INTEGER)")
+        receipt=conn.execute("SELECT message_id FROM novus_one_time_event_posts WHERE request_id=?",(KEY,)).fetchone()
+    channel=await guild.fetch_channel(EVENTS_CHANNEL)
+    if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD or channel.id!=EVENTS_CHANNEL:
+        raise ValueError("GM announcement destination mismatch")
+    perms=channel.permissions_for(guild.me)
+    if not all(getattr(perms,name,False) for name in ("view_channel","read_message_history","send_messages","embed_links")):
+        log.warning("Vecs GM announcement: missing #events permissions")
+        return
+
+    def linked(message):
+        return url in (message.content or "") or any(
+            url==embed.url or url in (embed.description or "")
+            or any(url in field.value for field in embed.fields)
+            for embed in message.embeds)
+    if receipt and receipt[0]:
+        message=await channel.fetch_message(receipt[0])
+        if message.author.id!=bot.user.id or not linked(message):
+            raise ValueError("GM announcement receipt mismatch")
+    else:
+        existing=[m async for m in channel.history(limit=None,after=START-dt.timedelta(days=3)) if linked(m)]
+        if existing:
+            if len(existing)!=1:
+                log.warning("Vecs GM announcement: multiple existing links; no duplicate sent")
+                return
+            message=existing[0]
+            # A manual announcement already linking this event satisfies the
+            # request; never post a competing announcement.
+            if message.author.id!=bot.user.id:
+                log.info("Vecs GM announcement already linked by staff message=%s",message.id)
+                return
+        else:
+            with sqlite3.connect(database,timeout=15) as conn:
+                reserved=conn.execute("INSERT OR IGNORE INTO novus_one_time_event_posts(request_id) VALUES (?)",(KEY,)).rowcount
+            if not reserved:
+                log.warning("Vecs GM announcement: uncertain prior send; no duplicate")
+                return
+            card=discord.Embed(title=TITLE,color=0xEAC17B,
+                description=f"{DESCRIPTION}\n\n**When:** <t:{int(START.timestamp())}:F>\n**Where:** {LOCATION}\n[View Event / Interested]({url})")
+            sent=await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
+            message=await channel.fetch_message(sent.id)
+            if message.author.id!=bot.user.id or not linked(message):
+                raise ValueError("GM announcement readback mismatch")
+        with sqlite3.connect(database,timeout=15) as conn:
+            conn.execute("INSERT INTO novus_one_time_event_posts VALUES (?,?) ON CONFLICT(request_id) DO UPDATE SET message_id=excluded.message_id",(KEY,message.id))
+    log.info("Vecs GM announcement verified channel=%s message=%s url=https://discord.com/channels/%s/%s/%s",channel.id,message.id,GUILD,channel.id,message.id)
