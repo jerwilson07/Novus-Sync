@@ -15,10 +15,20 @@ TARGETS = {
     1548732915196764261: ("toa-guide", "toa-guide", "🏜️│toa-guide"),
     1549546540761350154: ("tob-talk", "tob-talk", "🩸│tob-talk"),
     1533242281014853733: ("misc-lfg", "misc-lfg", "🔎│misc-lfg"),
+    1532824813016580266: ("landing-pad", "landing-pad", "🚪│landing-pad"),
+    1533538493714792539: ("welcome-and-verify", "welcome-and-verify", "✅│welcome-and-verify"),
+    1533481323883401216: ("support-hub", "support-hub", "🛟│support-hub"),
+    1532835276567613531: ("mod-chat", "mod-chat", "⚖️│mod-chat"),
+    1532825723511767246: ("council-chat", "council-chat", "🛡️│council-chat"),
+    1537471387365544047: ("cox-talk", "cox-talk", "🐍│cox-talk"),
+    1537471262962491464: ("cox-gear", "cox-gear", "🐍│cox-gear"),
+    1537471567649439775: ("toa-talk", "toa-talk", "🏜️│toa-talk"),
+    1532995208822784090: ("ironman", "ironman", "⚒️│ironman"),
+    1532828125048733777: ("create-lfg", "create-lfg", "➕│create-lfg"),
 }
 
 FORUM_IDS = {1545859377586511964, 1548732915196764261}
-NAME_GUARD_IDS = FORUM_IDS | {1533242281014853733, 1549546540761350154}
+NAME_GUARD_IDS = FORUM_IDS | {1533242281014853733, 1549546540761350154} | {1532824813016580266, 1533538493714792539, 1533481323883401216, 1532835276567613531, 1532825723511767246, 1537471387365544047, 1537471262962491464, 1537471567649439775, 1532995208822784090, 1532828125048733777}
 
 class ApprovedChannelMigration(commands.Cog):
     def __init__(self, bot):
