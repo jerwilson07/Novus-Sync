@@ -1012,6 +1012,10 @@ class WOMBot(
             self._vecs_gm_event_started = True
             from vecs_gm_event import publish
             start_logged_task(publish(self, DB_PATH), name="vecs-grandmaster-event")
+        if not getattr(self, "_active_event_mentions_started", False):
+            self._active_event_mentions_started = True
+            from active_event_mentions import reconcile
+            start_logged_task(reconcile(self), name="active-event-mentions")
         if not getattr(self, "_verification_review_started", False):
             self._verification_review_started = True
             start_logged_task(self.initialize_verification_review(), name="verification-staff-review")
