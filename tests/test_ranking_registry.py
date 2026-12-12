@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace as Obj
-from ranking_registry import build_registry,GROUP_ID
+from ranking_registry import build_registry,build_contributions_snapshot,GROUP_ID
 from novus_roles import GUILD_ID,ROLE_IDS
 
 def member(*names):
@@ -36,3 +36,24 @@ class RankingRegistryTests(unittest.TestCase):
                          [("NEW NAME","New Name",1),("CLAN ALT","Clan Alt",2)])
         with self.assertRaises(ValueError):
             build_registry(self.group,self.primary,[],self.guild,spelling_resolver=lambda did,player:"Unrelated")
+
+    def test_contributions_full_roster_and_minimized_links(self):
+        self.members[14]=member("member","trial member")
+        doc=build_contributions_snapshot(self.group,self.primary,[(11,"Clan Alt",2)],self.guild,now=123)
+        self.assertEqual(doc["schema_version"],1)
+        self.assertEqual(doc["generated_at"],123)
+        self.assertEqual(len(doc["roster"]),5)
+        self.assertEqual(doc["links"],[{"wom_id":1,"discord_id":11,"primary":True},
+                                      {"wom_id":2,"discord_id":11,"primary":False}])
+        self.assertEqual(doc["active_discord_ids"],[11])
+        self.assertEqual(doc["ineligible_wom_ids"],[4,5])
+        self.assertNotIn(3,doc["ineligible_wom_ids"]) # recycled name remains unresolved
+
+    def test_contributions_member_missing_primary_unresolved(self):
+        doc=build_contributions_snapshot(self.group,self.primary,[(12,"Recycled",3)],self.guild,now=123)
+        self.assertNotIn(3,doc["ineligible_wom_ids"])
+        self.assertNotIn(3,[row["wom_id"] for row in doc["links"]])
+
+    def test_contributions_duplicate_link_fails_closed(self):
+        with self.assertRaises(ValueError):
+            build_contributions_snapshot(self.group,self.primary,[(12,"Clan Alt",1)],self.guild)

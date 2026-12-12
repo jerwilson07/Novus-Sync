@@ -10,7 +10,7 @@ from pathlib import Path
 from aiohttp import web
 from discord.ext import commands
 from novus_roles import GUILD_ID
-from ranking_registry import GROUP_ID,build_registry
+from ranking_registry import GROUP_ID,build_registry,build_contributions_snapshot
 
 logger=logging.getLogger("WOMBot")
 
@@ -26,17 +26,21 @@ def read_links():
         return primary,alts
 
 class RankingRegistryCog(commands.Cog):
-    def __init__(self,bot,token,port):
+    def __init__(self,bot,token,port,*,contributions_enabled=False):
         self.bot=bot
         self.token=token
         self.port=port
         self.runner=None
         self.lock=asyncio.Lock()
         self.cached=None
+        self.contributions_enabled=contributions_enabled
+        self.contributions_cached=None
 
     async def cog_load(self):
         app=web.Application(client_max_size=4096)
         app.router.add_get("/ranking/registry",self.registry)
+        if self.contributions_enabled:
+            app.router.add_get("/contributions/membership",self.contributions_membership)
         self.runner=web.AppRunner(app,access_log=None)
         await self.runner.setup()
         try:
@@ -82,10 +86,37 @@ class RankingRegistryCog(commands.Cog):
                 raise web.HTTPServiceUnavailable() from None
             return web.json_response(self.cached,headers={"Cache-Control":"no-store"})
 
+
+    async def contributions_membership(self,request):
+        supplied=request.headers.get("Authorization","")
+        if not self.contributions_enabled or not hmac.compare_digest(supplied.encode(),("Bearer "+self.token).encode()):
+            raise web.HTTPNotFound()
+        if not self.bot.is_ready():
+            raise web.HTTPServiceUnavailable()
+        async with self.lock:
+            cached=self.contributions_cached
+            if cached and 0<=int(time.time())-cached["generated_at"]<60:
+                return web.json_response(cached,headers={"Cache-Control":"no-store"})
+            try:
+                guild=self.bot.get_guild(GUILD_ID)
+                tasks=self.bot.get_cog("TasksCog")
+                if guild is None or tasks is None or not guild.chunked:
+                    raise ValueError("Membership cache unavailable")
+                group,status=await tasks.get_wom_group(GROUP_ID)
+                if status!=200:
+                    raise ValueError("WOM unavailable")
+                primary,alts=await asyncio.to_thread(read_links)
+                self.contributions_cached=build_contributions_snapshot(group,primary,alts,guild)
+            except Exception:
+                logger.warning("Contributions membership unavailable; withholding snapshot")
+                raise web.HTTPServiceUnavailable() from None
+            return web.json_response(self.contributions_cached,headers={"Cache-Control":"no-store"})
+
 async def setup(bot):
     if os.environ.get("RANKING_REGISTRY_ENABLED")!="true":
         return
     token=os.environ.get("RANKING_REGISTRY_TOKEN","")
     if len(token)<43 or not token.isascii():
         raise ValueError("Configure a private registry bearer token")
-    await bot.add_cog(RankingRegistryCog(bot,token,int(os.environ.get("RANKING_REGISTRY_PORT","8091"))))
+    await bot.add_cog(RankingRegistryCog(bot,token,int(os.environ.get("RANKING_REGISTRY_PORT","8091")),
+        contributions_enabled=os.environ.get("CONTRIBUTIONS_MEMBERSHIP_ENABLED")=="true"))
