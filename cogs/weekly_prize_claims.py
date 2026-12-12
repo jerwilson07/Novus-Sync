@@ -189,7 +189,7 @@ def completed_pairs(rows, now):
 
 def public_winners_card(boss, raid, standings=None, number=None):
     title = "Weekly Winners" if number is None else f"Weekly Winners #{number}"
-    card = discord.Embed(title=title, color=0x4CADD0)
+    card = discord.Embed(title=title, color=0x00A8E1)
     for row, label in ((boss,"Boss of the Week"),(raid,"Raid of the Week")):
         # Escape untrusted WOM title text, while keeping the original competition link.
         activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
@@ -215,7 +215,7 @@ def announcement_row(boss_id, raid_id):
 def winner_view(boss, raid, standings=None, number=None):
     card = public_winners_card(boss, raid, standings, number)
     view = discord.ui.LayoutView(timeout=None)
-    container = discord.ui.Container(accent_colour=0x4CADD0)
+    container = discord.ui.Container(accent_colour=0x00A8E1)
     container.add_item(discord.ui.TextDisplay(f"## {card.title}"))
     container.add_item(discord.ui.TextDisplay("First-place winners: claim your reward and select next week\'s activity below."))
     for row, field in zip((boss, raid), card.fields):
@@ -280,7 +280,7 @@ def next_competition_window(end):
     return start, finish
 
 def combined_selection_card(rows, selections, icon_url=None, created=None):
-    card = discord.Embed(title="Next Weekly Competitions", color=0x4CADD0)
+    card = discord.Embed(title="Next Weekly Competitions", color=0x00A8E1)
     start, finish = next_competition_window(parse_time(rows[0]["end_at"]))
     card.description = (f"**Start:** <t:{int(start.timestamp())}:F>\n"
                         f"**End:** <t:{int(finish.timestamp())}:F>\n"
@@ -757,7 +757,7 @@ class WeeklyPrizeClaims(commands.Cog):
                     reserved=c.execute("INSERT OR IGNORE INTO weekly_publication(wom_id,stage) VALUES (?,'post')",(cid,)).rowcount
                 if not reserved:
                     continue
-                card=discord.Embed(title=title,url=url,color=0x4CADD0,
+                card=discord.Embed(title=title,url=url,color=0x00A8E1,
                     description=f"**Start:** <t:{int(start.timestamp())}:F>\n**End:** <t:{int(finish.timestamp())}:F>\n[WOM competition]({url})\n[Discord event](https://discord.com/events/{guild.id}/{event.id})")
                 icon=getattr(getattr(guild,"icon",None),"url",None)
                 if icon:
@@ -878,7 +878,7 @@ class WeeklyPrizeClaims(commands.Cog):
                         continue
                     if not reserve_followup(cid,action):
                         continue
-                    card = discord.Embed(title=f"Next {row['kind']} | Reminder",color=0xC5A059,
+                    card = discord.Embed(title=f"Next {row['kind']} | Reminder",color=0x00A8E1,
                         description=f"Choose next week's activity by <t:{int(selection_deadline(parse_time(row['end_at'])).timestamp())}:f>.")
                     view = discord.ui.View(timeout=None)
                     view.add_item(SelectButton(row["kind"],cid))
@@ -890,7 +890,7 @@ class WeeklyPrizeClaims(commands.Cog):
                         continue
                     reason = ("Selection delivery needs review." if selected is not None
                               else "No confirmed selection. Staff may choose.")
-                    card = discord.Embed(title=f"Next {row['kind']} | Staff Selection",color=0xC5A059,
+                    card = discord.Embed(title=f"Next {row['kind']} | Staff Selection",color=0x00A8E1,
                         description=f"<@{row['discord_id']}> · {reason}")
                     card.url = f"{BASE}{cid}"
                     await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
