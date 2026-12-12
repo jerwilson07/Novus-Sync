@@ -94,12 +94,13 @@ def initialize():
 
 def application_staff_notice_text(roles):
     mentions=" ".join(role.mention for role in roles)
-    return f"{check()} **Application Ready for Review**\n{mentions}"
+    return f"**Application submitted** · {mentions}"
 
 
 def legacy_application_staff_notice_texts(roles):
     mentions=" ".join(role.mention for role in roles)
     return {
+        f"{check()} **Application Ready for Review**\n{mentions}",
         f"{mentions}\n**Reviewing application…**\n-# Application and gear screenshots are ready for review.",
         f"**Reviewing application…**\n{mentions}\n-# Application and gear screenshots are ready for review.",
     }
