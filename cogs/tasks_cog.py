@@ -7136,10 +7136,19 @@ class TasksCog(commands.Cog):
         revised = remove_exempt_tenure_rows(mobile_staff_promotion_embed(original, guild))
         if len(revised) > 6000:
             return
+        from discord.http import Route
+        expected = [(f.name, f.value) for f in revised.fields]
+        # Use the Discord API directly to bypass any message-edit renderer hooks.
         if revised.to_dict() != original.to_dict():
-            await message.edit(embed=revised, allowed_mentions=discord.AllowedMentions.none())
+            saved = await self.bot.http.request(
+                Route("PATCH", "/channels/{channel_id}/messages/{message_id}", channel_id=channel.id, message_id=message.id),
+                json={"embeds": [revised.to_dict()], "allowed_mentions": {"parse": []}},
+            )
+            logger.info("Daily audit PATCH returned message=%s field_count=%s", saved.get("id"), len(saved.get("embeds", [{}])[0].get("fields", [])) if saved.get("embeds") else 0)
         confirmed = await channel.fetch_message(message.id)
-        if confirmed.author.id != self.bot.user.id or len(confirmed.embeds) != 1 or [(f.name, f.value) for f in confirmed.embeds[0].fields] != [(f.name, f.value) for f in revised.fields]:
+        actual = [(f.name, f.value) for f in confirmed.embeds[0].fields] if len(confirmed.embeds) == 1 else []
+        if confirmed.author.id != self.bot.user.id or actual != expected:
+            logger.warning("Daily audit name box readback mismatch message=%s expected=%r actual=%r", message.id, expected, actual)
             raise RuntimeError("Daily audit name box readback failed")
         if day == "2026-12-12":
             obsolete = "Please sync the Novus clan with Wise Old Man so the latest in-game ranks and join dates are available."
