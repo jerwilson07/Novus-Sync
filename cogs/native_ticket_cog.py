@@ -991,6 +991,102 @@ class NativeTicketCog(commands.Cog):
                     await old.delete()
                 logger.info("Native join-novus order verified standard=%s application=%s legacy retained",standard_id,bound[1])
 
+    async def republish_join_novus_batch(self,guild):
+        """One-time requested refresh of the three existing native posts, in order."""
+        if not self.production or not self.public_enabled or not guild or guild.id!=GUILD_ID or not guild.chunked:
+            return
+        old_ids=(1581166649002954807,1581166654493032499,1581166835582369953)
+        async with self.panel_lock:
+            channel=await guild.fetch_channel(panel_channel("application"))
+            if not isinstance(channel,discord.TextChannel):
+                raise ValueError("Join channel unavailable")
+            artwork=await asyncio.to_thread(panel_artwork,"application")
+            app_embed=public_panel_embed("application",guild,"attachment://"+PANEL_ARTWORK["application"][0])
+            expected=(
+                ("NOVUS | Leadership & Staff",set()),
+                ("NOVUS | The Standard",{"novus:standard:v1:"+k for k in ("requirements","trials","ranks","diary")}),
+                (app_embed.title,{"novus:ticket:v1:application"}),
+            )
+            def matches(message,index):
+                title,controls=expected[index]
+                return (message.author.id==guild.me.id and not message.webhook_id and not message.pinned
+                        and len(message.embeds)==1 and message.embeds[0].title==title
+                        and {getattr(c,"custom_id",None) for row in message.components for c in row.children}==controls)
+            def receipt():
+                with self.store.transaction() as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS native_join_repost_20261211 (id INTEGER PRIMARY KEY CHECK(id=1), roster INTEGER NOT NULL, standard INTEGER NOT NULL, application INTEGER NOT NULL, cleaned INTEGER NOT NULL DEFAULT 0)")
+                    return db.execute("SELECT roster,standard,application,cleaned FROM native_join_repost_20261211 WHERE id=1").fetchone()
+            saved=await asyncio.to_thread(receipt)
+            if saved and saved[3]:
+                return
+            if saved:
+                ids=tuple(saved[:3])
+            else:
+                if self.public_panels.get("application")!=(channel.id,old_ids[2]):
+                    raise ValueError("Unexpected application binding; batch withheld")
+                sources=[await channel.fetch_message(mid) for mid in old_ids]
+                if not all(matches(m,i) for i,m in enumerate(sources)):
+                    raise ValueError("Original native post identity mismatch")
+                # Recover already-sent messages after an interrupted deployment.
+                later=[m async for m in channel.history(limit=100,after=discord.Object(id=old_ids[2]))]
+                ids=[]
+                for index in range(3):
+                    found=[m for m in later if matches(m,index)]
+                    if len(found)>1:
+                        raise ValueError("Ambiguous join batch recovery")
+                    if found:
+                        message=found[0]
+                    else:
+                        if any(matches(m,j) for m in later for j in range(index+1,3)):
+                            raise ValueError("Incomplete batch order; manual reconciliation required")
+                        if index==0:
+                            message=await channel.send(embed=sources[0].embeds[0].copy(),allowed_mentions=NO_MENTIONS)
+                        elif index==1:
+                            message=await channel.send(embed=sources[1].embeds[0].copy(),view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
+                        else:
+                            message=await channel.send(embed=app_embed,view=PanelView(self,"application"),
+                                file=panel_artwork_file("application",artwork),allowed_mentions=NO_MENTIONS)
+                    if ids and message.id<=ids[-1]:
+                        raise ValueError("Join batch order mismatch")
+                    ids.append(message.id)
+                ids=tuple(ids)
+                for i,mid in enumerate(ids):
+                    if not matches(await channel.fetch_message(mid),i):
+                        raise ValueError("New join post identity mismatch")
+                await verify_public_artwork(channel,ids[2],"application",artwork,lambda m:matches(m,2))
+                def activate():
+                    with self.store.transaction() as db:
+                        changed=db.execute("UPDATE native_ticket_public_panels_v1 SET message_id=? WHERE panel='application' AND channel_id=? AND message_id=?",
+                            (ids[2],channel.id,old_ids[2])).rowcount
+                        if changed!=1:
+                            raise ValueError("Application binding changed concurrently")
+                        db.execute("INSERT INTO native_join_repost_20261211 (id,roster,standard,application) VALUES (1,?,?,?)",ids)
+                await asyncio.to_thread(activate)
+            if not (ids[0]<ids[1]<ids[2]):
+                raise ValueError("Saved join batch order mismatch")
+            for i,mid in enumerate(ids):
+                if not matches(await channel.fetch_message(mid),i):
+                    raise ValueError("Saved join post identity mismatch")
+            self.public_panels["application"]=(channel.id,ids[2])
+            self.standard_message_id=ids[1]
+            view=PanelView(self,"application")
+            self.bot.add_view(view,message_id=ids[2])
+            self.views.append(view)
+            # Delete only the three exact superseded Sync-owned native posts.
+            for i,mid in enumerate(old_ids):
+                try:
+                    old=await channel.fetch_message(mid)
+                except discord.NotFound:
+                    continue
+                if not matches(old,i):
+                    raise ValueError("Superseded native post changed; cleanup withheld")
+                await old.delete()
+            def finish():
+                with self.store.transaction() as db:
+                    db.execute("UPDATE native_join_repost_20261211 SET cleaned=1 WHERE id=1")
+            await asyncio.to_thread(finish)
+            logger.info("Native join batch verified roster=%s standard=%s application=%s legacy retained",*ids)
+
     @commands.Cog.listener()
     async def on_member_update(self,before,after):
         if ({r.id for r in before.roles}&STAFF_IDS)!=({r.id for r in after.roles}&STAFF_IDS):
@@ -1008,6 +1104,10 @@ class NativeTicketCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
+        try:
+            await self.republish_join_novus_batch(self.bot.get_guild(GUILD_ID))
+        except Exception:
+            logger.exception("Native join batch withheld")
         await self.refresh_bound_public_panels(self.bot.get_guild(GUILD_ID))
         try:
             await self.inventory_legacy_public_panels(self.bot.get_guild(GUILD_ID))
