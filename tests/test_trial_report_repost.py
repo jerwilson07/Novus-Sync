@@ -26,3 +26,19 @@ class PinTests(unittest.IsolatedAsyncioTestCase):
         msg=SimpleNamespace(id=1,author=SimpleNamespace(id=2),content="Resources",pinned=False,pin=AsyncMock())
         self.assertFalse(await ensure_report_pin(None,msg,2))
         msg.pin.assert_not_awaited()
+
+
+class DailyNoonScheduleTests(unittest.TestCase):
+    def test_daily_noon_eastern_in_winter_and_summer(self):
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+        from cogs.trial_progress_cog import due
+        et=ZoneInfo("America/New_York")
+        for start in (dt.date(2026,12,7),dt.date(2027,7,5)):
+            for offset in range(7):
+                day=start+dt.timedelta(days=offset)
+                before=dt.datetime.combine(day,dt.time(11,59),et)
+                noon=dt.datetime.combine(day,dt.time(12),et)
+                self.assertFalse(due(before.astimezone(dt.timezone.utc)))
+                self.assertTrue(due(noon.astimezone(dt.timezone.utc)))
+                self.assertTrue(due((noon+dt.timedelta(hours=8)).astimezone(dt.timezone.utc)))
