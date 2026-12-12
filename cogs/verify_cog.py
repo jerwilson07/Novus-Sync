@@ -489,73 +489,71 @@ class VerifyCog(commands.Cog):
 
     @staticmethod
     def render_welcome_card(avatar_bytes,name,count,emblem_bytes=None):
-        """Novus cosmic blue and antique gold; personalized at join time."""
-        import random
+        """Minimal Novus welcome for Discord server arrivals, not clan admission."""
         import math
-        from PIL import ImageFilter
-        W,H=1000,360
-        image=Image.new("RGB",(W,H),"#050a12")
+        W,H=1200,540
+        image=Image.new("RGB",(W,H),"#090e15")
+        # Restrained navy illumination, with no stars or decorative textures.
         pixels=image.load()
         for y in range(H):
             for x in range(W):
-                glow=math.exp(-((x-225)**2/38000+(y-180)**2/25000))
-                edge=math.exp(-((x-850)**2/50000+(y-75)**2/18000))
-                pixels[x,y]=(int(5+3*glow+12*edge),int(10+19*glow+7*edge),int(18+47*glow+8*edge))
-        rng=random.Random(346)
-        stars=ImageDraw.Draw(image)
-        for _ in range(290):
-            x,y=rng.randrange(18,W-18),rng.randrange(18,H-18)
-            c=rng.choice(("#1b3650","#28445d","#54432b","#8a6c3d","#285b82"))
-            stars.point((x,y),fill=c)
-        for _ in range(12):
-            x,y=rng.randrange(28,W-28),rng.randrange(28,H-28)
-            stars.line((x-2,y,x+2,y),fill="#556675")
-            stars.line((x,y-2,x,y+2),fill="#556675")
+                glow=math.exp(-((x-W/2)**2/155000+(y-35)**2/22000))
+                pixels[x,y]=(int(8+3*glow),int(13+9*glow),int(20+22*glow))
         draw=ImageDraw.Draw(image)
-        draw.rectangle((12,12,W-13,H-13),outline="#6d4c25",width=2)
-        draw.rectangle((19,19,W-20,H-20),outline="#b48a48",width=1)
-        for x,y,sx,sy in ((20,20,1,1),(W-21,20,-1,1),(20,H-21,1,-1),(W-21,H-21,-1,-1)):
-            for offset in (0,8,16):
-                draw.line((x+sx*offset,y,x+sx*offset,y+sy*(32-offset)),fill="#e0b56b",width=2)
-                draw.line((x,y+sy*offset,x+sx*(32-offset),y+sy*offset),fill="#e0b56b",width=2)
-        cx,cy=180,180
-        draw.ellipse((cx-119,cy-119,cx+119,cy+119),outline="#735632",width=1)
-        draw.ellipse((cx-109,cy-109,cx+109,cy+109),outline="#00A8E1",width=2)
-        draw.ellipse((cx-99,cy-99,cx+99,cy+99),fill="#080e19",outline="#eac17b",width=4)
-        with Image.open(io.BytesIO(avatar_bytes)) as original:
-            avatar=ImageOps.fit(original.convert("RGB"),(184,184))
-        mask=Image.new("L",(184,184),0)
-        ImageDraw.Draw(mask).ellipse((0,0,183,183),fill=255)
-        image.paste(avatar,(cx-92,cy-92),mask)
-        draw=ImageDraw.Draw(image)
-        for x,y in ((cx,cy-119),(cx+119,cy),(cx,cy+119),(cx-119,cy)):
-            draw.polygon([(x,y-6),(x+4,y),(x,y+6),(x-4,y)],fill="#eac17b")
+        draw.rounded_rectangle((23,23,W-24,H-24),radius=18,outline="#9d7943",width=2)
+        draw.rounded_rectangle((27,27,W-28,H-28),radius=15,outline="#342c20",width=1)
         def font(size,serif=False,bold=False):
-            filename=("DejaVuSerif-Bold.ttf" if serif else "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
+            filename=("DejaVuSerif.ttf" if serif else "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
             try:
                 return ImageFont.truetype(filename,size)
             except OSError:
                 return ImageFont.load_default(size=size)
-        draw.text((330,49),"N O V U S",font=font(42,serif=True),fill="#eac17b",stroke_width=1,stroke_fill="#64441e")
-        draw.line((332,109,780,109),fill="#92713d",width=1)
-        draw.polygon([(550,103),(556,109),(550,115),(544,109)],fill="#00A8E1")
-        draw.text((332,128),"WELCOME TO THE CLAN",font=font(17,bold=True),fill="#67caff")
-        label=name[:80]
-        name_font=font(39,bold=True)
-        while len(label)>1 and draw.textlength(label+("…" if label!=name else ""),font=name_font)>610:
+        # Use the Novus compass motif in place of the O, with a single blue accent.
+        gold="#eac17b"
+        logo_font=font(66,serif=True)
+        left,right="N","V U S"
+        left_width=draw.textlength(left,font=logo_font)
+        right_width=draw.textlength(right,font=logo_font)
+        logo_width=left_width+84+right_width+28
+        x=(W-logo_width)/2
+        draw.text((x,64),left,font=logo_font,fill=gold)
+        cx=int(x+left_width+48)
+        cy=107
+        draw.ellipse((cx-33,cy-33,cx+33,cy+33),outline=gold,width=3)
+        draw.polygon([(cx,cy-39),(cx+8,cy-8),(cx+39,cy),(cx+8,cy+8),
+                      (cx,cy+39),(cx-8,cy+8),(cx-39,cy),(cx-8,cy-8)],fill="#168ae4")
+        draw.polygon([(cx,cy-26),(cx+4,cy-4),(cx+26,cy),(cx+4,cy+4),
+                      (cx,cy+26),(cx-4,cy+4),(cx-26,cy),(cx-4,cy-4)],fill="#c9eeff")
+        draw.text((cx+47,64),right,font=logo_font,fill=gold)
+        draw.line((105,107,int(x)-25,107),fill="#6d5433",width=1)
+        draw.line((int(x+logo_width)+25,107,W-105,107),fill="#6d5433",width=1)
+        draw.text((W//2,182),"WELCOME TO NOVUS",font=font(25),fill="#c4cbd5",anchor="mm")
+        # Avatar and personal details are the only focal elements.
+        size=176
+        ax,ay=204,263
+        draw.ellipse((ax-5,ay-5,ax+size+5,ay+size+5),outline=gold,width=3)
+        mask=Image.new("L",(size,size),0)
+        ImageDraw.Draw(mask).ellipse((0,0,size-1,size-1),fill=255)
+        try:
+            with Image.open(io.BytesIO(avatar_bytes)) as original:
+                avatar=ImageOps.fit(original.convert("RGB"),(size,size))
+        except (OSError,ValueError,TypeError):
+            avatar=Image.new("RGB",(size,size),"#192738")
+            ad=ImageDraw.Draw(avatar)
+            ad.ellipse((64,34,112,82),fill="#8596a8")
+            ad.rounded_rectangle((38,91,138,155),radius=28,fill="#8596a8")
+        image.paste(avatar,(ax,ay),mask)
+        draw=ImageDraw.Draw(image)
+        draw.line((431,265,431,437),fill="#80633c",width=2)
+        name_font=font(52,bold=True)
+        label=(str(name).strip() or "New member")[:80]
+        original_label=label
+        while len(label)>1 and draw.textlength(label+("…" if label!=original_label else ""),font=name_font)>620:
             label=label[:-1]
-        if label!=name:
+        if label!=original_label:
             label=label.rstrip()+"…"
-        draw.text((330,158),label,font=name_font,fill="#f1f4fa")
-        draw.text((332,223),f"MEMBER #{count:,}",font=font(22,bold=True),fill="#eac17b")
-        draw.text((332,280),"OSRS  •  PVM CLAN  •  WORLD 346",font=font(15),fill="#9aafc8")
-        if emblem_bytes:
-            with Image.open(io.BytesIO(emblem_bytes)) as original:
-                emblem=ImageOps.fit(original.convert("RGBA"),(82,82))
-            emask=Image.new("L",(82,82),0)
-            ImageDraw.Draw(emask).ellipse((0,0,81,81),fill=255)
-            draw.ellipse((870,37,958,125),outline="#c5a059",width=2)
-            image.paste(emblem,(873,40),emask)
+        draw.text((478,300),label,font=name_font,fill="#f1f4f8",anchor="lm")
+        draw.text((480,376),f"Server Member #{count:,}",font=font(30),fill="#b4becd",anchor="lm")
         result=io.BytesIO()
         image.save(result,format="PNG")
         result.seek(0)
