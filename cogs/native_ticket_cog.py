@@ -45,7 +45,9 @@ def is_staff(member):
 
 def panel_embed(panel):
     title,description,_=PANEL_TEXT[panel]
-    return discord.Embed(title=title,description=description,color=RED if panel=="raid-elder" else CYAN)
+    # General PvM prestige uses the existing Apex Paragon accent; tier cards remain tier-specific.
+    accent = 0xFF626A if panel=="pvm-diary" else RED if panel=="raid-elder" else CYAN
+    return discord.Embed(title=title,description=description,color=accent)
 
 PUBLIC_ARTWORK_ENV={
     "application":"NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL",
