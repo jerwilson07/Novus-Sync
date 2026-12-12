@@ -37,35 +37,35 @@ class LiveConfigTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 self.write(changes)
         with self.assertRaises(ConfigError):
-            self.config.update({"welcome.heading":"Hello"},expected_revision=0,actor_id="bad",reason="test")
+            self.config.update({"branding.general_color":"#AABBCC"},expected_revision=0,actor_id="bad",reason="test")
         self.assertEqual(self.config.snapshot().revision,0)
 
     def test_rollback_preserves_history(self):
-        self.write({"welcome.heading":"Welcome"})
+        self.write({"branding.general_color":"#AABBCC"})
         restored=self.config.rollback(0,expected_revision=1,actor_id=ACTOR,reason="restore defaults")
         self.assertEqual(restored.revision,2)
         self.assertEqual(dict(restored.values),dict(DEFAULTS))
-        self.assertEqual(self.config.snapshot(1).values["welcome.heading"],"Welcome")
+        self.assertEqual(self.config.snapshot(1).values["branding.general_color"],"#AABBCC")
         self.assertEqual([row[0] for row in self.config.history()],[2,1,0])
 
     def test_noop_preserves_revision(self):
-        result=self.write({"welcome.heading":DEFAULTS["welcome.heading"]})
+        result=self.write({"branding.general_color":DEFAULTS["branding.general_color"]})
         self.assertEqual(result.revision,0)
         self.assertEqual(len(self.config.history()),1)
 
     def test_concurrent_updates_detect_stale_revision(self):
         def change(value):
             try:
-                return self.write({"welcome.heading":value}).revision
+                return self.write({"branding.general_color":value}).revision
             except ConfigConflict:
                 return "conflict"
         with ThreadPoolExecutor(max_workers=2) as workers:
-            results=list(workers.map(change,["Hello Novus","Welcome back"]))
+            results=list(workers.map(change,["#123456","#654321"]))
         self.assertCountEqual(results,[1,"conflict"])
         self.assertEqual(self.config.snapshot().revision,1)
 
     def test_invalid_rollback_preserves_state(self):
-        self.write({"welcome.heading":"Welcome"})
+        self.write({"branding.general_color":"#AABBCC"})
         with self.assertRaises(ConfigError):
             self.config.rollback(99,expected_revision=1,actor_id=ACTOR,reason="missing revision")
         self.assertEqual(self.config.snapshot().revision,1)
