@@ -326,3 +326,36 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(layout.children[0].children[1].content,"First-place winners: claim your reward and select next week\'s activity below.")
             buttons = [item.item for item in layout.walk_children() if isinstance(item,w.discord.ui.DynamicItem)]
             self.assertEqual([b.disabled for b in buttons],[False,True,True,False])
+
+
+class ActivityPaginationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_all_metrics_reachable_and_labels(self):
+        metrics=[f"boss_{n:02}" for n in range(62)]
+        cog=SimpleNamespace(authorized_selection=Mock(return_value={"kind":"BOTW"}),confirm_selection=AsyncMock())
+        seen=[]
+        for page in range(3):
+            view=w.ActivityPicker(cog,123,metrics,page)
+            picker,previous,next_page=view.children
+            seen.extend(option.value for option in picker.options)
+            self.assertEqual(picker.placeholder,f"Select activity (Page {page+1} of 3)")
+            self.assertEqual(previous.label,"Previous Page")
+            self.assertEqual(next_page.label,"Next Page")
+            self.assertEqual(previous.disabled,page==0)
+            self.assertEqual(next_page.disabled,page==2)
+            if page<2:
+                interaction=SimpleNamespace(response=SimpleNamespace(edit_message=AsyncMock()))
+                await next_page.callback(interaction)
+                self.assertEqual(interaction.response.edit_message.await_args.kwargs["view"].page,page+1)
+        self.assertEqual(seen,metrics)
+
+    async def test_single_page_and_expired_interaction(self):
+        cog=SimpleNamespace(authorized_selection=Mock(return_value=None),confirm_selection=AsyncMock())
+        view=w.ActivityPicker(cog,123,["nex"])
+        self.assertEqual(len(view.children),1)
+        self.assertEqual(view.children[0].placeholder,"Select activity (Page 1 of 1)")
+        interaction=SimpleNamespace(response=SimpleNamespace(send_message=AsyncMock()))
+        await view.children[0].callback(interaction)
+        interaction.response.send_message.assert_awaited_once()
+        cog.confirm_selection.assert_not_awaited()
+        with self.assertRaises(ValueError):
+            w.ActivityPicker(cog,123,[])
