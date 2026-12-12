@@ -545,8 +545,10 @@ class VerifyCog(commands.Cog):
                     gd.line((bounds[0],py,bounds[2],py),
                             fill=tuple(round(p+(q-p)*t) for p,q in zip(top,bottom)))
                 image.paste(gradient,(0,0),m)
-        raised_text((224,34),"WELCOME TO NOVUS",font(20,serif=True),
-                    (255,235,180),(205,151,73),"#9b6929")
+        # Align all three lines on the same left edge. The heading is a quiet
+        # sans-serif eyebrow, rather than a competing decorative wordmark.
+        raised_text((224,49),"Welcome to Novus",font(23,bold=True),
+                    (240,216,167),(184,146,88),"#614a28",anchor="lm",radius=2)
         name_font=font(40,bold=True)
         label=(str(name).strip() or "New member")[:80]
         original_label=label
@@ -554,7 +556,7 @@ class VerifyCog(commands.Cog):
             label=label[:-1]
         if label!=original_label:
             label=label.rstrip()+"…"
-        raised_text((222,98),label,name_font,(255,255,255),(190,215,240),"#316698",anchor="lm",radius=4)
+        raised_text((224,98),label,name_font,(255,255,255),(190,215,240),"#316698",anchor="lm",radius=4)
         raised_text((224,145),f"Server Member #{count:,}",font(22),(209,225,242),(137,158,183),"#304761",anchor="lm",radius=2)
         if emblem_bytes:
             # This is the exact central blue compass from the original Novus banner.
