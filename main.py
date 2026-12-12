@@ -1,6 +1,6 @@
 import aiohttp
 import discord
-from novus_logging import check, bind_novus_ui, start_check_migration, notice
+from novus_logging import check, bind_novus_ui, start_check_migration, notice, STATUS_X, STATUS_WARNING
 from discord.ext import commands
 import sqlite3
 import datetime
@@ -661,7 +661,7 @@ class WOMBot(
         }
         if status:
             button.label, button.style = styles.get(status, ("Attempted", discord.ButtonStyle.secondary))
-            button.emoji = discord.PartialEmoji.from_str(check()) if status in ("sent", "verified") else discord.PartialEmoji.from_str("✖️" if status == "closed DMs" else "⚠️") if status in ("closed DMs", "delivery unconfirmed", "prior record") else None
+            button.emoji = discord.PartialEmoji.from_str(check()) if status in ("sent", "verified") else discord.PartialEmoji.from_str(STATUS_X if status == "closed DMs" else STATUS_WARNING) if status in ("closed DMs", "delivery unconfirmed", "prior record") else None
             button.disabled = True
         else:
             button.emoji = None
@@ -1259,7 +1259,7 @@ class WOMBot(
 
                     except Exception as e:
                         print(
-                            f"✖️ Error: {e}"
+                            f"{STATUS_X} Error: {e}"
                         )
 
                 elif action in [

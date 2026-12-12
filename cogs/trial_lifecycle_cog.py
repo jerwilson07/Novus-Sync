@@ -87,7 +87,7 @@ def personalized_instruction(pathway,line,ready,due,count=None):
             details.append(f"**{done}/{total} required CAs confirmed**")
         else:
             details.append("RuneProfile CA progress needs verification.")
-        for boss,kc,low,high in re.findall(r"(?m)^(?:▫️|✖️|⚠️|<a:neoncheck:1575270636455076010>) ([^:\n]+): (\d+|\?)/(\d+)(?:-(\d+))? KC",line):
+        for boss,kc,low,high in re.findall(rf"(?m)^(?:▫️|✖️|{re.escape(STATUS_X)}|{re.escape(STATUS_WARNING)}|{re.escape(check())}) ([^:\n]+): (\d+|\?)/(\d+)(?:-(\d+))? KC",line):
             if kc=="?":
                 details.append(f"{boss}: KC unverified")
             elif int(kc)<int(low):
