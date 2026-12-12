@@ -35,6 +35,18 @@ def conclusion_response(req):
         return "Status request could not be delivered. Review closed."
     return "Response delivery unconfirmed. Review closed."
 
+def conclusion_reason(row,req):
+    """Only use staff-entered or recorded facts; never invent a reason."""
+    saved=row["conclusion_reason"] if "conclusion_reason" in row.keys() else None
+    if saved:
+        return saved
+    reasons=[]
+    if row["eligible"]==0:
+        reasons.append("The requirements for your selected trial pathway were not met at the time of review.")
+    if req and req["state"]=="sent" and not req["response"]:
+        reasons.append("No response was received to the trial status request before staff concluded your trial.")
+    return " ".join(reasons) or "Staff concluded your trial after review. Please contact staff for clarification."
+
 def conclusion_summary(row,req):
     detail="Trial concluded"
     if row["eligible"]==0:
@@ -121,7 +133,7 @@ def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None
             "expired":f"{STATUS_WARNING} Novus Trial • Deadline Passed",
             "status":"✦ Novus Trial • Status Update",
             "extended":f"{check()} Novus Trial • Extended",
-            "concluded":"Novus Trial • Concluded",
+            "concluded":f"{STATUS_X} Novus Trial • Concluded",
             "approved":f"{check()} Novus Membership • Approved"}
     descriptions={
         "midpoint":"Here’s where you stand halfway through your trial. Need help? Reach out to staff or a mentor.",
@@ -133,7 +145,7 @@ def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None
         "concluded":"Trial Member access removed. Verified status is unchanged.",
         "approved":"Welcome to full membership!",
     }
-    color=discord.Color.gold() if kind in ("week","soon","expired") else discord.Color.green() if kind in ("extended","approved") else discord.Color.blurple()
+    color=0xEAC17B if kind in ("week","soon","expired") else 0x00A8E1
     embed=discord.Embed(title=titles[kind],description=descriptions[kind],color=color)
     if pathway in PATHS and kind!="approved":
         embed.add_field(name="Pathway",value=PATHS[pathway],inline=True)
@@ -193,6 +205,21 @@ class StatusResponseView(discord.ui.View):
     @discord.ui.button(label="Withdraw Application",style=discord.ButtonStyle.secondary,custom_id="novus:trial:status:withdraw:v1",row=0)
     async def withdraw(self,interaction,button):
         await self.cog.record_status_response(interaction,"Withdraw Application")
+
+class ConclusionReasonModal(discord.ui.Modal,title="✦ NOVUS | Conclude Trial"):
+    def __init__(self,cog,message_id,actor_id,default):
+        super().__init__(timeout=300)
+        self.cog,self.message_id,self.actor_id=cog,message_id,actor_id
+        self.reason=discord.ui.TextInput(label="Reason (sent to trial member)",
+            style=discord.TextStyle.paragraph,required=True,min_length=5,max_length=500,
+            default=default,placeholder="Explain why their trial is being concluded.")
+        self.add_item(self.reason)
+
+    async def on_submit(self,interaction):
+        if interaction.user.id!=self.actor_id:
+            return await notice(interaction,False,"Only the initiating staff member may conclude this trial.",ephemeral=True)
+        await self.cog.decide(interaction,self.message_id,"conclude",reason=self.reason.value)
+
 
 class DecisionView(discord.ui.View):
     def __init__(self,cog,message_id,actor_id,mode):
@@ -320,14 +347,21 @@ class TrialLifecycleCog(commands.Cog):
         if interaction.guild_id!=GUILD_ID or interaction.channel_id!=MOD_CHAT_ID or not staff(interaction.user) or not row or row["decision"]:
             await notice(interaction,False,"This trial review is unavailable or has already been resolved.",ephemeral=True)
             return
-        text=("Choose how long to extend this trial. Existing progress is preserved." if mode=="extend"
-              else "Conclude this trial? This removes Trial Member access, retains Verified and preserves trial history.")
-        await interaction.response.send_message(text,view=DecisionView(self,interaction.message.id,interaction.user.id,mode),ephemeral=True)
+        if mode=="conclude":
+            default=conclusion_reason(row,self.status_request_row(interaction.message.id))
+            if default.startswith("Staff concluded"):
+                default=None
+            return await interaction.response.send_modal(ConclusionReasonModal(self,interaction.message.id,interaction.user.id,default))
+        await interaction.response.send_message("Choose how long to extend this trial. Existing progress is preserved.",view=DecisionView(self,interaction.message.id,interaction.user.id,mode),ephemeral=True)
 
-    async def decide(self,interaction,message_id,action):
+    async def decide(self,interaction,message_id,action,*,reason=None):
         if interaction.guild_id!=GUILD_ID or interaction.channel_id!=MOD_CHAT_ID or not staff(interaction.user):
             await notice(interaction,False,"Only Novus staff may manage trial decisions.",ephemeral=True)
             return
+        if action=="conclude":
+            reason=reason.strip() if isinstance(reason,str) else ""
+            if not 5<=len(reason)<=500:
+                return await notice(interaction,False,"Enter a member-facing conclusion reason (5–500 characters).",ephemeral=True)
         await interaction.response.defer(ephemeral=True)
         async with self.lock:
             row=store.by_message(message_id)
@@ -367,7 +401,7 @@ class TrialLifecycleCog(commands.Cog):
                                 raise RuntimeError("Trial role removal not confirmed")
                             from cogs.trial_analytics_cog import close_episode
                             close_episode(current,"concluded",f"staff:{interaction.user.id}")
-                            store.patch(row,decision="concluded",actor=interaction.user.id,decided_at=store.stamp(utcnow()))
+                            store.patch(row,decision="concluded",actor=interaction.user.id,decided_at=store.stamp(utcnow()),conclusion_reason=reason)
                             store.mark_dirty()
                     response=f"{check()} Trial concluded. Verified and other roles preserved."
                 else:
@@ -635,6 +669,11 @@ class TrialLifecycleCog(commands.Cog):
                 or msg.embeds[0].description!=f"<@{row['member_id']}>"):
             raise ValueError("Concluded review identity or privacy not verified")
         req=self.status_request_row(msg.id)
+        reason=conclusion_reason(row,req)
+        for i in reversed(range(len(embed.fields))):
+            if embed.fields[i].name=="Reason":
+                embed.remove_field(i)
+        embed.add_field(name="Reason",value=reason,inline=False)
         value=conclusion_response(req)
         for i in reversed(range(len(embed.fields))):
             if embed.fields[i].name=="Member Response":
@@ -646,6 +685,7 @@ class TrialLifecycleCog(commands.Cog):
         verified=await channel.fetch_message(msg.id)
         if (verified.author.id!=self.bot.user.id or not verified.embeds
                 or verified.embeds[0].title!=embed.title or verified.components
+                or [f.value for f in verified.embeds[0].fields if f.name=="Reason"]!=[reason]
                 or [f.value for f in verified.embeds[0].fields if f.name=="Member Response"]!=([value] if value else [])):
             raise RuntimeError("Concluded card readback failed")
         if store.conclusion_notice(msg.id) is None:
@@ -708,6 +748,9 @@ class TrialLifecycleCog(commands.Cog):
                 card=trial_notice_embed(decision,row["pathway"],deadline,
                     logo=(guild.icon or self.bot.user.display_avatar).url,
                     marker=f"{FOOTER} • {decision} {row['episode_id']} {row['decided_at']}")
+            if decision=="concluded" and card is not None:
+                req=self.status_request_row(row["staff_message"]) if row["staff_message"] else None
+                card.insert_field_at(1 if row["pathway"] in PATHS else 0,name="Reason",value=conclusion_reason(row,req),inline=False)
             status=await self.dm(member,text,application=decision=="extended",embed=card,since=store.parse(row["decided_at"])-dt.timedelta(seconds=1)) if text else "not_required"
             if status:
                 store.patch(row,decision_dm=status)
@@ -726,10 +769,11 @@ class TrialLifecycleCog(commands.Cog):
             return
         if msg.author.id!=self.bot.user.id or not msg.embeds or msg.embeds[0].footer.text!=FOOTER:
             return
-        embed=msg.embeds[0].copy()
+        import copy
+        embed=discord.Embed.from_dict(copy.deepcopy(msg.embeds[0].to_dict()))
         names={"extended":"Trial Extended","concluded":"Trial Concluded","approved":"Membership Approved","ended":"Trial Closed","superseded":"Trial Review Superseded"}
         embed.title=f"{check() if decision in ('extended','approved') else STATUS_X} {names[decision]}"
-        embed.color=discord.Color.green() if decision in ("extended","approved") else discord.Color.dark_grey()
+        embed.color=0x00A8E1
         embed.timestamp=store.parse(row["decided_at"])
         status=names[decision]
         if row["actor"]:

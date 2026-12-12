@@ -78,3 +78,18 @@ class ConclusionPresentationTests(TrialLifecycleTests):
         store.record_conclusion_notice(43,99)
         store.record_conclusion_notice(43,100)
         self.assertEqual(store.conclusion_notice(43),99)
+
+
+    def test_conclusion_reason_persists_and_fallback_uses_recorded_facts(self):
+        from cogs.trial_lifecycle_cog import conclusion_reason
+        store.patch(self.row,eligible=0,conclusion_reason="Trial requirements not completed.")
+        store.init()
+        saved=store.event(1,self.deadline)
+        self.assertEqual(conclusion_reason(saved,None),"Trial requirements not completed.")
+        store.patch(saved,conclusion_reason=None)
+        saved=store.event(1,self.deadline)
+        self.assertIn("requirements",conclusion_reason(saved,{"state":"sent","response":None}))
+        self.assertIn("No response",conclusion_reason(saved,{"state":"sent","response":None}))
+        self.assertNotIn("No response",conclusion_reason(saved,{"state":"blocked","response":None}))
+        store.patch(saved,eligible=None)
+        self.assertIn("clarification",conclusion_reason(store.event(1,self.deadline),None))

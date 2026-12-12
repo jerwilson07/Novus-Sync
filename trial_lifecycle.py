@@ -21,6 +21,8 @@ def init():
             followup INTEGER, eligible INTEGER, decision TEXT, actor INTEGER,
             decided_at TEXT, new_deadline TEXT, decision_dm TEXT, staff_final INTEGER,
             PRIMARY KEY (episode_id,deadline))""")
+        if "conclusion_reason" not in {row[1] for row in c.execute("PRAGMA table_info(trial_lifecycle_events)")}:
+            c.execute("ALTER TABLE trial_lifecycle_events ADD COLUMN conclusion_reason TEXT")
         c.execute("""CREATE TABLE IF NOT EXISTS trial_report_refresh (
             id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, pending INTEGER NOT NULL)""")
         c.execute("INSERT OR IGNORE INTO trial_report_refresh VALUES (1,0,0)")
@@ -59,7 +61,7 @@ def ensure_event(episode_id, member_id, pathway, deadline):
 
 def patch(row, **values):
     allowed = {"reminder","expired_dm","staff_message","followup","eligible","decision","actor",
-               "decided_at","new_deadline","decision_dm","staff_final"}
+               "decided_at","new_deadline","decision_dm","staff_final","conclusion_reason"}
     if not values or not set(values) <= allowed:
         raise ValueError("Invalid lifecycle update")
     with closing(db()) as c,c:
