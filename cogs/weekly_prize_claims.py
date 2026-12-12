@@ -655,7 +655,7 @@ class WeeklyPrizeClaims(commands.Cog):
                 recipient = await guild.fetch_member(HOKAGE_ID)
                 if not channel.permissions_for(recipient).view_channel:
                     raise ValueError("Hokage cannot view event planning")
-                card = combined_selection_card(rows,selections, guild.icon.url if guild.icon else None)
+                card = combined_selection_card(rows,selections, getattr(getattr(guild, "icon", None), "url", None))
                 message = None
                 if legacy:
                     row,s = legacy[0]
