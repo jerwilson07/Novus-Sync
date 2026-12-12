@@ -70,12 +70,15 @@ class VerifyView(discord.ui.View):
     def __init__(self, cog):
         super().__init__(timeout=None)
         self.cog = cog
+        self.add_item(discord.ui.Button(label="Server Invite",style=discord.ButtonStyle.link,
+            url="https://discord.gg/novusosrs",row=0))
 
     @discord.ui.button(
         label="Verify Your RSN",
         emoji=check(),
         style=discord.ButtonStyle.success,
         custom_id="novus:verify:rsn:v1",
+        row=0,
     )
     async def verify_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.guild_id != NOVUS_GUILD_ID:
@@ -405,23 +408,30 @@ class VerifyCog(commands.Cog):
                     or not message.embeds[0].image.url or not message.embeds[2].image.url
                     or not any(getattr(c,"custom_id",None)=="novus:verify:rsn:v1" for row in message.components for c in row.children)):
                 raise ValueError("Native welcome verification readback mismatch")
-        # One separate invite after the combined banner/welcome/verification post.
+        # Verify the two-button row before removing only the exact obsolete native invite.
+        fresh=await channel.fetch_message(message.id)
+        if (fresh.author.id!=self.bot.user.id or len(fresh.embeds)!=3
+                or fresh.embeds[1].title!="NOVUS | Welcome"
+                or "NOVUS | RSN Verification" not in (fresh.embeds[2].title or "")
+                or not fresh.embeds[0].image.url or not fresh.embeds[2].image.url
+                or len(fresh.components)!=1 or len(fresh.components[0].children)!=2):
+            raise ValueError("Compact welcome panel readback mismatch")
+        verify_button,invite_button=fresh.components[0].children
+        if (verify_button.custom_id!="novus:verify:rsn:v1"
+                or verify_button.style!=discord.ButtonStyle.success
+                or invite_button.style!=discord.ButtonStyle.link
+                or invite_button.url!="https://discord.gg/novusosrs"):
+            raise ValueError("Compact welcome button identity mismatch")
         invites=[m async for m in channel.history(limit=100) if m.author.id==self.bot.user.id
                  and not m.webhook_id and len(m.embeds)==1 and m.embeds[0].title=="NOVUS | Server Invite"
-                 and not m.components]
+                 and (m.embeds[0].description or "").strip()=="https://discord.gg/novusosrs"
+                 and not m.components and not m.content and m.id>message.id]
         if len(invites)>1:
             raise ValueError("Ambiguous native invite posts")
         if invites:
-            invite=invites[0]
-        else:
-            invite=await channel.send(embed=discord.Embed(title="NOVUS | Server Invite",
-                description="https://discord.gg/novusosrs",color=0x00A8E1),
-                allowed_mentions=discord.AllowedMentions.none())
-        fresh=await channel.fetch_message(invite.id)
-        if (fresh.author.id!=self.bot.user.id or invite.id<=message.id or len(fresh.embeds)!=1
-                or fresh.embeds[0].title!="NOVUS | Server Invite"):
-            raise ValueError("Native invite identity/order mismatch")
-        logger.info("Native welcome verified panel=%s invite=%s legacy retained",message.id,invite.id)
+            await invites[0].delete()
+        logger.info("Native welcome compact panel verified panel=%s invite_button=ready obsolete_invite_removed=%s",
+                    message.id,bool(invites))
 
     @staticmethod
     def render_welcome_card(avatar_bytes,name,count,emblem_bytes=None):
