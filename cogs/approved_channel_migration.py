@@ -1,0 +1,50 @@
+"""Approved static Novus channel-name migration; no permission or content edits."""
+import logging
+import asyncio
+import discord
+from discord.ext import commands
+log = logging.getLogger(__name__)
+GUILD = 1532817291048124466
+# Exact existing channel IDs; never match arbitrary names or dynamic tickets.
+TARGETS = {
+    1534250518107390067: ("osrs-news", "osrs-updates", "📰│osrs-updates"),
+    1537889319220551753: ("join-novus", "join-novus", "📝│join-novus"),
+    1541481139204784208: ("events", "events", "📅│events"),
+}
+
+class ApprovedChannelMigration(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.task = asyncio.create_task(self.run())
+
+    def cog_unload(self):
+        self.task.cancel()
+
+    async def run(self):
+        await self.bot.wait_until_ready()
+        guild = self.bot.get_guild(GUILD)
+        if guild is None:
+            log.error("Approved channel migration: guild unavailable")
+            return
+        for cid, (old, base, target) in TARGETS.items():
+            try:
+                channel = await self.bot.fetch_channel(cid)
+                if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD:
+                    raise ValueError("Channel identity mismatch")
+                if channel.name == target:
+                    log.info("Approved channel rename verified id=%s name=%s",cid,target)
+                    continue
+                if channel.name not in {old,base}:
+                    raise ValueError("Unexpected existing name; refusing overwrite")
+                if guild.me is None or not channel.permissions_for(guild.me).manage_channels:
+                    raise ValueError("Missing manage_channels")
+                await channel.edit(name=target, reason="Council-approved Novus channel naming migration")
+                verified = await self.bot.fetch_channel(cid)
+                if verified.name != target:
+                    raise ValueError("Rename readback mismatch")
+                log.info("Approved channel rename verified id=%s name=%s",cid,target)
+            except Exception:
+                log.exception("Approved channel migration failed id=%s",cid)
+
+async def setup(bot):
+    await bot.add_cog(ApprovedChannelMigration(bot))
