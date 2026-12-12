@@ -1,4 +1,4 @@
-"""Daily noon ET consolidated trial progress with quiet immediate updates."""
+"""Thursday/Sunday 2 PM ET trial reports with quiet in-place refreshes."""
 import asyncio
 import datetime as dt
 import json
@@ -105,7 +105,7 @@ def init():
 
 def due(now):
     local=now.astimezone(ET)
-    return local.hour>=12
+    return local.weekday() in (3,6) and local.hour>=14
 
 def daily_refresh_due(now,refreshed,current_id):
     return bool(now.astimezone(ET).hour>=12 and current_id is not None and
@@ -508,7 +508,7 @@ class TrialProgressCog(commands.Cog):
                         if current and current[0]!=candidate.id:
                             c.execute("INSERT OR IGNORE INTO trial_progress_retired VALUES (?)",(current[0],))
                         c.execute("INSERT OR REPLACE INTO trial_progress_current VALUES (1,?)",(candidate.id,))
-                        if scheduled and candidate.created_at.astimezone(ET).date().isoformat()==day and candidate.created_at.astimezone(ET).hour>=12:
+                        if scheduled and candidate.created_at.astimezone(ET).date().isoformat()==day and candidate.created_at.astimezone(ET).hour>=14:
                             c.execute("INSERT OR REPLACE INTO trial_progress_deliveries VALUES (?,?)",(day,candidate.id))
                             delivered=(candidate.id,)
                     existing=candidate
