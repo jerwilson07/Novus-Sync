@@ -321,6 +321,74 @@ class RequestModal(discord.ui.Modal):
             return
         await self.cog.create_ticket(interaction,self.kind,self.panel_message_id,answers)
 
+class StandardInfoView(discord.ui.View):
+    """Persistent native informational buttons; no ticket or role mutations."""
+    def __init__(self,cog):
+        super().__init__(timeout=None)
+        self.cog=cog
+        for key,label in (("requirements","Requirements"),("trials","Trial Pathways"),
+                          ("ranks","Clan Ranks"),("diary","PvM Diary")):
+            button=discord.ui.Button(label=label,custom_id=f"novus:standard:v1:{key}",
+                style=discord.ButtonStyle.danger if key=="diary" else discord.ButtonStyle.primary,
+                emoji="<:paragon:1537938580008206357>" if key=="diary" else None)
+            async def callback(interaction,kind=key):
+                await self.show_info(interaction,kind)
+            button.callback=callback
+            self.add_item(button)
+
+    async def show_info(self,interaction,kind):
+        if (not self.cog.public_enabled or interaction.guild_id!=GUILD_ID
+                or interaction.channel_id!=panel_channel("application")
+                or not interaction.message or interaction.message.id!=self.cog.standard_message_id
+                or interaction.message.author.id!=self.cog.bot.user.id):
+            return await interaction.response.send_message("This panel is unavailable.",ephemeral=True)
+        from native_ticket_policy import MEMBERSHIP_REQUIREMENTS,MEMBERSHIP_TRIAL_PATHWAYS,RAID_ICONS
+        guild=interaction.guild
+        def icon(name):
+            matches=[e for e in guild.emojis if e.name.casefold()==name.casefold()]
+            return (str(matches[0])+" ") if len(matches)==1 else ""
+        filename=None
+        if kind=="requirements":
+            raid_icons=" ".join(RAID_ICONS[k] for k in ("cox","tob","toa","tfa"))
+            lines=MEMBERSHIP_REQUIREMENTS.splitlines()
+            text="\n".join(line+" "+raid_icons for line in lines)
+            embed=discord.Embed(title="NOVUS | Membership Requirements",color=CYAN,
+                description=text+"\n\n**Trial Membership Pathways**\n"+MEMBERSHIP_TRIAL_PATHWAYS+
+                "\n\nUse `!trial` for more information.")
+            filename="reqs.png"
+        elif kind=="trials":
+            embed=discord.Embed(title="NOVUS | Trial Membership Pathways",color=CYAN,
+                description="Applicants may satisfy entry requirements by completing **one** of the following pathways:")
+            for title,duration,body in (
+                ("KC Requirements","1 Month","Meet our standard membership KC requirements."),
+                ("Raid Prep Program (RPP)","1 Month","Complete **Novus-selected KC requirements and Combat Achievements.**"),
+                ("Raid Trial","Up to 2 Weeks","Obtain **3 unique member vouches** from Novus members through raids.")):
+                embed.add_field(name=title,value=f"Duration: {duration}\n{body}",inline=False)
+            filename="rpp.png"
+        elif kind=="ranks":
+            from cogs.tasks_cog import PROMOTION_THRESHOLDS
+            lines=[]
+            for name,months in reversed(PROMOTION_THRESHOLDS):
+                rank=guild.get_role(ROLE_IDS[name])
+                label=rank.name if rank else name.title()
+                duration="Upon full membership" if months==0 else f"{months} month"+("s" if months!=1 else "")
+                lines.append(f"{icon(name)}**{label}:** {duration}")
+            embed=discord.Embed(title="NOVUS | Clan Ranks",color=CYAN,
+                description="Clan tenure ranks are based on your in-game clan join date.\n\n"+"\n".join(lines))
+        else:
+            binding=self.cog.public_panels.get("pvm-diary")
+            target=f"https://discord.com/channels/{GUILD_ID}/{binding[0]}/{binding[1]}" if binding else f"https://discord.com/channels/{GUILD_ID}/{panel_channel('pvm-diary')}"
+            embed=discord.Embed(title="NOVUS | PvM Diary",color=0xFF626A,
+                description="\n".join(icon(n)+f"**{n.title()}**" for n in ("challenger","vanguard","paragon"))+
+                f"\n\nUse `/diary` to view your qualifying times and eligibility.\n\n[Open a PvM Diary Application]({target}) once eligible for a tier.")
+            filename="pvm-diary.png"
+        if filename:
+            embed.set_image(url="attachment://"+filename)
+            await interaction.response.send_message(embed=embed,file=discord.File(ARTWORK_ROOT/filename),
+                ephemeral=True,allowed_mentions=NO_MENTIONS)
+        else:
+            await interaction.response.send_message(embed=embed,ephemeral=True,allowed_mentions=NO_MENTIONS)
+
 class PanelView(discord.ui.View):
     def __init__(self,cog,panel,raid_emojis=None):
         super().__init__(timeout=None)
@@ -454,6 +522,7 @@ class NativeTicketCog(commands.Cog):
         self.panel_lock=asyncio.Lock()
         self.store=store
         self.views=[]
+        self.standard_message_id=None
         self.viewer_origin=None
         self.viewer_runner=None
     async def cog_load(self):
@@ -487,6 +556,9 @@ class NativeTicketCog(commands.Cog):
             self.bot.add_view(view,message_id=message_id)
             self.views.append(view)
         if self.public_enabled:
+            standard=StandardInfoView(self)
+            self.bot.add_view(standard)
+            self.views.append(standard)
             for panel,(channel_id,message_id) in self.public_panels.items():
                 if channel_id!=panel_channel(panel):
                     raise ValueError("Public panel binding has wrong destination")
@@ -771,8 +843,8 @@ class NativeTicketCog(commands.Cog):
                         channel.id,message.id,message.author.id,message.webhook_id,titles,labels,message.pinned)
 
     async def refresh_staff_roster(self,guild):
-        """Edit the existing Sync-authored roster only; do not duplicate another bot's post."""
-        if not self.production or not guild or guild.id!=GUILD_ID or not guild.chunked:
+        """Publish one native roster; refresh its own message on role changes."""
+        if not self.production or not self.public_enabled or not guild or guild.id!=GUILD_ID or not guild.chunked:
             return
         async with self.panel_lock:
             try:
@@ -780,15 +852,11 @@ class NativeTicketCog(commands.Cog):
                 if not isinstance(channel,discord.TextChannel):
                     return
                 matches=[m async for m in channel.history(limit=100)
-                         if m.author.bot and len(m.embeds)==1
-                         and m.embeds[0].title=="NOVUS | Leadership & Staff"]
-                if len(matches)!=1:
-                    logger.warning("Staff roster refresh withheld: expected one roster, found %s",len(matches))
-                    return
-                message=matches[0]
-                if message.author.id!=guild.me.id or message.webhook_id or message.components:
-                    logger.info("Staff roster ownership requires migration channel=%s message=%s author=%s",channel.id,message.id,message.author.id)
-                    return
+                         if m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
+                         and m.embeds[0].title=="NOVUS | Leadership & Staff" and not m.components]
+                if len(matches)>1:
+                    raise ValueError("Ambiguous native staff roster")
+                message=matches[0] if matches else None
                 sections=[]
                 for name,icon_id in (("founder",1534758826199355483),("council",1534759015052083310),
                         ("moderator",1534759333881970839),("trial moderator",1534759524475474155)):
@@ -802,18 +870,64 @@ class NativeTicketCog(commands.Cog):
                 description="\n\n".join(sections)
                 if len(description)>4096:
                     raise ValueError("Staff roster exceeds embed limit")
-                embed=message.embeds[0]
-                if embed.description==description and not embed.fields:
-                    return
-                embed.description=description
-                embed.clear_fields()
-                await message.edit(embed=embed,allowed_mentions=NO_MENTIONS)
+                if message:
+                    embed=message.embeds[0]
+                    if embed.description!=description or embed.fields or embed.colour!=discord.Colour(CYAN):
+                        embed.description=description
+                        embed.clear_fields()
+                        embed.colour=discord.Colour(CYAN)
+                        await message.edit(embed=embed,allowed_mentions=NO_MENTIONS)
+                else:
+                    legacy=await channel.fetch_message(1579064152150773792)
+                    if (legacy.author.id!=1565513296889516072 or legacy.webhook_id
+                            or len(legacy.embeds)!=1 or legacy.embeds[0].title!="NOVUS | Leadership & Staff"
+                            or legacy.components):
+                        raise ValueError("Original roster identity mismatch")
+                    embed=discord.Embed(title="NOVUS | Leadership & Staff",description=description,color=CYAN)
+                    message=await channel.send(embed=embed,allowed_mentions=NO_MENTIONS)
                 fresh=await channel.fetch_message(message.id)
-                if len(fresh.embeds)!=1 or fresh.embeds[0].description!=description:
+                if (fresh.author.id!=guild.me.id or len(fresh.embeds)!=1 or
+                        fresh.embeds[0].description!=description):
                     raise ValueError("Staff roster readback mismatch")
-                logger.info("Staff roster updated message=%s",message.id)
+                logger.info("Native staff roster verified message=%s",message.id)
+                return message.id
             except Exception:
                 logger.exception("Staff roster refresh withheld")
+
+    async def publish_native_standard(self,guild,roster_id):
+        if not self.production or not self.public_enabled or not guild or not roster_id:
+            return
+        async with self.panel_lock:
+            channel=await guild.fetch_channel(panel_channel("application"))
+            expected={"novus:standard:v1:"+k for k in ("requirements","trials","ranks","diary")}
+            def controls(m):
+                return {getattr(c,"custom_id",None) for row in m.components for c in row.children}
+            def is_standard(m):
+                return (m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
+                        and m.embeds[0].title=="NOVUS | The Standard" and controls(m)==expected)
+            found=[m async for m in channel.history(limit=100) if is_standard(m)]
+            if len(found)>1:
+                raise ValueError("Ambiguous native Standard")
+            if found:
+                message=found[0]
+            else:
+                legacy=await channel.fetch_message(1579064194316247196)
+                labels=[getattr(c,"label",None) for row in legacy.components for c in row.children]
+                if (legacy.author.id!=1565513296889516072 or legacy.webhook_id
+                        or len(legacy.embeds)!=1 or legacy.embeds[0].title!="NOVUS | The Standard"
+                        or labels!=["Requirements","Trial Pathways","Clan Ranks","PvM Diary"]):
+                    raise ValueError("Original Standard identity mismatch")
+                for filename in ("reqs.png","rpp.png","pvm-diary.png"):
+                    if not (ARTWORK_ROOT/filename).is_file():
+                        raise ValueError("Original Standard artwork missing: "+filename)
+                embed=legacy.embeds[0].copy()
+                embed.colour=discord.Colour(CYAN)
+                message=await channel.send(embed=embed,view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
+            if not is_standard(await channel.fetch_message(message.id)) or message.id<=roster_id:
+                raise ValueError("Native Standard identity/order mismatch")
+            self.standard_message_id=message.id
+            logger.info("Native Standard verified message=%s",message.id)
+            return message.id
 
     @commands.Cog.listener()
     async def on_member_update(self,before,after):
@@ -837,7 +951,11 @@ class NativeTicketCog(commands.Cog):
             await self.inventory_legacy_public_panels(self.bot.get_guild(GUILD_ID))
         except Exception:
             logger.exception("Legacy panel inventory withheld")
-        await self.refresh_staff_roster(self.bot.get_guild(GUILD_ID))
+        roster_id=await self.refresh_staff_roster(self.bot.get_guild(GUILD_ID))
+        try:
+            await self.publish_native_standard(self.bot.get_guild(GUILD_ID),roster_id)
+        except Exception:
+            logger.exception("Native Standard publication withheld")
         if self.production and self.viewer_origin:
             async with self.panel_lock:
                 try:
