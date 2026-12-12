@@ -354,19 +354,25 @@ class VerifyCog(commands.Cog):
         ready=(len(titles)==3 and titles[1]=="NOVUS | Welcome" and "NOVUS | RSN Verification" in titles[2])
         if not ready:
             from cogs.native_ticket_cog import fetch_embedded_artwork
-            legacy=[]
+            sources=[]
             async for candidate in channel.history(limit=100):
-                if candidate.author.id not in (1565513296889516072,159985870458322944) or candidate.webhook_id:
+                if candidate.author.id not in (1565513296889516072,159985870458322944):
                     continue
-                embeds=list(candidate.embeds)
-                welcome=[e for e in embeds if e.title=="NOVUS | Welcome"]
-                verify=[e for e in embeds if "NOVUS | RSN Verification" in (e.title or "")]
-                banner=[e for e in embeds if not e.title and e.image and e.image.url]
-                if len(welcome)==len(verify)==len(banner)==1:
-                    legacy.append((banner[0],welcome[0],verify[0]))
-            if len(legacy)!=1:
-                raise ValueError("Original welcome artwork source not uniquely identified")
-            banner,welcome,verify=[e.copy() for e in legacy[0]]
+                for index,e in enumerate(candidate.embeds):
+                    title=(e.title or "").strip()
+                    if title=="NOVUS | Welcome" or "NOVUS | RSN Verification" in title or (not title and e.image and e.image.url):
+                        sources.append((candidate.id,index,candidate.author.id,e))
+                logger.info("Legacy welcome inventory message=%s author=%s embeds=%r",candidate.id,candidate.author.id,
+                    [(e.title or "",urlsplit(str(e.image.url or "")).hostname) for e in candidate.embeds])
+            welcome=[row for row in sources if row[3].title=="NOVUS | Welcome"]
+            verify=[row for row in sources if "NOVUS | RSN Verification" in (row[3].title or "")]
+            if len(welcome)!=1 or len(verify)!=1 or welcome[0][2]!=verify[0][2]:
+                raise ValueError("Original welcome/verification embeds not uniquely identified")
+            banners=[row for row in sources if not (row[3].title or "").strip()
+                     and row[2]==welcome[0][2] and (row[0],row[1])<(welcome[0][0],welcome[0][1])]
+            if len(banners)!=1:
+                raise ValueError("Original welcome banner not uniquely identified")
+            banner,welcome,verify=[row[3].copy() for row in (banners[0],welcome[0],verify[0])]
             files=[]
             for index,embed in enumerate((banner,verify)):
                 url=str(embed.image.url or "")
@@ -422,31 +428,74 @@ class VerifyCog(commands.Cog):
         logger.info("Native welcome verified panel=%s invite=%s legacy retained",message.id,invite.id)
 
     @staticmethod
-    def render_welcome_card(avatar_bytes,name,count):
-        image=Image.new("RGB",(900,320),(13,21,34))
+    def render_welcome_card(avatar_bytes,name,count,emblem_bytes=None):
+        """Novus cosmic blue and antique gold; personalized at join time."""
+        import random
+        import math
+        from PIL import ImageFilter
+        W,H=1000,360
+        image=Image.new("RGB",(W,H),"#050a12")
+        pixels=image.load()
+        for y in range(H):
+            for x in range(W):
+                glow=math.exp(-((x-225)**2/38000+(y-180)**2/25000))
+                edge=math.exp(-((x-850)**2/50000+(y-75)**2/18000))
+                pixels[x,y]=(int(5+3*glow+12*edge),int(10+19*glow+7*edge),int(18+47*glow+8*edge))
+        rng=random.Random(346)
+        stars=ImageDraw.Draw(image)
+        for _ in range(290):
+            x,y=rng.randrange(18,W-18),rng.randrange(18,H-18)
+            c=rng.choice(("#1b3650","#28445d","#54432b","#8a6c3d","#285b82"))
+            stars.point((x,y),fill=c)
+        for _ in range(12):
+            x,y=rng.randrange(28,W-28),rng.randrange(28,H-28)
+            stars.line((x-2,y,x+2,y),fill="#556675")
+            stars.line((x,y-2,x,y+2),fill="#556675")
         draw=ImageDraw.Draw(image)
-        draw.rounded_rectangle((10,10,890,310),radius=22,outline="#00A8E1",width=3)
-        draw.rounded_rectangle((20,20,880,300),radius=16,outline="#C5A059",width=1)
+        draw.rectangle((12,12,W-13,H-13),outline="#6d4c25",width=2)
+        draw.rectangle((19,19,W-20,H-20),outline="#b48a48",width=1)
+        for x,y,sx,sy in ((20,20,1,1),(W-21,20,-1,1),(20,H-21,1,-1),(W-21,H-21,-1,-1)):
+            for offset in (0,8,16):
+                draw.line((x+sx*offset,y,x+sx*offset,y+sy*(32-offset)),fill="#e0b56b",width=2)
+                draw.line((x,y+sy*offset,x+sx*(32-offset),y+sy*offset),fill="#e0b56b",width=2)
+        cx,cy=180,180
+        draw.ellipse((cx-119,cy-119,cx+119,cy+119),outline="#735632",width=1)
+        draw.ellipse((cx-109,cy-109,cx+109,cy+109),outline="#00A8E1",width=2)
+        draw.ellipse((cx-99,cy-99,cx+99,cy+99),fill="#080e19",outline="#eac17b",width=4)
         with Image.open(io.BytesIO(avatar_bytes)) as original:
-            avatar=ImageOps.fit(original.convert("RGB"),(156,156))
-        mask=Image.new("L",(156,156),0)
-        ImageDraw.Draw(mask).ellipse((0,0,155,155),fill=255)
-        draw.ellipse((42,80,210,248),fill="#00A8E1")
-        image.paste(avatar,(48,86),mask)
-        def font(size):
+            avatar=ImageOps.fit(original.convert("RGB"),(184,184))
+        mask=Image.new("L",(184,184),0)
+        ImageDraw.Draw(mask).ellipse((0,0,183,183),fill=255)
+        image.paste(avatar,(cx-92,cy-92),mask)
+        draw=ImageDraw.Draw(image)
+        for x,y in ((cx,cy-119),(cx+119,cy),(cx,cy+119),(cx-119,cy)):
+            draw.polygon([(x,y-6),(x+4,y),(x,y+6),(x-4,y)],fill="#eac17b")
+        def font(size,serif=False,bold=False):
+            filename=("DejaVuSerif-Bold.ttf" if serif else "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
             try:
-                return ImageFont.truetype("DejaVuSans.ttf",size)
+                return ImageFont.truetype(filename,size)
             except OSError:
                 return ImageFont.load_default(size=size)
-        draw.text((244,52),"N O V U S",font=font(29),fill="#EAC17B")
-        draw.text((244,105),"WELCOME",font=font(24),fill="#00A8E1")
-        label=name[:64]
-        while len(label)>1 and draw.textlength(label,font=font(38))>610:
+        draw.text((330,49),"N O V U S",font=font(42,serif=True),fill="#eac17b",stroke_width=1,stroke_fill="#64441e")
+        draw.line((332,109,780,109),fill="#92713d",width=1)
+        draw.polygon([(550,103),(556,109),(550,115),(544,109)],fill="#00A8E1")
+        draw.text((332,128),"WELCOME TO THE CLAN",font=font(17,bold=True),fill="#67caff")
+        label=name[:80]
+        name_font=font(39,bold=True)
+        while len(label)>1 and draw.textlength(label+("…" if label!=name else ""),font=name_font)>610:
             label=label[:-1]
         if label!=name:
             label=label.rstrip()+"…"
-        draw.text((244,147),label,font=font(38),fill="#F5F7FA")
-        draw.text((244,209),f"Member #{count:,}",font=font(24),fill="#A9C9FF")
+        draw.text((330,158),label,font=name_font,fill="#f1f4fa")
+        draw.text((332,223),f"MEMBER #{count:,}",font=font(22,bold=True),fill="#eac17b")
+        draw.text((332,280),"OSRS  •  PVM CLAN  •  WORLD 346",font=font(15),fill="#9aafc8")
+        if emblem_bytes:
+            with Image.open(io.BytesIO(emblem_bytes)) as original:
+                emblem=ImageOps.fit(original.convert("RGBA"),(82,82))
+            emask=Image.new("L",(82,82),0)
+            ImageDraw.Draw(emask).ellipse((0,0,81,81),fill=255)
+            draw.ellipse((870,37,958,125),outline="#c5a059",width=2)
+            image.paste(emblem,(873,40),emask)
         result=io.BytesIO()
         image.save(result,format="PNG")
         result.seek(0)
@@ -464,7 +513,13 @@ class VerifyCog(commands.Cog):
         try:
             data=await member.display_avatar.with_size(256).with_static_format("png").read()
             count=member.guild.member_count or len(member.guild.members)
-            card=await asyncio.to_thread(self.render_welcome_card,data,member.display_name,count)
+            emblem=None
+            if member.guild.icon:
+                try:
+                    emblem=await member.guild.icon.with_size(128).with_static_format("png").read()
+                except discord.HTTPException:
+                    logger.warning("Native welcome emblem unavailable")
+            card=await asyncio.to_thread(self.render_welcome_card,data,member.display_name,count,emblem)
             await channel.send(f"Welcome to **Novus**, {member.mention}!",
                 file=discord.File(card,filename="novus-welcome.png"),
                 allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False))
