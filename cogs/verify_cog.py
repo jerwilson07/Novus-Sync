@@ -601,11 +601,28 @@ class VerifyCog(commands.Cog):
                 or os.environ.get("NOVUS_NATIVE_WELCOME_ENABLED")!="true"):
             return
         channel=member.guild.get_channel(1532824813016580266)
-        if not isinstance(channel,discord.TextChannel):
+        if isinstance(channel,discord.TextChannel):
+            try:
+                await channel.send(f"➡️ {member.mention} joined Novus.",
+                    allowed_mentions=discord.AllowedMentions.none())
+                logger.info("Native landing-pad join delivered member=%s",member.id)
+            except discord.HTTPException:
+                logger.exception("Native landing-pad join failed member=%s",member.id)
+        else:
             logger.warning("Native landing-pad unavailable")
-            return
+        # Onboarding is private and independent of the public announcement.
+        verification_url=f"https://discord.com/channels/{NOVUS_GUILD_ID}/1533538493714792539"
+        rules_url=f"https://discord.com/channels/{NOVUS_GUILD_ID}/1532827531487477800"
+        message=(f"Welcome to **Novus**, {discord.utils.escape_markdown(member.display_name)}!\n\n"
+                 f"Please review our [rules]({rules_url}), then head to "
+                 f"[welcome-and-verify]({verification_url}) and select **Verify Your RSN** "
+                 "to get started.")
+        card=None
         try:
-            data=await member.display_avatar.with_size(256).with_static_format("png").read()
+            try:
+                data=await member.display_avatar.with_size(256).with_static_format("png").read()
+            except discord.HTTPException:
+                data=None
             count=member.guild.member_count or len(member.guild.members)
             emblem=None
             try:
@@ -613,12 +630,19 @@ class VerifyCog(commands.Cog):
             except Exception:
                 logger.exception("Native welcome compass unavailable; sending welcome without emblem")
             card=await asyncio.to_thread(self.render_welcome_card,data,member.display_name,count,emblem)
-            await channel.send(f"Welcome to **Novus**, {member.mention}!",
-                file=discord.File(card,filename="novus-welcome.png"),
-                allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False))
-            logger.info("Native landing-pad welcome delivered member=%s",member.id)
         except Exception:
-            logger.exception("Native landing-pad welcome failed member=%s",member.id)
+            logger.exception("Native welcome card rendering failed; using text member=%s",member.id)
+        try:
+            kwargs={"allowed_mentions":discord.AllowedMentions.none()}
+            if card is not None:
+                kwargs["file"]=discord.File(card,filename="novus-welcome.png")
+            await member.send(message,**kwargs)
+            logger.info("Native private welcome delivered member=%s card=%s",member.id,card is not None)
+        except discord.Forbidden:
+            # Closed DMs are normal; the public verification panel remains accessible.
+            logger.info("Native private welcome unavailable (DMs closed) member=%s",member.id)
+        except discord.HTTPException:
+            logger.exception("Native private welcome failed member=%s",member.id)
 
     async def ensure_panel(self, force=False):
         # Reuse the same panel across restarts; never delete existing welcome embeds.
