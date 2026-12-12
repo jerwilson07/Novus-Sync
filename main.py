@@ -1478,7 +1478,7 @@ class WOMBot(
                 )
                 and filename != "__init__.py"
                 and filename != "api_cog.py"
-                # Retired winner workflow test harnesses must not load in production.
+                # Historical harnesses are retired; do not load if accidentally restored.
                 and filename not in {"winner_test_claims.py", "winner_test_cog.py"}
                 # Imported by trial_progress_cog; not a standalone Discord cog.
                 and filename != "trial_reminder_actions.py"

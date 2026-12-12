@@ -455,3 +455,11 @@ class WorkflowSwitchTests(unittest.TestCase):
             self.assertFalse(flags["WOM_WINNER_CLAIMS_WRITE"])
             self.assertTrue(all(type(value) is bool for value in flags.values()))
             self.assertNotIn("WOM_API_KEY",flags)
+
+
+class RetiredWinnerHarnessTests(unittest.TestCase):
+    def test_retired_discord_winner_harness_not_shipped(self):
+        from pathlib import Path
+        root=Path(w.__file__).parent
+        self.assertFalse((root/"winner_test_claims.py").exists())
+        self.assertFalse((root/"winner_test_cog.py").exists())
