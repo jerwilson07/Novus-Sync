@@ -412,11 +412,58 @@ class VerifyCog(commands.Cog):
         # message. No separate post, second button, or navigation.
         fresh=await channel.fetch_message(message.id)
         invite_text="Share this link with your friends:\n"+chr(96)+"https://discord.gg/novusosrs"+chr(96)
-        if len(fresh.embeds)==3:
+        artwork_names=("novus-animated-banner.gif","novus-rsn-verification.")
+        exposed=[a for a in fresh.attachments if a.filename==artwork_names[0]
+                 or a.filename.startswith(artwork_names[1])]
+        if len(fresh.embeds)==3 or exposed:
+            # Discord resolves attachment:// references to CDN URLs on fetch.
+            # Re-serializing these URLs leaves the files exposed as a gallery.
+            # Restore both attachment references and upload their original bytes
+            # together with the final embed in one atomic edit.
+            from cogs.native_ticket_cog import fetch_embedded_artwork
+            import hashlib
+            embeds=[e.copy() for e in fresh.embeds[:3]]
+            files=[]
+            for index,expected in ((0,artwork_names[0]),(2,artwork_names[1])):
+                e=embeds[index]
+                urls=[str(e.image.url or ""),str(e.image.proxy_url or "")]
+                urls.extend(str(a.url) for a in exposed if a.filename==expected or
+                            (index==2 and a.filename.startswith(expected)))
+                source=None
+                for url in urls:
+                    parsed=urlsplit(url)
+                    if (parsed.scheme=="https" and parsed.netloc in ("cdn.discordapp.com","media.discordapp.net")
+                            and re.fullmatch(r"/attachments/"+str(channel.id)+r"/[0-9]+/[^/]+",parsed.path)
+                            and (parsed.path.rsplit("/",1)[-1]==expected or
+                                 (index==2 and parsed.path.rsplit("/",1)[-1].startswith(expected)))):
+                        source=url
+                        break
+                if not source:
+                    raise ValueError("Welcome artwork repair source unavailable")
+                data=await fetch_embedded_artwork(source,8*1024*1024)
+                if index==0:
+                    if hashlib.sha256(data).hexdigest()!="c40c76852a01ae100de9e375b32df29158da90333542a024dcbc701a6105bb6c":
+                        raise ValueError("Welcome banner repair hash mismatch")
+                    filename=expected
+                else:
+                    if data[:6] in (b"GIF87a",b"GIF89a"):
+                        ext="gif"
+                    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+                        ext="png"
+                    elif data.startswith(b"\xff\xd8\xff"):
+                        ext="jpg"
+                    elif data.startswith(b"RIFF") and data[8:12]==b"WEBP":
+                        ext="webp"
+                    else:
+                        raise ValueError("Unsupported RSN artwork repair format")
+                    filename=expected+ext
+                e.set_image(url="attachment://"+filename)
+                files.append(discord.File(io.BytesIO(data),filename=filename))
             invite=discord.Embed(title="NOVUS | Server Invite",description=invite_text,color=0x00A8E1)
-            await fresh.edit(embeds=[*fresh.embeds,invite],view=VerifyView(self),
+            await fresh.edit(embeds=[*embeds,invite],attachments=files,view=VerifyView(self),
                              allowed_mentions=discord.AllowedMentions.none())
             fresh=await channel.fetch_message(message.id)
+            logger.info("Native welcome artwork references restored panel=%s",fresh.id)
         if (fresh.author.id!=self.bot.user.id or len(fresh.embeds)!=4
                 or fresh.embeds[1].title!="NOVUS | Welcome"
                 or "NOVUS | RSN Verification" not in (fresh.embeds[2].title or "")
@@ -603,7 +650,12 @@ class VerifyCog(commands.Cog):
                 if message is None:
                     message = await channel.send(view=VerifyView(self))
                 else:
-                    await message.edit(content=PANEL_TEXT, view=VerifyView(self))
+                    # Avoid rewriting an already correct panel on every reconnect.
+                    components=[c for r in message.components for c in r.children]
+                    if (message.content or len(components)!=1
+                            or getattr(components[0],"custom_id",None)!="novus:verify:rsn:v1"
+                            or components[0].style!=discord.ButtonStyle.success):
+                        await message.edit(content=PANEL_TEXT, view=VerifyView(self))
                 conn.execute(
                     "INSERT OR REPLACE INTO verification_panels (guild_id, channel_id, message_id) VALUES (?, ?, ?)",
                     (guild.id, channel.id, message.id),
