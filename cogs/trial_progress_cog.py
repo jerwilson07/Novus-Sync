@@ -398,7 +398,7 @@ class TrialProgressCog(commands.Cog):
             return
         guild=self.bot.get_guild(GUILD)
         hub=guild.get_channel(HUB) if guild else None
-        if not isinstance(hub,discord.TextChannel) or hub.name!="trial-member-hub":
+        if guild.id!=GUILD or not isinstance(hub,discord.TextChannel) or hub.id!=HUB or hub.guild.id!=GUILD:
             return
         with closing(db()) as c:
             rows=c.execute("SELECT day,message_id FROM trial_progress_deliveries ORDER BY day DESC").fetchall()

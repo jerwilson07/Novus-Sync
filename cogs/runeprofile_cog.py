@@ -28,6 +28,12 @@ ANONYMOUS_REQUEST_INTERVAL = 2.6
 AUTHENTICATED_REQUEST_INTERVAL = 0.6
 TITLE = "✦ Novus Combat Achievement Promotions"
 
+def verified_staff_channel(guild, channel):
+    """Canonical destination; channel names and emoji are presentation only."""
+    return bool(guild.id==GUILD and isinstance(channel,discord.TextChannel)
+                and channel.id==MOD_CHAT and channel.guild.id==GUILD
+                and not channel.permissions_for(guild.default_role).view_channel)
+
 def db():
     return sqlite3.connect("wom_multi.db", timeout=5)
 
@@ -229,7 +235,7 @@ class RuneProfileCog(commands.Cog):
             if not guild or not sync or not guild.me:
                 return
             channel=guild.get_channel(MOD_CHAT)
-            if not isinstance(channel,discord.TextChannel) or channel.name!="mod-chat" or channel.permissions_for(guild.default_role).view_channel:
+            if not verified_staff_channel(guild,channel):
                 return
             perms=channel.permissions_for(guild.me)
             if not (perms.send_messages and perms.read_message_history):
@@ -321,7 +327,7 @@ class RuneProfileCog(commands.Cog):
     async def audit_once(self,guild,day):
         sync=self.bot.get_cog("TasksCog")
         channel=guild.get_channel(MOD_CHAT)
-        if not sync or not isinstance(channel,discord.TextChannel) or channel.name!="mod-chat" or not guild.me:
+        if not sync or not verified_staff_channel(guild,channel) or not guild.me:
             return
         if channel.permissions_for(guild.default_role).view_channel:
             return
@@ -662,7 +668,7 @@ class RuneProfileCog(commands.Cog):
         if status!=200 or not has_verifiable_wom_roster(group) or group.get("id")!=25802:
             return
         channel=guild.get_channel(MOD_CHAT)
-        if not isinstance(channel,discord.TextChannel) or channel.name!="mod-chat":
+        if not verified_staff_channel(guild,channel):
             return
         msg=await channel.fetch_message(1575573807857532929)
         if msg.author.id!=self.bot.user.id or not msg.embeds:
@@ -742,7 +748,7 @@ class RuneProfileCog(commands.Cog):
         key=f"novus_ca_staff_report_20261126:{GUILD}"
         label="✦ Novus Noon Staff Sync • CA Update"
         channel=guild.get_channel(MOD_CHAT)
-        if not isinstance(channel,discord.TextChannel) or channel.name!="mod-chat" or not guild.me:
+        if not verified_staff_channel(guild,channel) or not guild.me:
             return
         perms=channel.permissions_for(guild.me)
         if not (perms.send_messages and perms.embed_links and perms.read_message_history):
@@ -782,7 +788,7 @@ class RuneProfileCog(commands.Cog):
                 if sync._one_time_delivery_sent(conn.cursor(),key):
                     return
             channel=guild.get_channel(MOD_CHAT)
-            if not isinstance(channel,discord.TextChannel) or channel.name!="mod-chat":
+            if not verified_staff_channel(guild,channel):
                 return
             msg=await channel.fetch_message(message_id)
             if (msg.author.id!=self.bot.user.id or not msg.embeds

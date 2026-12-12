@@ -100,3 +100,29 @@ class RuneProfileTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class StaffChannelIdentityTests(unittest.TestCase):
+    def test_emoji_renames_do_not_block_audit_and_wrong_channels_are_rejected(self):
+        from unittest.mock import patch
+        from cogs import runeprofile_cog as rp
+        class FakeText:
+            def permissions_for(self,role):
+                return SimpleNamespace(view_channel=self.public)
+        guild=SimpleNamespace(id=rp.GUILD,default_role=object())
+        channel=FakeText()
+        channel.guild=guild
+        channel.id=rp.MOD_CHAT
+        channel.public=False
+        with patch.object(rp.discord,"TextChannel",FakeText):
+            for name in ("mod-chat","⚖️│mod-chat","renamed"):
+                channel.name=name
+                self.assertTrue(rp.verified_staff_channel(guild,channel))
+            channel.public=True
+            self.assertFalse(rp.verified_staff_channel(guild,channel))
+            channel.public=False
+            channel.id+=1
+            self.assertFalse(rp.verified_staff_channel(guild,channel))
+            channel.id=rp.MOD_CHAT
+            channel.guild=SimpleNamespace(id=1)
+            self.assertFalse(rp.verified_staff_channel(guild,channel))
