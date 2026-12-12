@@ -47,3 +47,37 @@ class SafeReloadTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await reload_readonly_export(bot)
         bot.reload_extension.assert_not_awaited()
+
+
+class DiscordExtensionIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_real_loader_preserves_other_commands_and_shared_lock(self):
+        import discord
+        from discord import app_commands
+        from discord.ext import commands
+
+        bot = commands.Bot(command_prefix="!", intents=discord.Intents.none())
+
+        @app_commands.command(name="unrelated", description="Unrelated maintenance sentinel")
+        async def unrelated(interaction: discord.Interaction):
+            pass
+
+        async with bot:
+            bot.tree.add_command(unrelated)
+            await bot.load_extension(EXPORT_EXTENSION)
+            original_cog = bot.get_cog("ServerExportCog")
+            original_command = bot.tree.get_command("serverexport")
+            self.assertIsNotNone(original_cog)
+            self.assertIsNotNone(original_command)
+            original_names = {command.name for command in bot.tree.get_commands()}
+            lock = export_lock(bot)
+
+            with unittest.mock.patch.object(bot.tree, "sync", new_callable=AsyncMock) as sync:
+                for _ in range(2):
+                    await reload_readonly_export(bot)
+                    self.assertIsNot(bot.get_cog("ServerExportCog"), original_cog)
+                    self.assertIsNotNone(bot.tree.get_command("serverexport"))
+                    self.assertIs(bot.tree.get_command("unrelated"), unrelated)
+                    self.assertEqual({command.name for command in bot.tree.get_commands()}, original_names)
+                    self.assertIs(export_lock(bot), lock)
+                    self.assertFalse(lock.locked())
+                sync.assert_not_awaited()
