@@ -294,93 +294,136 @@ def branded_headings(content):
                   lambda m: m.group(1) + branded_title(m.group(2)), content)
 
 
+def status_component_fields(value):
+    """Update visual status text and emoji only; preserve persistent IDs, URLs and evidence."""
+    if isinstance(value,list):
+        return [status_component_fields(v) for v in value]
+    if not isinstance(value,dict):
+        return value
+    out=dict(value)
+    if value.get("type")==10 and isinstance(value.get("content"),str):
+        out["content"]=branded_headings(replace_status_marks(value["content"]))
+    for key in ("components","accessory","options"):
+        if key in value:
+            out[key]=status_component_fields(value[key])
+    emoji=value.get("emoji")
+    if isinstance(emoji,dict):
+        name=emoji.get("name")
+        if (emoji.get("id") in (None,"1154902522008445078",1154902522008445078)
+                and name in (*_LEGACY_CHECKS,"Check")):
+            out["emoji"]={"id":"1575270636455076010","name":"neoncheck","animated":True}
+        elif emoji.get("id") is None and name in ("✖️","✖","✗","✘"):
+            out["emoji"]={"id":None,"name":STATUS_X}
+    return out
+
+
+def status_history_parts(parts):
+    def fields(value):
+        if isinstance(value,str):
+            return replace_status_marks(value)
+        if isinstance(value,list):
+            return [fields(v) for v in value]
+        if isinstance(value,dict):
+            return {k:fields(v) if k not in ("url","icon_url","proxy_url") else v for k,v in value.items()}
+        return value
+    out={"content":branded_headings(replace_status_marks(parts["content"])),
+         "embeds":fields(parts["embeds"]),
+         "components":status_component_fields(parts["components"])}
+    for embed in out["embeds"]:
+        if "title" in embed:
+            embed["title"]=branded_title(embed["title"])
+    return out
+
+
 async def migrate_existing_checks(client):
-    """Update owned, visible, non-ephemeral message text/embeds, in place."""
-    await asyncio.sleep(60)  # Let normal startup card refreshes finish first.
-    guild = client.get_guild(_NOVUS_GUILD)
-    if guild is None:
+    """Reconcile existing bot-owned messages, including Components V2, in place."""
+    await asyncio.sleep(60)
+    guild=client.get_guild(_NOVUS_GUILD)
+    if guild is None or client.user is None:
         return
-    # Use the exact usable server emoji; never create a replacement emoji.
     import sqlite3
-    state_path = os.path.join(os.getenv("NOVUS_DATA_DIR") or ("/data" if os.path.isdir("/data") and os.access("/data", os.W_OK) else "."), "novus-ui-migrations.sqlite3")
-    key = f"status-history-v6-icons:{client.user.id}:{guild.id}"
+    from discord.http import Route
+    state_path=os.path.join(os.getenv("NOVUS_DATA_DIR") or ("/data" if os.path.isdir("/data") and os.access("/data",os.W_OK) else "."),"novus-ui-migrations.sqlite3")
+    key=f"status-history-v7-components:{client.user.id}:{guild.id}"
     with sqlite3.connect(state_path) as conn:
         conn.execute("CREATE TABLE IF NOT EXISTS migrations (key TEXT PRIMARY KEY)")
-        if conn.execute("SELECT 1 FROM migrations WHERE key=?", (key,)).fetchone():
+        if conn.execute("SELECT 1 FROM migrations WHERE key=?",(key,)).fetchone():
             return
-    log = logging.getLogger("novus.ui")
-    counts = {"channels":0,"messages":0,"edited":0,"unreadable":0,"errors":0,"component_only":0}
-    def replace_fields(value):
-        if isinstance(value, str):
-            return replace_status_marks(value)
-        if isinstance(value, list):
-            return [replace_fields(v) for v in value]
-        if isinstance(value, dict):
-            return {k:replace_fields(v) if k not in ("url","icon_url","proxy_url") else v for k,v in value.items()}
-        return value
-    def contains_component_check(message):
-        return any(any(mark in json.dumps(c.to_dict(), ensure_ascii=False) for mark in (*_LEGACY_CHECKS, "✖️", "✖")) for c in message.components)
-    channels = {c.id:c for c in list(guild.text_channels) + list(guild.threads)}
+    log=logging.getLogger("novus.ui")
+    try:
+        emojis=await guild.fetch_emojis()
+        if not any(e.id==1575270636455076010 and e.available for e in emojis):
+            log.warning("Status history migration withheld: canonical emoji unavailable")
+            return
+    except discord.HTTPException:
+        log.warning("Status history migration withheld: emoji inventory unavailable")
+        return
+    counts=dict(channels=0,messages=0,edited=0,unreadable=0,errors=0,evidence_skipped=0)
+    def parts(message):
+        return {"content":message.content,"embeds":[e.to_dict() for e in message.embeds],
+                "components":[c.to_dict() for c in message.components]}
+    channels={c.id:c for c in list(guild.text_channels)+list(guild.threads)}
     try:
         for thread in await guild.active_threads():
-            channels[thread.id] = thread
+            channels[thread.id]=thread
     except discord.HTTPException:
-        pass
-    # Read only channels this bot can access. No cross-server access.
+        counts["errors"]+=1
     for channel in channels.values():
         if guild.me is None:
+            counts["errors"]+=1
             break
-        permissions = channel.permissions_for(guild.me)
-        if not permissions.view_channel or not permissions.read_message_history:
-            counts["unreadable"] += 1
+        perms=channel.permissions_for(guild.me)
+        if not perms.view_channel or not perms.read_message_history or getattr(channel,"archived",False):
+            counts["unreadable"]+=1
             continue
-        counts["channels"] += 1
+        counts["channels"]+=1
         try:
             async for message in channel.history(limit=None):
-                if message.author.id != client.user.id or message.flags.ephemeral:
+                if message.author.id!=client.user.id or message.flags.ephemeral:
                     continue
-                counts["messages"] += 1
-                content = message.content
-                edits = {}
-                revised_content = branded_headings(replace_status_marks(content))
-                if revised_content != content:
-                    edits["content"] = revised_content
-                old = [e.to_dict() for e in message.embeds]
-                new = replace_fields(old)
-                for embed in new:
-                    if "title" in embed:
-                        embed["title"] = branded_title(embed["title"])
-                # Preserve evidence when Discord returns an embed image but
-                # omits its attachment metadata. Do not risk an image loss.
-                if new != old and any(e.get("image", {}).get("url") for e in old) and not message.attachments:
-                    counts["component_only"] += 1
-                    new = old
-                if new != old:
-                    edits["embeds"] = [discord.Embed.from_dict(e) for e in new]
-                if contains_component_check(message):
-                    # A separate renderer owns the active view. Never replace
-                    # callbacks by reconstructing a generic persistent view.
-                    counts["component_only"] += 1
-                if not edits:
-                    continue
-                if getattr(message.flags,"is_components_v2",False):
-                    counts["component_only"] += 1
+                counts["messages"]+=1
+                original=parts(message)
+                if status_history_parts(original)==original:
                     continue
                 try:
-                    # Omitting view and attachments retains all controls/files.
-                    await message.edit(**edits,allowed_mentions=discord.AllowedMentions.none())
-                    counts["edited"] += 1
-                    await asyncio.sleep(0.3)
+                    latest=await channel.fetch_message(message.id)
+                    if latest.author.id!=client.user.id or latest.flags.ephemeral:
+                        continue
+                    original=parts(latest)
+                    revised=status_history_parts(original)
+                    edits={k:v for k,v in revised.items() if v!=original[k]}
+                    if "embeds" in edits and any(e.get("image",{}).get("url") for e in original["embeds"]) and not latest.attachments:
+                        edits.pop("embeds")
+                        counts["evidence_skipped"]+=1
+                    if getattr(latest.flags,"is_components_v2",False):
+                        edits.pop("content",None)
+                        edits.pop("embeds",None)
+                    if not edits:
+                        continue
+                    edits["allowed_mentions"]={"parse":[]}
+                    # Never replace views via a generic renderer or resend attachments.
+                    # Only changed visual fields are PATCHed; custom IDs are retained.
+                    await client.http.request(Route("PATCH","/channels/{channel_id}/messages/{message_id}",channel_id=channel.id,message_id=latest.id),json=edits)
+                    confirmed=await channel.fetch_message(latest.id)
+                    saved=parts(confirmed)
+                    normalized=status_history_parts(saved)
+                    if any(saved[k]!=normalized[k] for k in edits if k!="allowed_mentions"):
+                        counts["errors"]+=1
+                        log.warning("Status history readback mismatch message=%s",latest.id)
+                    else:
+                        counts["edited"]+=1
+                    await asyncio.sleep(1.0)
                 except discord.NotFound:
                     continue
                 except discord.HTTPException:
-                    counts["errors"] += 1
+                    counts["errors"]+=1
+                    log.exception("Status history edit failed message=%s",message.id)
         except discord.Forbidden:
-            counts["unreadable"] += 1
+            counts["unreadable"]+=1
         except Exception:
-            counts["errors"] += 1
-            log.exception("Check history scan failed for channel %s",channel.id)
-        await asyncio.sleep(0.2)
+            counts["errors"]+=1
+            log.exception("Status history scan failed channel=%s",channel.id)
+        await asyncio.sleep(0.3)
     log.info("Novus status history migration complete %s",counts)
     if not counts["errors"]:
         with sqlite3.connect(state_path) as conn:

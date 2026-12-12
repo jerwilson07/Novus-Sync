@@ -100,3 +100,22 @@ class CanonicalStatusTests(unittest.TestCase):
         canonical = "<a:neoncheck:1575270636455076010> ❌ ⚠️"
         self.assertEqual(replace_status_marks("✅ ✖️ :warning:"), canonical)
         self.assertEqual(replace_status_marks(canonical), canonical)
+
+
+class HistoricalComponentBrandingTests(unittest.TestCase):
+    def test_preserves_component_ids_and_evidence(self):
+        from novus_logging import status_history_parts,check
+        original={"content":"","embeds":[],"components":[{"type":17,"components":[
+            {"type":10,"content":"✅ Complete ✖️ Closed"},
+            {"type":1,"components":[{"type":2,"style":2,"custom_id":"legacy✅","label":"Open","emoji":{"id":None,"name":"✅"}},{"type":2,"style":5,"url":"https://example.invalid/✅","label":"Proof"}]},
+            {"type":12,"items":[{"media":{"url":"attachment://proof.png"}}]}
+        ]}]}
+        revised=status_history_parts(original)
+        children=revised["components"][0]["components"]
+        self.assertEqual(children[0]["content"],check()+" Complete ❌ Closed")
+        self.assertEqual(children[1]["components"][0]["custom_id"],"legacy✅")
+        self.assertEqual(children[1]["components"][0]["emoji"]["id"],"1575270636455076010")
+        self.assertEqual(children[1]["components"][1],original["components"][0]["components"][1]["components"][1])
+        self.assertEqual(children[2],original["components"][0]["components"][2])
+        self.assertEqual(status_history_parts(revised),revised)
+        self.assertEqual(original["components"][0]["components"][0]["content"],"✅ Complete ✖️ Closed")
