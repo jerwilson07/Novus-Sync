@@ -356,8 +356,10 @@ class VerifyCog(commands.Cog):
             from cogs.native_ticket_cog import fetch_embedded_artwork
             sources=[]
             async for candidate in channel.history(limit=100):
-                if candidate.author.id not in (1565513296889516072,159985870458322944):
+                if not (candidate.author.bot or candidate.webhook_id) or candidate.author.id==self.bot.user.id:
                     continue
+                # Legacy MEE6 custom-bot/webhook identity can differ from its application ID.
+                # Match the exact original titles and a unique same-author banner in this canonical channel.
                 for index,e in enumerate(candidate.embeds):
                     title=(e.title or "").strip()
                     if title=="NOVUS | Welcome" or "NOVUS | RSN Verification" in title or (not title and e.image and e.image.url):
