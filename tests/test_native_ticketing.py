@@ -505,3 +505,87 @@ class DiscordArtworkReadbackTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(embedded_artwork_cdn_url(message(url),123,"reqs.png"))
         url="https://media.discordapp.net/attachments/123/456/reqs.png"
         self.assertEqual(embedded_artwork_cdn_url(message("attachment://reqs.png",url),123,"reqs.png"),url)
+
+
+class ArchiveLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise the Discord adapter with a real durable store and fake network."""
+    def fixture(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import AsyncMock
+        from datetime import datetime, timezone
+        import discord
+
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        store = TicketStore(Path(temp.name)/"tickets.sqlite")
+        record, created = store.reserve("support", OWNER, public=True)
+        self.assertTrue(created)
+        self.assertTrue(store.opened(record.number, CHANNEL))
+        record = store.get(record.number)
+        bot = NS(id=999)
+        guild = NS(id=GUILD_ID, me=bot, owner_id=998, members=[], icon=None,
+                   filesize_limit=24*1024*1024)
+        channel = NS(id=CHANNEL, guild=guild, name=f"{record.number}-support",
+                     category_id=TYPES["support"].category,
+                     topic=ticket_topic("support", OWNER), overwrites={},
+                     created_at=datetime.now(timezone.utc),
+                     edit=AsyncMock(), delete=AsyncMock())
+        gone = discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Channel")
+        guild.fetch_channel = AsyncMock(side_effect=[channel, gone])
+        payload = b"verified archive bytes"
+        attachment = NS(filename=f"novus-ticket-{record.number}.zip",
+                        read=AsyncMock(return_value=payload))
+        receipt = NS(id=TRANSCRIPT, author=bot, attachments=[attachment])
+        dest = NS(send=AsyncMock(return_value=receipt), fetch_message=AsyncMock(return_value=receipt))
+        cog = NS(store=store, production=True, viewer_origin=None,
+                 private_archive_channel=AsyncMock(return_value=dest),
+                 require_no_threads=AsyncMock(), compact_archive_receipt=AsyncMock())
+        return NS(store=store, record=record, actor=NS(id=997), channel=channel,
+                  guild=guild, cog=cog, dest=dest, receipt=receipt, payload=payload)
+
+    async def archive(self, f, snapshots):
+        from unittest.mock import patch, AsyncMock
+        from cogs.native_ticket_cog import NativeTicketCog
+        with patch("cogs.native_ticket_cog.history_snapshot", new=AsyncMock(side_effect=[([], s) for s in snapshots])), \
+             patch("cogs.native_ticket_cog.archive_bytes", new=AsyncMock(return_value=f.payload)), \
+             patch("cogs.native_ticket_cog.ArchiveView", return_value=None):
+            await NativeTicketCog.archive_verified_ticket(f.cog, f.record, f.actor, f.channel)
+
+    async def test_verified_receipt_precedes_deletion_and_survives_restart(self):
+        from native_ticket_archive import digest
+        f = self.fixture()
+        async def delete(**kwargs):
+            saved = f.store.get(f.record.number)
+            self.assertEqual(saved.state, "archived")
+            self.assertEqual(saved.transcript_id, TRANSCRIPT)
+            self.assertEqual(f.store.archive_hash(saved.number), digest(f.payload))
+        f.channel.delete.side_effect = delete
+        await self.archive(f, ["same"]*4)
+        f.channel.delete.assert_awaited_once()
+        f.dest.send.assert_awaited_once()
+        self.assertEqual(TicketStore(f.store.path).get(f.record.number).state, "deleted")
+
+    async def test_corrupt_attachment_never_authorizes_deletion(self):
+        f = self.fixture()
+        f.receipt.attachments[0].read.return_value = b"wrong bytes"
+        with self.assertRaisesRegex(ValueError, "Archive delivery not verified"):
+            await self.archive(f, ["same"]*4)
+        f.channel.delete.assert_not_awaited()
+        self.assertEqual(f.store.get(f.record.number).state, "archiving")
+        self.assertFalse(f.store.deletion_allowed(f.record.number, CHANNEL))
+
+    async def test_history_change_after_receipt_never_deletes(self):
+        f = self.fixture()
+        with self.assertRaisesRegex(ValueError, "changed before deletion"):
+            await self.archive(f, ["same", "same", "same", "changed"])
+        f.channel.delete.assert_not_awaited()
+        self.assertEqual(f.store.get(f.record.number).state, "archived")
+
+    async def test_unconfirmed_discord_deletion_keeps_archive_for_reconciliation(self):
+        f = self.fixture()
+        f.guild.fetch_channel.side_effect = [f.channel, f.channel]
+        with self.assertRaisesRegex(ValueError, "Channel deletion not confirmed"):
+            await self.archive(f, ["same"]*4)
+        f.channel.delete.assert_awaited_once()
+        self.assertEqual(f.store.get(f.record.number).state, "archived")
+        f.cog.compact_archive_receipt.assert_not_awaited()
