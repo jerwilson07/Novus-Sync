@@ -1434,6 +1434,14 @@ class WOMBot(
         self
     ):
         init_db()
+        try:
+            from novus_live_config import LiveConfig
+            snapshot,status=await asyncio.to_thread(
+                lambda: LiveConfig(DB_PATH).apply_deployment_manifest(
+                    os.path.join(PROJECT_ROOT,"sync_branding.json")))
+            logger.info("Sync deployment branding status=%s revision=%s",status,snapshot.revision)
+        except Exception:
+            logger.exception("Sync deployment branding rejected; retaining existing configuration")
         self.add_dynamic_items(VerificationReviewButton)
 
         self.http_session = (

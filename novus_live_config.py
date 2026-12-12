@@ -136,6 +136,64 @@ class LiveConfig:
                 conn.rollback()
                 raise
 
+    def apply_deployment_manifest(self, manifest):
+        """Accept only bounded checked-in branding requests at startup.
+
+        Repository write access is the authorization boundary. The deployment
+        actor is not represented as a Discord member. Request IDs are stored
+        transactionally so a restart cannot reapply an old request.
+        """
+        from pathlib import Path
+        raw = Path(manifest).read_bytes()
+        if len(raw) > 4096:
+            raise ConfigError("Deployment manifest too large")
+        def unique(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ConfigError("Duplicate manifest key")
+                result[key] = value
+            return result
+        data = json.loads(raw, object_pairs_hook=unique)
+        if data == {"enabled": False} and data["enabled"] is False:
+            return self.snapshot(), "disabled"
+        if not isinstance(data, dict) or set(data) != {"enabled","request_id","expected_revision","changes"} or data["enabled"] is not True:
+            raise ConfigError("Invalid deployment manifest")
+        request_id, expected, changes = data["request_id"], data["expected_revision"], data["changes"]
+        if not isinstance(request_id,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{8,64}",request_id):
+            raise ConfigError("Invalid deployment request ID")
+        if type(expected) is not int or expected < 0:
+            raise ConfigError("Invalid deployment revision")
+        if not isinstance(changes,dict) or not changes or set(changes)-{"branding.general_color","branding.diary_color"}:
+            raise ConfigError("Unsupported deployment changes")
+        changes = {key:validate(key,value) for key,value in changes.items()}
+        payload = self._encode({"expected_revision":expected,"changes":changes})
+        with closing(self._connect()) as conn, conn:
+            conn.execute("""CREATE TABLE IF NOT EXISTS novus_live_config_deployments (
+                request_id TEXT PRIMARY KEY, payload TEXT NOT NULL, revision INTEGER NOT NULL
+            )""")
+            conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            current = self._decode(conn.execute(
+                "SELECT revision,values_json FROM novus_live_config_versions ORDER BY revision DESC LIMIT 1").fetchone())
+            receipt = conn.execute("SELECT payload FROM novus_live_config_deployments WHERE request_id=?",(request_id,)).fetchone()
+            if receipt:
+                if receipt[0] != payload:
+                    raise ConfigConflict("Deployment request ID reused with different contents")
+                return current,"already applied"
+            if current.revision != expected:
+                raise ConfigConflict("Deployment revision changed; reconcile before retrying")
+            values = dict(current.values)
+            values.update(changes)
+            revision = current.revision
+            if values != dict(current.values):
+                revision += 1
+                conn.execute("""INSERT INTO novus_live_config_versions
+                    (revision,values_json,actor_id,reason) VALUES (?,?,'deployment',?)""",
+                    (revision,self._encode(values),f"Git deployment {request_id}"))
+            conn.execute("INSERT INTO novus_live_config_deployments VALUES (?,?,?)",(request_id,payload,revision))
+            return Snapshot(revision,MappingProxyType(values)),"applied"
+
     def history(self, limit=20):
         if type(limit) is not int or not 1 <= limit <= 100:
             raise ConfigError("History limit must be between 1 and 100")
