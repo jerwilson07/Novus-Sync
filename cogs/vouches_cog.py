@@ -257,17 +257,23 @@ class VouchesCog(commands.Cog):
         channel_id = os.getenv("NOVUS_VOUCH_STAFF_CHANNEL_ID", "").strip()
         if channel_id.isdecimal():
             channel = guild.get_channel(int(channel_id))
-            if isinstance(channel, discord.TextChannel):
+            if (guild.id==GUILD_ID and isinstance(channel,discord.TextChannel)
+                    and channel.id==NOVUS_MOD_CHAT_CHANNEL_ID and channel.guild.id==GUILD_ID
+                    and not channel.permissions_for(guild.default_role).view_channel):
                 return channel
-        return guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID) or discord.utils.get(
-            guild.text_channels, name="mod-chat"
-        )
+        channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
+        if (guild.id==GUILD_ID and isinstance(channel,discord.TextChannel)
+                and channel.id==NOVUS_MOD_CHAT_CHANNEL_ID and channel.guild.id==GUILD_ID
+                and not channel.permissions_for(guild.default_role).view_channel):
+            return channel
+        return None
 
     async def open_review_ticket(self,message):
         from cogs import application_cog as app
         async with self._review_lock:
             guild=message.guild
-            if not guild or guild.id!=GUILD_ID or message.author.id!=self.bot.user.id or message.channel.id!=self.staff_channel(guild).id:
+            destination=self.staff_channel(guild) if guild else None
+            if not guild or guild.id!=GUILD_ID or destination is None or message.author.id!=self.bot.user.id or message.channel.id!=destination.id:
                 raise RuntimeError("Invalid staff review source")
             if not message.embeds or message.embeds[0].title!="Trial Member Ready for Staff Review":
                 raise RuntimeError("Review message mismatch")

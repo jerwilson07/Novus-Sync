@@ -401,7 +401,7 @@ class WOMBot(
     ):
         intents = discord.Intents.default()
         intents.members = True
-        intents.message_content = os.getenv("EXPORT_MESSAGE_CONTENT_ENABLED", "").lower() == "true"
+        intents.message_content = os.getenv("NOVUS_MESSAGE_CONTENT_ENABLED", os.getenv("EXPORT_MESSAGE_CONTENT_ENABLED", "")).lower() == "true"
 
         super().__init__(
             command_prefix="!",
@@ -1024,148 +1024,6 @@ class WOMBot(
             self._footer_standard_started=True
             start_logged_task(self.standardize_report_footers(),name="novus-report-footer-standard")
 
-        # One-time Novus announcements requested on 2026-11-08.
-        # Persistent bot_stats flags prevent reposting on later restarts.
-        try:
-            conn = sqlite3.connect(DB_PATH)
-            cursor = conn.cursor()
-
-            announcements = [
-                (
-                    "manual_general_mod_recruiting_20261108_1",
-                    1532817292205883514,
-                    None,
-                    (
-                        "## ✦ Novus Moderator Applications\n"
-                        "We're looking for members who want to help **foster engagement, "
-                        "welcome and recruit new members, and keep Novus active and involved**.\n\n"
-                        "If you'd like to take a more active role in the community, apply for "
-                        "**Moderator** by opening a ticket in <#1533481323883401216>.\n\n"
-                        "We're looking for people who are active, level-headed, approachable, "
-                        "and willing to consistently contribute to the clan."
-                    ),
-                ),
-                (
-                    "manual_general_pb_submissions_20261108_1",
-                    1532817292205883514,
-                    None,
-                    (
-                        "## ✦ Novus PB Submissions\n"
-                        "The Novus PB leaderboard is open for submissions in <#1568280192936443934>.\n\n"
-                        "**PB rules:**\n"
-                        "• Only PBs achieved **November 7, 2026 or later** are eligible.\n"
-                        "• The PB must have been achieved while you were a **Novus member**.\n"
-                        "• For group PBs, **every participant** must have been a Novus member "
-                        "on the date of the run.\n"
-                        "• Include the **PB date, completion time, activity, mode/team size, "
-                        "and all participants**.\n"
-                        "• Provide **dated proof** such as a screenshot, clip, or evidence URL. "
-                        "Staff will verify eligibility and proof before approval.\n\n"
-                        "Head to <#1568280192936443934> and use **Submit PB** to send your record for review."
-                    ),
-                ),
-                (
-                    "novus_trial_vouch_staff_20261123_v1",
-                    1532835276567613531,
-                    None,
-                    (
-                        "<@&1532830356875513906> <@&1532830960062693396> <@&1533587986204069908>\n"
-                        "## ✦ New Trial Member Vouch System\n"
-                        "Novus Sync now supports **/vouch** for prospective trial members who need "
-                        "references before their membership review.\n\n"
-                        "**How it works**\n"
-                        "• **Member+** can submit `/vouch`, selecting the **Trial Member** "
-                        "and adding optional comments about their PvM ability, teamwork, or mechanics.\n"
-                        "• The bot **automatically records the Discord member who submits the command**. "
-                        "Nobody selects a separate voucher.\n"
-                        "• Each member may vouch **once per trial member**; duplicate vouches are rejected. "
-                        "Trial members and non-clan members cannot submit vouches.\n"
-                        "• When a trial member earns **3 unique vouches**, Novus Sync automatically "
-                        "posts a staff alert in this channel showing all three references and comments.\n"
-                        "• Staff can review saved feedback anytime with "
-                        "**/vouches trial_member:@TrialMember**.\n\n"
-                        "**Three vouches trigger a staff review, not automatic approval.** "
-                        "Please verify the references and remaining membership requirements "
-                        "before making a decision."
-                    ),
-                ),
-                (
-                    "novus_trial_member_hub_vouch_20261123_v1",
-                    1544747251983843349,
-                    None,
-                    (
-                        "## ✦ Trial Member Vouches\n"
-                        "Trial members need **3 vouches from different Novus members** "
-                        "who have raided with them before staff can review them for full membership.\n\n"
-                        "**How to get vouched:** Raid with clan members and ask anyone "
-                        "who can genuinely speak to your PvM ability, mechanics, and teamwork "
-                        "to use `/vouch` and select your Discord account. "
-                        "They can include optional feedback. Each member can vouch once.\n\n"
-                        "Once you receive **3 unique vouches**, staff is automatically notified "
-                        "to review your trial and remaining requirements. "
-                        "**Three vouches do not guarantee approval.**\n\n"
-                        "Looking for a team? Head to <#1532828125048733777>!"
-                    ),
-                ),
-            ]
-
-            for key, channel_id, channel_name, message in announcements:
-                cursor.execute(
-                    "SELECT value FROM bot_stats WHERE key = ?",
-                    (key,)
-                )
-                if cursor.fetchone() is not None:
-                    continue
-
-                target_channel = None
-                if channel_id is not None:
-                    target_channel = self.get_channel(channel_id)
-                    if target_channel is None:
-                        try:
-                            target_channel = await self.fetch_channel(channel_id)
-                        except discord.HTTPException:
-                            target_channel = None
-                else:
-                    for guild in self.guilds:
-                        target_channel = discord.utils.get(
-                            guild.text_channels,
-                            name=channel_name
-                        )
-                        if target_channel:
-                            break
-
-                if target_channel is None:
-                    logger.warning(
-                        "One-time announcement %s was not sent: target channel not found.",
-                        key
-                    )
-                    continue
-
-                await target_channel.send(message)
-                cursor.execute(
-                    "INSERT OR REPLACE INTO bot_stats (key, value) VALUES (?, ?)",
-                    (
-                        key,
-                        datetime.datetime.now(
-                            datetime.timezone.utc
-                        ).isoformat()
-                    )
-                )
-                conn.commit()
-                logger.info(
-                    "Sent one-time announcement %s to #%s (%s).",
-                    key,
-                    target_channel.name,
-                    target_channel.id
-                )
-
-            conn.close()
-        except Exception:
-            logger.exception(
-                "Failed one-time Novus announcement post."
-            )
-
-
         # One-time concise formatting update to the existing pinned raid-trial guide.
         # Only edit the known bot-owned message; never post a duplicate.
         try:
@@ -1503,7 +1361,6 @@ class WOMBot(
             "vouches",
             "trialpathway",
             "rpp",
-            "exportchat",
             "serverexport",
             "ticket",
             "rsn",

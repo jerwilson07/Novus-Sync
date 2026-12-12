@@ -27,7 +27,7 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
         expected={
             "audit","syncall","autolink","linkuser","trials","tenure",
             "promotions","vouch","vouches","trialpathway","rpp",
-            "exportchat","serverexport","ticket","rsn","approve",
+            "serverexport","ticket","rsn","approve",
             "verificationreminder","liveconfig",
         }
         self.assertEqual(allowed,expected)
@@ -37,7 +37,7 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
             async def handler(interaction: discord.Interaction):
                 pass
 
-            for name in sorted(allowed|{"tenurehistory","tenurecredit","syncuser","native_ticket_pilot","winnerbackendtest"}):
+            for name in sorted(allowed|{"tenurehistory","tenurecredit","syncuser","native_ticket_pilot","winnerbackendtest","exportchat"}):
                 tree.add_command(app_commands.Command(
                     name=name,description=f"{name} test",callback=handler
                 ))
@@ -60,3 +60,25 @@ class RetiredStartupFeaturesTests(unittest.TestCase):
             self.assertFalse((root/name).exists(),name)
         self.assertNotIn("  nginx:",(root/"docker-compose.yml").read_text())
         self.assertNotIn('"cogs.api_cog"',(root/"main.py").read_text())
+
+
+class StaticChannelRoutingTests(unittest.TestCase):
+    def test_retired_chat_export_and_channel_rename_job(self):
+        root=Path(__file__).resolve().parents[1]
+        self.assertFalse((root/"cogs/chat_export.py").exists())
+        self.assertNotIn("migrate_channel_names_v1",(root/"cogs/tasks_cog.py").read_text())
+
+    def test_no_static_channel_name_lookup(self):
+        root=Path(__file__).resolve().parents[1]
+        failures=[]
+        for path in [*root.glob("*.py"),*(root/"cogs").glob("*.py")]:
+            tree=ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute) and node.func.attr in ("get","find"):
+                    if node.args and any(isinstance(a,ast.Attribute) and a.attr in ("channels","text_channels","categories","forums") for a in ast.walk(node.args[0])):
+                        if any(k.arg=="name" for k in node.keywords):
+                            failures.append((path.name,node.lineno))
+                if isinstance(node,ast.Compare) and any(isinstance(a,ast.Attribute) and a.attr=="name" and isinstance(a.value,ast.Name) and a.value.id in ("channel","hub","dest","destination","log_channel") for a in ast.walk(node)):
+                    if any(isinstance(a,ast.Constant) and isinstance(a.value,str) for a in ast.walk(node)):
+                        failures.append((path.name,node.lineno))
+        self.assertEqual(failures,[])

@@ -1116,7 +1116,7 @@ class NativeTicketCog(commands.Cog):
         async with self.panel_lock:
             channel=await guild.fetch_channel(1532827531487477800)
             if (not isinstance(channel,discord.TextChannel) or
-                    channel.name.split("│")[-1]!="rules"):
+                    channel.id!=1532827531487477800 or channel.guild.id!=GUILD_ID):
                 raise ValueError("Rules channel identity mismatch")
             title="NOVUS | Community Rules"
             description=(

@@ -1133,12 +1133,9 @@ class TasksCog(commands.Cog):
                     council_notice_sent = cursor.fetchone()
 
                     if not council_notice_sent:
-                        council_channel = discord.utils.get(
-                            guild.text_channels,
-                            name="council-chat"
-                        )
+                        council_channel = guild.get_channel(1532825723511767246)
 
-                        if council_channel is not None:
+                        if isinstance(council_channel, discord.TextChannel) and council_channel.guild.id == NOVUS_GUILD_ID and not council_channel.permissions_for(guild.default_role).view_channel:
                             bot_member = guild.get_member(
                                 self.bot.user.id
                             )
@@ -1199,12 +1196,9 @@ class TasksCog(commands.Cog):
                     moderator_recruitment_sent = cursor.fetchone()
 
                     if not moderator_recruitment_sent:
-                        general_channel = discord.utils.get(
-                            guild.text_channels,
-                            name="general-chat"
-                        )
+                        general_channel = guild.get_channel(1532817292205883514)
 
-                        if general_channel is not None:
+                        if isinstance(general_channel, discord.TextChannel) and general_channel.guild.id == NOVUS_GUILD_ID:
                             bot_member = guild.get_member(
                                 self.bot.user.id
                             )
@@ -1277,16 +1271,10 @@ class TasksCog(commands.Cog):
                     pb_board_notice_sent = cursor.fetchone()
 
                     if not pb_board_notice_sent:
-                        general_channel = discord.utils.get(
-                            guild.text_channels,
-                            name="general-chat"
-                        )
-                        pb_channel = discord.utils.get(
-                            guild.text_channels,
-                            name="pb-leaderboard"
-                        )
+                        general_channel = guild.get_channel(1532817292205883514)
+                        pb_channel = guild.get_channel(1568280192936443934)
 
-                        if general_channel is not None:
+                        if isinstance(general_channel, discord.TextChannel) and general_channel.guild.id == NOVUS_GUILD_ID:
                             bot_member = guild.get_member(
                                 self.bot.user.id
                             )
@@ -1707,9 +1695,7 @@ class TasksCog(commands.Cog):
             conn.close()
 
         if not council_sent and self._nov11_catchup_day():
-            council_channel = discord.utils.get(
-                guild.text_channels, name="council-chat"
-            )
+            council_channel = guild.get_channel(1532825723511767246)
             if council_channel is None:
                 logger.warning("Novus Council update: #council-chat not found")
             else:
@@ -7080,85 +7066,6 @@ class TasksCog(commands.Cog):
         self._mark_one_time_delivery(key, message.id)
         logger.info("Daily audit layout and promotion mentions revised and verified message=%s fields=%s", message.id, actual)
 
-    async def migrate_channel_names_v1(self, guild):
-        # Explicit export IDs and expected old names; never overwrite later manual edits.
-        if guild.id != 1532817291048124466:
-            return
-        for channel_id, old, new in (
-            (1534250518107390067, "osrs-news", "📰│osrs-news"),
-            (1532817292205883514, "general-chat", "💬│general-chat"),
-            (1548732915196764261, "toa-guide", "🏺│toa-guide"),
-            (1548732915196764261, "📖│toa-guide", "🏺│toa-guide"),
-            (1558668256091447477, "raid-elder-chat", "⚔️│raid-elder-chat"),
-            (1552354364210028654, "gear-collateral", "🔒│gear-collateral"),
-            (1533242281014853733, "misc-lfg", "🔎│misc-lfg"),
-            (1534965733077946520, "clan-chat", "💬│clan-chat"),
-            (1533481323883401216, "support-hub", "🛟│support-hub"),
-            (1533481323883401216, "🎫│support-hub", "🛟│support-hub"),
-            (1544747251983843349, "trial-member-hub", "📋│trial-member-hub"),
-            (1537889319220551753, "join-novus", "📝│join-novus"),
-            (1537889319220551753, "📋│join-novus", "📝│join-novus"),
-            (1532827868155871342, "drops", "💎│drops"),
-            (1537471567649439775, "toa-talk", "🏺│toa-talk"),
-            (1537471567649439775, "⚔️│toa-talk", "🏺│toa-talk"),
-            (1533538493714792539, "welcome-and-verify", "✅│welcome-and-verify"),
-            (1533538493714792539, "👋│welcome-and-verify", "✅│welcome-and-verify"),
-            (1562300923823263764, "tfa-guide", "🔮│tfa-guide"),
-            (1562300923823263764, "📖│tfa-guide", "🔮│tfa-guide"),
-            (1568280192936443934, "pb-leaderboard", "🏆│pb-leaderboard"),
-            (1537471387365544047, "cox-talk", "🐍│cox-talk"),
-            (1537471387365544047, "⚔️│cox-talk", "🐍│cox-talk"),
-            (1537471387365544047, "🐉│cox-talk", "🐍│cox-talk"),
-            (1532961221698129990, "assign-roles", "🎭│assign-roles"),
-            (1535095961741828146, "dj-troo-aka-music-spam", "🎵│dj-troo-aka-music-spam"),
-            (1568283291638038669, "pb-staff-review", "🏆│pb-staff-review"),
-            (1536810681586950256, "pvm-talk", "⚔️│pvm-talk"),
-            (1533333404286718043, "wise-old-guy", "📊│wise-old-guy"),
-            (1532828125048733777, "create-lfg", "➕│create-lfg"),
-            (1532828125048733777, "🔎│create-lfg", "➕│create-lfg"),
-            (1532825156299395102, "lounge", "☕│lounge"),
-            (1532835276567613531, "mod-chat", "⚖️│mod-chat"),
-            (1532835276567613531, "🛡️│mod-chat", "⚖️│mod-chat"),
-            (1537471262962491464, "cox-gear", "🐍│cox-gear"),
-            (1537471262962491464, "🛡️│cox-gear", "🐍│cox-gear"),
-            (1532817905157148712, "announcements", "📢│announcements"),
-            (1554662796979863592, "loggedmsgs", "🗒️│loggedmsgs"),
-            (1558346492144656465, "raid-academy", "🎓│raid-academy"),
-            (1533515590243844308, "plugin-setup", "⚙️│plugin-setup"),
-            (1569146922843897955, "active-groups", "👥│active-groups"),
-            (1533249910525395054, "guest-chat", "💬│guest-chat"),
-            (1532825723511767246, "council-chat", "🛡️│council-chat"),
-            (1567971718260326621, "bingo-planning", "🎲│bingo-planning"),
-            (1533185114593427627, "transcripts", "📁│transcripts"),
-            (1532995208822784090, "ironman", "⚒️│ironman"),
-            (1532824813016580266, "landing-pad", "🚪│landing-pad"),
-            (1532824813016580266, "👋│landing-pad", "🚪│landing-pad"),
-            (1551711311736340481, "member-reviews", "📋│member-reviews"),
-            (1549546540761350154, "tob-talk", "🩸│tob-talk"),
-            (1549546540761350154, "⚔️│tob-talk", "🩸│tob-talk"),
-            (1545859377586511964, "tob-guide", "🩸│tob-guide"),
-            (1545859377586511964, "📖│tob-guide", "🩸│tob-guide"),
-            (1532825814679289996, "event-planning", "📅│event-planning"),
-            (1532827531487477800, "rules", "📜│rules"),
-            (1541481139204784208, "events", "📅│events"),
-        ):
-            try:
-                channel = await guild.fetch_channel(channel_id)
-                if channel.name != old:
-                    continue
-                await channel.edit(name=new, reason="Authorized Novus channel naming migration")
-                verified = await guild.fetch_channel(channel_id)
-                if verified.name != new:
-                    raise RuntimeError(f"Channel rename not verified: {channel_id}")
-                logger.info("Novus channel renamed %s: %s", channel_id, new)
-                await asyncio.sleep(2)
-            except discord.NotFound:
-                logger.warning("Channel migration skipped missing channel %s", channel_id)
-            except discord.HTTPException:
-                logger.exception("Channel migration failed %s", channel_id)
-                return False
-        return True
-
     async def revise_historical_rank_icons(self, guild):
         if guild.id != NOVUS_GUILD_ID:
             return
@@ -7188,10 +7095,6 @@ class TasksCog(commands.Cog):
     async def sync_roles_loop(self):
         """Daily noon report, retried until confirmed; never duplicate a report."""
         await self.bot.wait_until_ready()
-        if not getattr(self, "_channel_names_v1_done", False):
-            guild = self.bot.get_guild(1532817291048124466)
-            if guild is not None:
-                self._channel_names_v1_done = await self.migrate_channel_names_v1(guild)
         if not getattr(self, "_historical_rank_icons_done", False):
             try:
                 guild = self.bot.get_guild(NOVUS_GUILD_ID)

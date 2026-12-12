@@ -3128,7 +3128,7 @@ class ApplicationCog(commands.Cog):
             if channel.permissions_for(channel.guild.default_role).view_channel:raise RuntimeError("Ticket not private")
             destination=await self.bot.fetch_channel(TRANSCRIPT_CHANNEL)
             def safe(dest):
-                if not isinstance(dest,discord.TextChannel) or dest.guild.id!=GUILD or dest.name!="transcripts" or dest.id!=TRANSCRIPT_CHANNEL:return False
+                if not isinstance(dest,discord.TextChannel) or dest.guild.id!=GUILD or dest.id!=TRANSCRIPT_CHANNEL:return False
                 if dest.permissions_for(dest.guild.default_role).view_channel:return False
                 if any(dest.permissions_for(r).view_channel for r in dest.guild.roles if r.id not in STAFF_IDS and not r.is_bot_managed() and not r.permissions.administrator):return False
                 for target,ow in dest.overwrites.items():
