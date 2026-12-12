@@ -33,6 +33,7 @@ from native_ticket_policy import (
 from novus_logging import notice, start_logged_task, _dismiss_private
 from native_ticket_store import TicketStore
 from novus_roles import MOD_CHAT_ID
+from novus_live_config import LiveConfig
 from native_ticket_archive import history_snapshot, archive_bytes, digest
 
 logger=logging.getLogger("WOMBot")
@@ -182,8 +183,11 @@ def artwork_source_url(message):
         raise ValueError("Approved image URL must be HTTPS")
     return url
 
-def public_panel_embed(panel,guild,artwork_url=None):
+def public_panel_embed(panel,guild,artwork_url=None,config=None):
     embed=panel_embed(panel)
+    if config is not None and panel!="raid-elder":
+        key="branding.diary_color" if panel=="pvm-diary" else "branding.general_color"
+        embed.colour=discord.Colour(int(config.values[key][1:],16))
     symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
     embed.title="NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
     if guild.icon:
@@ -785,38 +789,59 @@ class NativeTicketCog(commands.Cog):
             raise ValueError("Updated reward receipt failed verification")
         logger.info("Verified existing reward transcript link receipt=%s",receipt.id)
 
-    async def refresh_bound_public_panels(self,guild):
-        """Only update trusted, persisted public panel messages; never create or ping."""
+    async def live_branding(self):
+        return await asyncio.to_thread(lambda: LiveConfig("wom_multi.db").snapshot())
+
+    async def refresh_bound_public_panels(self,guild,only=None):
+        """Update existing bound messages, never create or ping."""
+        results={}
         if not self.production or not self.public_enabled or not guild or guild.id!=GUILD_ID:
-            return
+            return results
         async with self.panel_lock:
+            config=await self.live_branding()
             for panel,(channel_id,message_id) in self.public_panels.items():
+                if only is not None and panel!=only:
+                    continue
                 try:
                     if channel_id!=panel_channel(panel):
                         raise ValueError("Saved public destination mismatch")
                     channel=await guild.fetch_channel(channel_id)
+                    def matches(message):
+                        return (message.author.id==guild.me.id and not message.webhook_id
+                                and len(message.embeds)==1
+                                and any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" for row in message.components for c in row.children))
                     message=await channel.fetch_message(message_id)
-                    if (message.author.id!=guild.me.id or message.webhook_id or len(message.embeds)!=1
-                            or not any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" for row in message.components for c in row.children)):
+                    if not matches(message):
                         raise ValueError("Saved public panel identity mismatch")
                     current=message.embeds[0]
-                    # Keep the existing attachment/image and component bindings intact.
-                    desired=public_panel_embed(panel,guild,current.image.url)
+                    desired=public_panel_embed(panel,guild,current.image.url,config)
                     if (current.title,current.description,current.colour,current.thumbnail.url)==(desired.title,desired.description,desired.colour,desired.thumbnail.url):
+                        results[panel]="unchanged"
                         continue
                     current.title=desired.title
                     current.description=desired.description
                     current.colour=desired.colour
                     if desired.thumbnail.url:
                         current.set_thumbnail(url=desired.thumbnail.url)
-                    await message.edit(embed=current,allowed_mentions=NO_MENTIONS)
+                    kwargs={}
+                    artwork=None
+                    if panel in PANEL_ARTWORK:
+                        artwork=await asyncio.to_thread(panel_artwork,panel)
+                        current.set_image(url="attachment://"+PANEL_ARTWORK[panel][0])
+                        kwargs["attachments"]=[panel_artwork_file(panel,artwork)]
+                    await message.edit(embed=current,allowed_mentions=NO_MENTIONS,**kwargs)
                     verified=await channel.fetch_message(message_id)
-                    if (len(verified.embeds)!=1 or verified.embeds[0].title!=desired.title
+                    if (not matches(verified) or verified.embeds[0].title!=desired.title
                             or verified.embeds[0].description!=desired.description or verified.embeds[0].colour!=desired.colour):
                         raise ValueError("Public panel refresh readback mismatch")
-                    logger.info("Native bound panel refreshed panel=%s message=%s",panel,message_id)
+                    if artwork is not None:
+                        await verify_public_artwork(channel,message_id,panel,artwork,matches)
+                    results[panel]="verified"
+                    logger.info("Native bound panel refreshed panel=%s message=%s revision=%s",panel,message_id,config.revision)
                 except Exception:
+                    results[panel]="not verified"
                     logger.exception("Native bound panel refresh withheld panel=%s",panel)
+        return results
 
     async def inventory_legacy_public_panels(self,guild):
         """Read-only inventory of possible superseded controls; never delete by label."""
@@ -939,7 +964,7 @@ class NativeTicketCog(commands.Cog):
             if not bound or bound[0]!=channel.id:
                 raise ValueError("Native membership binding missing")
             artwork=await asyncio.to_thread(panel_artwork,"application")
-            embed=public_panel_embed("application",guild,"attachment://"+PANEL_ARTWORK["application"][0])
+            embed=public_panel_embed("application",guild,"attachment://"+PANEL_ARTWORK["application"][0],await self.live_branding())
             def matches(message):
                 return (message.author.id==guild.me.id and not message.webhook_id
                         and len(message.embeds)==1 and message.embeds[0].title==embed.title
@@ -998,7 +1023,7 @@ class NativeTicketCog(commands.Cog):
             if not isinstance(channel,discord.TextChannel):
                 raise ValueError("Join channel unavailable")
             artwork=await asyncio.to_thread(panel_artwork,"application")
-            app_embed=public_panel_embed("application",guild,"attachment://"+PANEL_ARTWORK["application"][0])
+            app_embed=public_panel_embed("application",guild,"attachment://"+PANEL_ARTWORK["application"][0],await self.live_branding())
             expected=(
                 ("NOVUS | Leadership & Staff",set()),
                 ("NOVUS | The Standard",{"novus:standard:v1:"+k for k in ("requirements","trials","ranks","diary")}),
@@ -1359,6 +1384,7 @@ class NativeTicketCog(commands.Cog):
 
     async def public_release_preflight(self,guild):
         channels=await self.public_permissions_preflight(guild)
+        config=await self.live_branding()
         result={}
         for panel,channel in channels.items():
             artwork_url=None
@@ -1366,7 +1392,7 @@ class NativeTicketCog(commands.Cog):
             if panel in PANEL_ARTWORK:
                 artwork_bytes=await asyncio.to_thread(panel_artwork,panel)
                 artwork_url="attachment://"+PANEL_ARTWORK[panel][0]
-            result[panel]=(channel,public_panel_embed(panel,guild,artwork_url),artwork_bytes)
+            result[panel]=(channel,public_panel_embed(panel,guild,artwork_url,config),artwork_bytes)
         return result
 
     @app_commands.command(name="native_ticket_publish",description="Preflight or explicitly publish the five public ticket panels")

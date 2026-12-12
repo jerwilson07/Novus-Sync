@@ -28,7 +28,7 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
             "audit","syncall","autolink","linkuser","trials","tenure",
             "promotions","vouch","vouches","trialpathway","rpp",
             "exportchat","serverexport","ticket","rsn","approve",
-            "verificationreminder",
+            "verificationreminder","liveconfig",
         }
         self.assertEqual(allowed,expected)
         client=discord.Client(intents=discord.Intents.none())

@@ -1509,6 +1509,7 @@ class WOMBot(
             "rsn",
             "approve",
             "verificationreminder",
+            "liveconfig",
         }
         # Keep the public release command registered in production as well as
         # pilot mode. Its own fresh staff/channel checks protect publication.

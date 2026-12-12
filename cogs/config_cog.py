@@ -24,6 +24,8 @@ from cogs.tasks_cog import (
     NOVUS_TRIAL_WOM_RANKS, nickname_change_confirmed, has_verifiable_wom_roster,
 )
 from typing import List
+from novus_roles import GUILD_ID, MOD_CHAT_ID, ROLE_IDS
+from novus_live_config import LiveConfig, ConfigError
 
 
 logger = logging.getLogger("WOMBot")
@@ -256,6 +258,75 @@ WOM_ROLES = {
 class ConfigCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+
+    @app_commands.command(name="liveconfig",description="Inspect or update existing native panel colors")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.choices(action=[
+        app_commands.Choice(name="Status",value="status"),
+        app_commands.Choice(name="Set color",value="set"),
+        app_commands.Choice(name="Rollback",value="rollback"),
+        app_commands.Choice(name="History",value="history"),
+        app_commands.Choice(name="Refresh panel",value="refresh"),
+    ])
+    @app_commands.choices(key=[
+        app_commands.Choice(name="General",value="branding.general_color"),
+        app_commands.Choice(name="PvM Diary",value="branding.diary_color"),
+    ])
+    @app_commands.describe(expected_revision="Current revision from Status; required for changes",
+        target_revision="Revision to restore",value="Six-digit hexadecimal color",
+        panel="Existing panel name",reason="Audit reason required for changes")
+    async def liveconfig(self,interaction:discord.Interaction,action:app_commands.Choice[str],
+                         expected_revision:int=-1,target_revision:int=-1,
+                         key:app_commands.Choice[str]=None,value:str="",panel:str="",reason:str=""):
+        if interaction.guild_id!=GUILD_ID or interaction.channel_id!=MOD_CHAT_ID:
+            return await interaction.response.send_message("Founder/Council in mod-chat only.",ephemeral=True)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        try:
+            actor=await interaction.guild.fetch_member(interaction.user.id)
+            if not {ROLE_IDS["founder"],ROLE_IDS["council"]}&{role.id for role in actor.roles}:
+                return await interaction.followup.send("Founder/Council only.",ephemeral=True)
+            store=await asyncio.to_thread(LiveConfig,"wom_multi.db")
+            current=await asyncio.to_thread(store.snapshot)
+            active_keys={"branding.general_color","branding.diary_color"}
+            if action.value=="status":
+                details="\n".join(f"{k}: {current.values[k]}" for k in sorted(active_keys))
+                return await interaction.followup.send(
+                    f"Revision {current.revision}\n{details}\nBound native ticket panels only.",ephemeral=True)
+            if action.value=="history":
+                history=await asyncio.to_thread(store.history,10)
+                details="\n".join(f"r{rev} | {actor_id} | {when} | {why}" for rev,actor_id,why,when in history)
+                return await interaction.followup.send(details[:1800],ephemeral=True,
+                    allowed_mentions=discord.AllowedMentions.none())
+            cog=self.bot.get_cog("NativeTicketCog")
+            if not cog or not cog.production or not cog.public_enabled:
+                raise ConfigError("Native public panels unavailable")
+            if action.value=="refresh":
+                if panel not in cog.public_panels:
+                    raise ConfigError("Choose an existing bound public panel")
+                results=await cog.refresh_bound_public_panels(interaction.guild,only=panel)
+                return await interaction.followup.send(f"{panel}: {results.get(panel,'not verified')}",ephemeral=True)
+            if action.value=="set":
+                if key is None or key.value not in active_keys:
+                    raise ConfigError("Choose General or PvM Diary")
+                updated=await asyncio.to_thread(store.update,{key.value:value},expected_revision=expected_revision,
+                                               actor_id=actor.id,reason=reason)
+            elif action.value=="rollback":
+                updated=await asyncio.to_thread(store.rollback,target_revision,expected_revision=expected_revision,
+                                               actor_id=actor.id,reason=reason)
+            else:
+                raise ConfigError("Unsupported action")
+            # SQLite persistence is separate from Discord network operations.
+            results=await cog.refresh_bound_public_panels(interaction.guild)
+            details="\n".join(f"{name}: {status}" for name,status in results.items())
+            await interaction.followup.send(
+                f"Saved revision {updated.revision}.\n{details or 'No bound panels verified.'}",ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none())
+        except ConfigError as exc:
+            await interaction.followup.send(str(exc),ephemeral=True)
+        except Exception:
+            logger.exception("Live configuration request failed")
+            await interaction.followup.send("Operation not fully verified. Check status before retrying.",ephemeral=True)
 
     async def role_autocomplete(
         self,
