@@ -26,6 +26,7 @@ from cogs.tasks_cog import (
 from typing import List
 from novus_roles import GUILD_ID, MOD_CHAT_ID, ROLE_IDS
 from novus_live_config import LiveConfig, ConfigError
+from novus_safe_reload import reload_readonly_export
 
 
 logger = logging.getLogger("WOMBot")
@@ -268,6 +269,7 @@ class ConfigCog(commands.Cog):
         app_commands.Choice(name="Rollback",value="rollback"),
         app_commands.Choice(name="History",value="history"),
         app_commands.Choice(name="Refresh panel",value="refresh"),
+        app_commands.Choice(name="Reload read-only export",value="reload_export"),
     ])
     @app_commands.choices(key=[
         app_commands.Choice(name="General",value="branding.general_color"),
@@ -284,7 +286,7 @@ class ConfigCog(commands.Cog):
         await interaction.response.defer(ephemeral=True,thinking=True)
         try:
             actor=await interaction.guild.fetch_member(interaction.user.id)
-            if not {ROLE_IDS["founder"],ROLE_IDS["council"]}&{role.id for role in actor.roles}:
+            if actor.bot or not {ROLE_IDS["founder"],ROLE_IDS["council"]}&{role.id for role in actor.roles}:
                 return await interaction.followup.send("Founder/Council only.",ephemeral=True)
             store=await asyncio.to_thread(LiveConfig,"wom_multi.db")
             current=await asyncio.to_thread(store.snapshot)
@@ -298,6 +300,13 @@ class ConfigCog(commands.Cog):
                 details="\n".join(f"r{rev} | {actor_id} | {when} | {why}" for rev,actor_id,why,when in history)
                 return await interaction.followup.send(details[:1800],ephemeral=True,
                     allowed_mentions=discord.AllowedMentions.none())
+            if action.value=="reload_export":
+                try:
+                    await reload_readonly_export(self.bot)
+                except ValueError as exc:
+                    raise ConfigError(str(exc)) from exc
+                logger.info("Read-only server export extension reloaded actor=%s",actor.id)
+                return await interaction.followup.send("Read-only server export cog reloaded. Other workflows unchanged.",ephemeral=True)
             cog=self.bot.get_cog("NativeTicketCog")
             if not cog or not cog.production or not cog.public_enabled:
                 raise ConfigError("Native public panels unavailable")

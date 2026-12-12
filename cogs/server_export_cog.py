@@ -8,6 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from novus_roles import ROLE_IDS, STAFF_IDS
+from novus_safe_reload import export_lock
 
 GUILD_ID = 1532817291048124466
 AUDIT_CHANNEL_IDS = {"general_chat": 1532817292205883514, "general_tickets": 1532957347507601419,
@@ -171,6 +172,13 @@ class ServerExportCog(commands.Cog):
     @app_commands.guild_only()
     @app_commands.checks.cooldown(1, 60.0, key=lambda i: (i.guild_id, i.user.id))
     async def serverexport(self, interaction: discord.Interaction):
+        lock = export_lock(self.bot)
+        if lock.locked():
+            return await interaction.response.send_message("An export or maintenance reload is running; retry shortly.", ephemeral=True)
+        async with lock:
+            await self._serverexport(interaction)
+
+    async def _serverexport(self, interaction: discord.Interaction):
         guild = interaction.guild
         member = interaction.user
         if (guild is None or not isinstance(member, discord.Member)
