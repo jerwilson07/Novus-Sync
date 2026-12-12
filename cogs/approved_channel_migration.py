@@ -10,6 +10,7 @@ TARGETS = {
     1534250518107390067: ("osrs-news", "osrs-updates", "📰│osrs-updates"),
     1537889319220551753: ("join-novus", "join-novus", "📝│join-novus"),
     1541481139204784208: ("events", "events", "📆│events"),
+    1532825814679289996: ("event-planning", "event-planning", "📆│event-planning"),
 }
 
 class ApprovedChannelMigration(commands.Cog):
