@@ -1008,6 +1008,10 @@ class WOMBot(
             "Bot is online and ready!"
         )
         start_check_migration(self)
+        if not getattr(self, "_vecs_gm_event_started", False):
+            self._vecs_gm_event_started = True
+            from vecs_gm_event import publish
+            start_logged_task(publish(self, DB_PATH), name="vecs-grandmaster-event")
         if not getattr(self, "_verification_review_started", False):
             self._verification_review_started = True
             start_logged_task(self.initialize_verification_review(), name="verification-staff-review")
