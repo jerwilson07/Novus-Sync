@@ -70,8 +70,6 @@ class VerifyView(discord.ui.View):
     def __init__(self, cog):
         super().__init__(timeout=None)
         self.cog = cog
-        self.add_item(discord.ui.Button(label="Server Invite",style=discord.ButtonStyle.link,
-            url="https://discord.gg/novusosrs",row=0))
 
     @discord.ui.button(
         label="Verify Your RSN",
@@ -85,6 +83,20 @@ class VerifyView(discord.ui.View):
             await notice(interaction, False, "This button is only available in Novus.", ephemeral=True)
             return
         await interaction.response.send_modal(VerifyModal(self.cog))
+
+    @discord.ui.button(
+        label="Share Server Invite",
+        style=discord.ButtonStyle.secondary,
+        custom_id="novus:verify:share_invite:v1",
+        row=0,
+    )
+    async def share_invite_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.guild_id != NOVUS_GUILD_ID:
+            await notice(interaction, False, "This button is only available in Novus.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            "Share this permanent Novus invite with your friends:\n```https://discord.gg/novusosrs```",
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 PANEL_TEXT = None
@@ -419,8 +431,9 @@ class VerifyCog(commands.Cog):
         verify_button,invite_button=fresh.components[0].children
         if (verify_button.custom_id!="novus:verify:rsn:v1"
                 or verify_button.style!=discord.ButtonStyle.success
-                or invite_button.style!=discord.ButtonStyle.link
-                or invite_button.url!="https://discord.gg/novusosrs"):
+                or invite_button.style!=discord.ButtonStyle.secondary
+                or invite_button.custom_id!="novus:verify:share_invite:v1"
+                or invite_button.label!="Share Server Invite"):
             raise ValueError("Compact welcome button identity mismatch")
         invites=[m async for m in channel.history(limit=100) if m.author.id==self.bot.user.id
                  and not m.webhook_id and len(m.embeds)==1 and m.embeds[0].title=="NOVUS | Server Invite"
