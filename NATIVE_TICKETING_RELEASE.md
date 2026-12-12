@@ -1,5 +1,20 @@
-# Native ticket migration (development draft)
-Status: pilot Discord adapter implemented; not deployed. Do not merge or deploy until Jeremy reviews the complete working preview. MEE6 remains live. No GEOTW or BOTW/ROTW changes on this branch.
+# Native ticket migration
+
+## Current production handoff (Dec 12, 2026)
+
+This section supersedes historical pilot instructions below. Sync production commit 619641e9c36f45bf356794b52ad0162f967f9b94 passed CI (48951666464) and deployment 0cdf18fa-df64-477a-a91c-a32432dcf64c succeeded. Apex production commit 58efcc18059a86e7bc29fdd4e94d3244b5861cbd also passed CI and deployed.
+
+Verified from production logs:
+- All five public panel permission checks passed (application, general, PvM Diary, Academy, Raid Elder).
+- Native application artwork readback matched 2,701,881 original bytes, inline, on message 1581168215004946622.
+- Native Standard message 1581168212425576450 precedes the application panel; native staff roster 1581168211603234849 is also present. Preserve these posts and controls.
+- Native ticket commands registered successfully.
+- Archive lifecycle regression tests exercise the actual archive method with a durable test store, including failed evidence and uncertain deletion. This is automated verification, not proof of live archive success.
+
+Outstanding: controlled live non-staff creation, real role grants, current OAuth/readback validation, archive/delete/reopen and payout cycle verification. Do not infer completed live tests from startup or CI. Existing legacy tickets and transcripts must be preserved. Jeremy retains control over removing legacy Standard and roster posts; do not delete them automatically. Verify MEE6 ticket creation is disabled without affecting other MEE6 functionality. No ranking activation in this release.
+
+## Historical pilot notes
+The following sections retain the original pilot and cutover constraints for reference; their older deployment-status statements are superseded by the current handoff above.
 
 ## Panels
 - #join-novus (1537889319220551753): membership Apply; leave The Standard and its buttons unchanged.
