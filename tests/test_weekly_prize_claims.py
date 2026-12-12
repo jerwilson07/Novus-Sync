@@ -92,9 +92,9 @@ class WinnerClaimsTests(unittest.TestCase):
 
     def test_selection_deadline_and_duplicate_guard(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
-        self.assertEqual(w.selection_deadline(end).isoformat(),"2026-12-13T12:00:00-05:00")
+        self.assertEqual(w.selection_deadline(end).isoformat(),"2026-12-13T09:00:00-05:00")
         summer = w.parse_time("2027-07-09T19:00:00Z")
-        self.assertEqual(w.selection_deadline(summer).isoformat(),"2027-07-11T12:00:00-04:00")
+        self.assertEqual(w.selection_deadline(summer).isoformat(),"2027-07-11T09:00:00-04:00")
         with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
             w.initialize()
             self.assertTrue(w.reserve_selection(123,55,"nex",end))
@@ -156,8 +156,8 @@ class WinnerClaimsTests(unittest.TestCase):
 
     def test_weekend_followups_and_deadline(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
-        saturday = w.parse_time("2026-12-12T17:00:00Z")
-        sunday = w.parse_time("2026-12-13T17:00:00Z")
+        saturday = w.parse_time("2026-12-12T14:00:00Z")
+        sunday = w.parse_time("2026-12-13T14:00:00Z")
         self.assertIsNone(w.due_followup(end,saturday-dt.timedelta(seconds=1),False,"sent"))
         self.assertEqual(w.due_followup(end,saturday,False,"sent"),"reminder")
         self.assertIsNone(w.due_followup(end,saturday,True,"sent"))
