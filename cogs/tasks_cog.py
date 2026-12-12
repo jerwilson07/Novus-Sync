@@ -54,10 +54,10 @@ def promotion_rank_label(guild, rank):
 
 def promotion_entry_label(entry):
     member = entry["member"]
-    name = report_member_label(member.guild, member.id)
+    name = " ".join(member.display_name.split()) or f"Member …{str(member.id)[-6:]}"
     rsn = str(entry["rsn"])
     if rsn.casefold() != member.display_name.strip().casefold():
-        name += f" ({discord.utils.escape_markdown(discord.utils.escape_mentions(rsn))})"
+        name += f" ({rsn})"
     name = inline_audit_name(name)
     return (f"- {name}: "
             f"{promotion_rank_label(member.guild, entry['current_rank'])} → "
@@ -7205,7 +7205,8 @@ class TasksCog(commands.Cog):
             msg_key = f"daily_sync_message:{guild_id}:{day}"
             try:
                 with closing(sqlite3.connect("wom_multi.db")) as conn:
-                    completed = self._one_time_delivery_sent(conn.cursor(), key)
+                    completed_row = conn.execute("SELECT value FROM bot_stats WHERE key=?", (key,)).fetchone()
+                    completed = completed_row[0] if completed_row else None
                     row = conn.execute("SELECT value FROM bot_stats WHERE key=?", (msg_key,)).fetchone()
                 if completed:
                     if guild_id == NOVUS_GUILD_ID:
