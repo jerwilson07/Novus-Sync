@@ -359,3 +359,85 @@ class ActivityPaginationTests(unittest.IsolatedAsyncioTestCase):
         cog.confirm_selection.assert_not_awaited()
         with self.assertRaises(ValueError):
             w.ActivityPicker(cog,123,[])
+
+
+class PayoutArchiveRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_payout_authorization_receipt_and_archive_retry(self):
+        # Simulate the archive adapter failing before a verified closure.
+        # Recording payment must remain idempotent and the receipt must be reused.
+        class FakeMember:
+            def __init__(self, uid, roles):
+                self.id = uid
+                self.roles = [SimpleNamespace(id=rid) for rid in roles]
+
+        class FakeChannel:
+            def __init__(self):
+                self.messages = []
+                self.send = AsyncMock(side_effect=self.create_message)
+                self.fetch_message = AsyncMock(side_effect=self.fetch)
+
+            async def create_message(self, content, **kwargs):
+                message = SimpleNamespace(id=99, author=SimpleNamespace(id=77), content=content)
+                self.messages.append(message)
+                return message
+
+            async def fetch(self, mid):
+                return next(message for message in self.messages if message.id == mid)
+
+            async def history(self, **kwargs):
+                for message in reversed(self.messages):
+                    yield message
+
+        channel = FakeChannel()
+        guild = SimpleNamespace(id=w.GUILD)
+        native = SimpleNamespace(production=True, archive_reward_claim=AsyncMock(
+            side_effect=[RuntimeError("archive unavailable"), None]))
+        bot = SimpleNamespace(user=SimpleNamespace(id=77), get_cog=Mock(return_value=native))
+        cog = w.WeeklyPrizeClaims(bot)
+        cog.refresh_announcement = AsyncMock()
+        staff_role = next(iter(w.PAYOUT_STAFF))
+
+        def interaction(uid, roles, channel_id=42, guild_id=w.GUILD):
+            return SimpleNamespace(user=FakeMember(uid, roles), guild_id=guild_id,
+                guild=guild, channel_id=channel_id, channel=channel,
+                response=SimpleNamespace(defer=AsyncMock()),
+                followup=SimpleNamespace(send=AsyncMock()))
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                w, "DB", os.path.join(directory, "test.db")), patch.object(
+                w.discord, "Member", FakeMember), patch.dict(os.environ, {
+                    "WOM_WINNER_PREFLIGHT_ONLY": "false",
+                    "WOM_WINNER_CLAIMS_WRITE": "true",
+                    "NATIVE_REWARD_ARCHIVE_ENABLED": "true"}):
+            w.initialize()
+            now = dt.datetime.now(w.UTC)
+            w.save_observation(123, "BOTW", "Nex BOTW", now, (10, 7, "player7"), 55, now)
+            with w.sqlite3.connect(w.DB) as db:
+                db.execute("UPDATE weekly_prize_claims SET ticket_state='created', ticket_id=42 WHERE competition_id=123")
+
+            for denied in (interaction(56, []), interaction(55, [staff_role]),
+                           interaction(56, [staff_role], channel_id=43),
+                           interaction(56, [staff_role], guild_id=1)):
+                await cog.confirm_payout(denied, 123)
+                self.assertIsNone(w.payout_row(123))
+            channel.send.assert_not_awaited()
+            native.archive_reward_claim.assert_not_awaited()
+
+            await cog.confirm_payout(interaction(56, [staff_role]), 123)
+            original = w.payout_row(123)
+            self.assertEqual(original[0], 56)
+            self.assertEqual(w.claim_row(123)["ticket_state"], "created")
+            self.assertEqual(channel.send.await_count, 1)
+            native.archive_reward_claim.assert_awaited_once_with(guild, 56, 123, 55, 42)
+
+            # A different moderator can retry closure but cannot replace the
+            # original payout receipt or create another payment record.
+            await cog.confirm_payout(interaction(57, [staff_role]), 123)
+            self.assertEqual(w.payout_row(123), original)
+            self.assertEqual(w.claim_row(123)["ticket_state"], "closed")
+            self.assertEqual(channel.send.await_count, 1)
+            self.assertEqual(native.archive_reward_claim.await_count, 2)
+
+            await cog.confirm_payout(interaction(57, [staff_role]), 123)
+            self.assertEqual(native.archive_reward_claim.await_count, 2)
+            self.assertEqual(channel.send.await_count, 1)
