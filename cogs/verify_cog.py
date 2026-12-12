@@ -5,10 +5,7 @@ import logging
 import re
 import sqlite3
 import io
-import os
 from urllib.parse import urlsplit
-
-from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import discord
 from novus_logging import check, notice, _dismiss_private, start_logged_task
@@ -99,8 +96,6 @@ class VerifyCog(commands.Cog):
         self.panel_channel_id = None
         self.restore_task = None
         self.restore_generation = 0
-        self.welcome_compass_bytes = None
-        self.welcome_compass_lock = asyncio.Lock()
 
     def lock(self, member):
         return self.locks.setdefault(member.id, asyncio.Lock())
@@ -488,152 +483,6 @@ class VerifyCog(commands.Cog):
             await invites[0].delete()
         logger.info("Native welcome compact panel verified panel=%s shareable_invite=ready obsolete_invite_removed=%s",
                     message.id,bool(invites))
-
-    @staticmethod
-    def render_welcome_card(avatar_bytes,name,count,emblem_bytes=None):
-        """Compact Novus welcome strip for new Discord server arrivals."""
-        W,H=840,210
-        image=Image.new("RGB",(W,H),"#0b111b")
-        draw=ImageDraw.Draw(image)
-        for y in range(H):
-            t=1-y/H
-            draw.line((0,y,W,y),fill=(int(9+4*t),int(14+7*t),int(22+12*t)))
-        gold="#eac17b"
-        draw.rounded_rectangle((8,8,W-9,H-9),radius=12,outline="#a78650",width=1)
-        def font(size,serif=False,bold=False):
-            filename=("DejaVuSerif.ttf" if serif else "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
-            try:
-                return ImageFont.truetype(filename,size)
-            except OSError:
-                return ImageFont.load_default(size=size)
-        size=124
-        ax,ay=42,43
-        draw.ellipse((ax-4,ay-4,ax+size+4,ay+size+4),outline=gold,width=2)
-        mask=Image.new("L",(size,size),0)
-        ImageDraw.Draw(mask).ellipse((0,0,size-1,size-1),fill=255)
-        try:
-            with Image.open(io.BytesIO(avatar_bytes)) as original:
-                avatar=ImageOps.fit(original.convert("RGB"),(size,size))
-        except (OSError,ValueError,TypeError):
-            avatar=Image.new("RGB",(size,size),"#192738")
-            ad=ImageDraw.Draw(avatar)
-            ad.ellipse((45,23,79,57),fill="#8596a8")
-            ad.rounded_rectangle((27,64,97,110),radius=20,fill="#8596a8")
-        image.paste(avatar,(ax,ay),mask)
-        draw=ImageDraw.Draw(image)
-        draw.line((194,38,194,172),fill="#655236",width=1)
-        # Soft colored halo, a restrained shadow, and a raised metallic face.
-        from PIL import ImageFilter
-        def raised_text(position,value,face,top,bottom,glow,anchor="la",radius=3):
-            x,y=position
-            m=Image.new("L",(W,H),0)
-            ImageDraw.Draw(m).text((x,y),value,font=face,anchor=anchor,fill=255)
-            halo=m.filter(ImageFilter.GaussianBlur(radius))
-            image.paste(glow,(0,0,W,H),halo.point(lambda v: int(v*.70)))
-            shadow=Image.new("L",(W,H),0)
-            ImageDraw.Draw(shadow).text((x+1,y+2),value,font=face,anchor=anchor,fill=255)
-            image.paste("#03060b",(0,0,W,H),shadow)
-            rim=Image.new("L",(W,H),0)
-            ImageDraw.Draw(rim).text((x,y-1),value,font=face,anchor=anchor,fill=255)
-            image.paste(top,(0,0,W,H),rim)
-            bounds=m.getbbox()
-            if bounds:
-                gradient=Image.new("RGB",(W,H),top)
-                gd=ImageDraw.Draw(gradient)
-                for py in range(bounds[1],bounds[3]):
-                    t=(py-bounds[1])/max(1,bounds[3]-bounds[1]-1)
-                    gd.line((bounds[0],py,bounds[2],py),
-                            fill=tuple(round(p+(q-p)*t) for p,q in zip(top,bottom)))
-                image.paste(gradient,(0,0),m)
-        # Align all three lines on the same left edge. The heading is a quiet
-        # sans-serif eyebrow, rather than a competing decorative wordmark.
-        raised_text((224,49),"Welcome to Novus",font(23,bold=True),
-                    (240,216,167),(184,146,88),"#614a28",anchor="lm",radius=2)
-        name_font=font(40,bold=True)
-        label=(str(name).strip() or "New member")[:80]
-        original_label=label
-        while len(label)>1 and draw.textlength(label+("…" if label!=original_label else ""),font=name_font)>565:
-            label=label[:-1]
-        if label!=original_label:
-            label=label.rstrip()+"…"
-        raised_text((224,98),label,name_font,(255,255,255),(190,215,240),"#316698",anchor="lm",radius=4)
-        raised_text((224,145),f"Server Member #{count:,}",font(22),(209,225,242),(137,158,183),"#304761",anchor="lm",radius=2)
-        if emblem_bytes:
-            # This is the exact central blue compass from the original Novus banner.
-            with Image.open(io.BytesIO(emblem_bytes)) as source:
-                icon=ImageOps.contain(source.convert("RGBA"),(58,58),Image.Resampling.LANCZOS)
-            image.paste(icon,(785-icon.width//2,47-icon.height//2),icon)
-        result=io.BytesIO()
-        image.save(result,format="PNG")
-        result.seek(0)
-        return result
-
-    async def get_welcome_compass(self):
-        async with self.welcome_compass_lock:
-            if self.welcome_compass_bytes is not None:
-                return self.welcome_compass_bytes
-            from cogs.native_ticket_cog import fetch_embedded_artwork
-            import hashlib
-            data=await fetch_embedded_artwork(
-                "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets/novus_pb_banner.gif",2*1024*1024)
-            if hashlib.sha256(data).hexdigest()!="c40c76852a01ae100de9e375b32df29158da90333542a024dcbc701a6105bb6c":
-                raise ValueError("Original Novus compass source hash mismatch")
-            with Image.open(io.BytesIO(data)) as original:
-                if original.size!=(960,540):
-                    raise ValueError("Original Novus compass source dimensions mismatch")
-                icon=original.convert("RGBA").crop((325,193,437,305))
-            # Feather the edge into the navy card, preserving the actual compass.
-            alpha=Image.new("L",icon.size,0)
-            ap=alpha.load()
-            for y in range(icon.height):
-                for x in range(icon.width):
-                    distance=((x-55.5)**2+(y-55.5)**2)**0.5
-                    ap[x,y]=int(255*max(0,min(1,(56-distance)/9)))
-            icon.putalpha(alpha)
-            output=io.BytesIO()
-            icon.save(output,format="PNG")
-            self.welcome_compass_bytes=output.getvalue()
-            return self.welcome_compass_bytes
-
-    @commands.Cog.listener()
-    async def on_member_join(self,member):
-        if (member.guild.id!=NOVUS_GUILD_ID or member.bot
-                or os.environ.get("NOVUS_NATIVE_WELCOME_ENABLED")!="true"):
-            return
-        # Discord's native system messages handle public arrivals in landing-pad.
-        # Onboarding is private and independent of the public announcement.
-        verification_url=f"https://discord.com/channels/{NOVUS_GUILD_ID}/1533538493714792539"
-        rules_url=f"https://discord.com/channels/{NOVUS_GUILD_ID}/1532827531487477800"
-        message=(f"Welcome to **Novus**, {discord.utils.escape_markdown(member.display_name)}!\n\n"
-                 f"Please review our [rules]({rules_url}), then head to "
-                 f"[welcome-and-verify]({verification_url}) and select **Verify Your RSN** "
-                 "to get started.")
-        card=None
-        try:
-            try:
-                data=await member.display_avatar.with_size(256).with_static_format("png").read()
-            except discord.HTTPException:
-                data=None
-            count=member.guild.member_count or len(member.guild.members)
-            emblem=None
-            try:
-                emblem=await self.get_welcome_compass()
-            except Exception:
-                logger.exception("Native welcome compass unavailable; sending welcome without emblem")
-            card=await asyncio.to_thread(self.render_welcome_card,data,member.display_name,count,emblem)
-        except Exception:
-            logger.exception("Native welcome card rendering failed; using text member=%s",member.id)
-        try:
-            kwargs={"allowed_mentions":discord.AllowedMentions.none()}
-            if card is not None:
-                kwargs["file"]=discord.File(card,filename="novus-welcome.png")
-            await member.send(message,**kwargs)
-            logger.info("Native private welcome delivered member=%s card=%s",member.id,card is not None)
-        except discord.Forbidden:
-            # Closed DMs are normal; the public verification panel remains accessible.
-            logger.info("Native private welcome unavailable (DMs closed) member=%s",member.id)
-        except discord.HTTPException:
-            logger.exception("Native private welcome failed member=%s",member.id)
 
     async def ensure_panel(self, force=False):
         # Reuse the same panel across restarts; never delete existing welcome embeds.
