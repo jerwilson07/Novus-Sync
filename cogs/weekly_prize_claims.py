@@ -272,12 +272,16 @@ def finish_selection_handoff(boss_id, raid_id, message_id):
         c.execute("UPDATE weekly_activity_selections SET post_state='sent',message_id=? WHERE competition_id IN (?,?) AND post_state='recorded'",
                   (message_id,boss_id,raid_id))
 
-def combined_selection_card(rows, selections, icon_url=None):
-    card = discord.Embed(title="Next Weekly Competitions", color=0x4CADD0)
-    end = parse_time(rows[0]["end_at"]).astimezone(ET)
+def next_competition_window(end):
+    end = end.astimezone(ET)
     friday = end.date() + dt.timedelta(days=(4-end.weekday()) % 7)
     start = dt.datetime.combine(friday + dt.timedelta(days=3), dt.time(10), tzinfo=ET)
     finish = dt.datetime.combine(friday + dt.timedelta(days=7), dt.time(14), tzinfo=ET)
+    return start, finish
+
+def combined_selection_card(rows, selections, icon_url=None, created=None):
+    card = discord.Embed(title="Next Weekly Competitions", color=0x4CADD0)
+    start, finish = next_competition_window(parse_time(rows[0]["end_at"]))
     card.description = (f"**Start:** <t:{int(start.timestamp())}:F>\n"
                         f"**End:** <t:{int(finish.timestamp())}:F>\n"
                         f"[Open Novus on WOM](https://wiseoldman.net/groups/{GROUP})")
@@ -290,6 +294,8 @@ def combined_selection_card(rows, selections, icon_url=None):
             value = f"**{name}**\nSelected by <@{row['discord_id']}>"
         else:
             value = "No selection submitted. Staff may choose."
+        if created and row["kind"] in created:
+            value += f"\n[WOM competition]({BASE}{created[row['kind']]})"
         card.add_field(name=label,value=value,inline=False)
     return card
 
@@ -342,6 +348,9 @@ def initialize():
         c.execute("""CREATE TABLE IF NOT EXISTS weekly_selection_handoffs (
             boss_id INTEGER NOT NULL UNIQUE, raid_id INTEGER NOT NULL UNIQUE,
             state TEXT NOT NULL, message_id INTEGER, PRIMARY KEY (boss_id,raid_id)
+        )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS weekly_wom_creation (
+            source_id INTEGER PRIMARY KEY, state TEXT NOT NULL, wom_id INTEGER
         )""")
         c.execute("""CREATE TABLE IF NOT EXISTS weekly_selection_followups (
             competition_id INTEGER NOT NULL, action TEXT NOT NULL,
@@ -625,6 +634,67 @@ class WeeklyPrizeClaims(commands.Cog):
         except Exception:
             log.exception("Weekly announcement refresh failed competition=%s; scan will retry", cid)
 
+    async def ensure_next_wom(self, rows, selections, now):
+        """Reconcile existing competitions before any write; never retry uncertain POSTs."""
+        if not flag("WOM_AUTO_CREATE_ENABLED") or not all(selection_confirmed(s) for s in selections):
+            return {}
+        code = os.getenv("WOM_GROUP_VERIFICATION_CODE")
+        if not code:
+            raise ValueError("WOM group verification credential unavailable")
+        start, finish = next_competition_window(parse_time(rows[0]["end_at"]))
+        if now >= start:
+            return {}
+        created = {}
+        for row, selection in zip(rows, selections):
+            cid, category, metric = row["competition_id"], row["kind"], selection["metric"]
+            candidates = []
+            for offset in range(0, 5000, 50):
+                page = await self.get(f"/groups/{GROUP}/competitions", {"limit":50,"offset":offset})
+                if not isinstance(page,list):
+                    raise ValueError("Invalid WOM competition listing")
+                candidates.extend(page)
+                if len(page) < 50:
+                    break
+            else:
+                raise ValueError("Incomplete WOM competition listing; creation withheld")
+            overlapping = [c for c in candidates if kind(c) == category and parse_time(c["startsAt"]) < finish and parse_time(c["endsAt"]) > start]
+            if overlapping:
+                if len(overlapping) != 1:
+                    raise ValueError("Multiple overlapping WOM competitions; staff review")
+                candidate = await self.get(f"/competitions/{overlapping[0]['id']}")
+                metrics = [m["metric"] for m in candidate.get("metrics", [])] or [candidate.get("metric")]
+                if (kind(candidate) != category or metrics != [metric]
+                        or parse_time(candidate["startsAt"]) != start or parse_time(candidate["endsAt"]) != finish):
+                    raise ValueError("Conflicting existing WOM competition; staff review")
+                wom_id = int(candidate["id"])
+            else:
+                with sqlite3.connect(DB, timeout=15) as c:
+                    reserved = c.execute("INSERT OR IGNORE INTO weekly_wom_creation(source_id,state) VALUES (?,'sending')",(cid,)).rowcount
+                if not reserved:
+                    log.warning("WOM creation already reserved source=%s; awaiting reconciliation",cid)
+                    continue
+                payload = {"title": f"{category} | {metric.replace('_',' ').title()}", "metrics":[metric],
+                           "startsAt":start.astimezone(UTC).isoformat(), "endsAt":finish.astimezone(UTC).isoformat(),
+                           "groupId":GROUP, "groupVerificationCode":code}
+                headers = {"x-api-key":os.environ["WOM_API_KEY"]} if os.getenv("WOM_API_KEY") else {}
+                async with self.bot.http_session.post(API+"/competitions",json=payload,headers=headers,
+                                                      timeout=aiohttp.ClientTimeout(total=30)) as response:
+                    if response.status not in (200,201):
+                        raise RuntimeError(f"WOM competition creation returned HTTP {response.status}; staff review")
+                    result = await response.json()
+                candidate = result.get("competition",result)
+                wom_id = int(candidate["id"])
+                verified = await self.get(f"/competitions/{wom_id}")
+                metrics = [m["metric"] for m in verified.get("metrics", [])] or [verified.get("metric")]
+                if (kind(verified) != category or metrics != [metric]
+                        or parse_time(verified["startsAt"]) != start or parse_time(verified["endsAt"]) != finish):
+                    raise ValueError("Created WOM competition verification failed; staff review")
+            with sqlite3.connect(DB, timeout=15) as c:
+                c.execute("INSERT INTO weekly_wom_creation(source_id,state,wom_id) VALUES (?,'verified',?) ON CONFLICT(source_id) DO UPDATE SET state='verified',wom_id=excluded.wom_id",(cid,wom_id))
+            created[category] = wom_id
+            log.info("Weekly WOM competition verified source=%s wom=%s",cid,wom_id)
+        return created
+
     async def combined_selection_handoffs(self, guild, now):
         # The caller holds the shared interaction/scan lock. Keep uncertain
         # sends reserved for staff reconciliation instead of pinging twice.
@@ -652,12 +722,13 @@ class WeeklyPrizeClaims(commands.Cog):
                     if (message.author.id != self.bot.user.id or len(message.embeds) != 1
                             or message.embeds[0].title != "Next Weekly Competitions"):
                         raise ValueError("Combined handoff identity mismatch")
-                    card = combined_selection_card(rows,selections, getattr(getattr(guild, "icon", None), "url", None))
+                    created = await self.ensure_next_wom(rows,selections,now)
+                    card = combined_selection_card(rows,selections, getattr(getattr(guild, "icon", None), "url", None), created)
                     existing = message.embeds[0]
                     if (existing.description != card.description
                             or existing.thumbnail.url != card.thumbnail.url
                             or [(f.name,f.value) for f in existing.fields] != [(f.name,f.value) for f in card.fields]):
-                        await message.edit(embed=card,allowed_mentions=discord.AllowedMentions.none())
+                        await message.edit(content="Upcoming WOM competitions verified." if len(created)==2 else message.content,embed=card,allowed_mentions=discord.AllowedMentions.none())
                         log.info("Combined weekly planning card refreshed in place message=%s",message.id)
                     continue
                 with sqlite3.connect(DB, timeout=15) as c:
