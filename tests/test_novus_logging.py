@@ -89,3 +89,14 @@ class InteractionRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CanonicalStatusTests(unittest.TestCase):
+    def test_shared_novus_status_symbols(self):
+        from novus_logging import check, replace_status_marks, STATUS_X, STATUS_WARNING
+        self.assertEqual(check(), "<a:neoncheck:1575270636455076010>")
+        self.assertEqual(STATUS_X, "❌")
+        self.assertEqual(STATUS_WARNING, "⚠️")
+        canonical = "<a:neoncheck:1575270636455076010> ❌ ⚠️"
+        self.assertEqual(replace_status_marks("✅ ✖️ :warning:"), canonical)
+        self.assertEqual(replace_status_marks(canonical), canonical)

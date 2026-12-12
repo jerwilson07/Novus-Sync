@@ -319,7 +319,7 @@ async def migrate_existing_checks(client):
             return {k:replace_fields(v) if k not in ("url","icon_url","proxy_url") else v for k,v in value.items()}
         return value
     def contains_component_check(message):
-        return any(any(mark in json.dumps(c.to_dict(), ensure_ascii=False) for mark in (*_LEGACY_CHECKS, "❌")) for c in message.components)
+        return any(any(mark in json.dumps(c.to_dict(), ensure_ascii=False) for mark in (*_LEGACY_CHECKS, "✖️", "✖")) for c in message.components)
     channels = {c.id:c for c in list(guild.text_channels) + list(guild.threads)}
     try:
         for thread in await guild.active_threads():
