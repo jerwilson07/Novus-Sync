@@ -13,12 +13,29 @@ KEY = "vecs-grandmaster-20261213"
 TITLE = "Vecs | Road to Grandmaster"
 START = dt.datetime(2026,12,13,18,tzinfo=ZoneInfo("America/New_York"))
 END = START + dt.timedelta(hours=2)
-LOCATION = "Corporeal Beast"
+LEGACY_LOCATION = "Corporeal Beast"
+LOCATION = "Corporeal Beast | W346"
+LIVE_EVENT_ID = 1581201034423050241
+LIVE_MESSAGE_ID = 1581201417258143817
 DESCRIPTION = "Join Vecs for his final 10 Corp KC on the road to Grandmaster Combat Achievements! (40/50 KC)\n\nFeel free to come and try to steal my KC ;)"
 
-def matches(event):
+def matches(event, *, location=LOCATION):
     return (event.name == TITLE and event.start_time == START and event.end_time == END
-            and event.location == LOCATION and event.description == DESCRIPTION)
+            and event.location == location and event.description == DESCRIPTION)
+
+async def update_location(bot,guild,event):
+    if matches(event):
+        return event
+    if (event.id != LIVE_EVENT_ID or event.creator_id != bot.user.id
+            or not matches(event,location=LEGACY_LOCATION)):
+        return event
+    await event.edit(location=LOCATION,reason="Authorized World 346 location update")
+    updated=await guild.fetch_scheduled_event(event.id)
+    if not matches(updated):
+        raise ValueError("GM event location readback mismatch")
+    log.info("Vecs GM event world updated event=%s location=%s",updated.id,updated.location)
+    return updated
+
 
 async def publish(bot, database, *, now=None):
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -33,6 +50,7 @@ async def publish(bot, database, *, now=None):
         receipt=conn.execute("SELECT event_id FROM novus_one_time_events WHERE request_id=?",(KEY,)).fetchone()
     if receipt and receipt[0]:
         event=await guild.fetch_scheduled_event(receipt[0])
+        event=await update_location(bot,guild,event)
         if not matches(event):
             log.warning("Vecs GM event changed; announcement withheld")
             return
@@ -41,6 +59,8 @@ async def publish(bot, database, *, now=None):
     events=await guild.fetch_scheduled_events()
     candidates=[e for e in events if e.name==TITLE or ("vecs" in e.name.casefold() and "grandmaster" in e.name.casefold())]
     if candidates:
+        if len(candidates)==1:
+            candidates[0]=await update_location(bot,guild,candidates[0]) if getattr(candidates[0],'id',None)==LIVE_EVENT_ID else candidates[0]
         if len(candidates)!=1 or not matches(candidates[0]):
             log.warning("Vecs GM event: conflicting existing event; no new event created")
             return
@@ -117,4 +137,18 @@ async def announce(bot,guild,database,event):
                 raise ValueError("GM announcement readback mismatch")
         with sqlite3.connect(database,timeout=15) as conn:
             conn.execute("INSERT INTO novus_one_time_event_posts VALUES (?,?) ON CONFLICT(request_id) DO UPDATE SET message_id=excluded.message_id",(KEY,message.id))
+    if message.id==LIVE_MESSAGE_ID and event.id==LIVE_EVENT_ID:
+        if (message.author.id!=bot.user.id or getattr(message,"webhook_id",None)
+                or len(message.embeds)!=1 or message.embeds[0].title!=TITLE):
+            raise ValueError("GM announcement edit identity mismatch")
+        old=message.embeds[0]
+        legacy=f"**Where:** {LEGACY_LOCATION}\n"
+        if legacy in (old.description or ""):
+            card=old.copy()
+            card.description=old.description.replace(legacy,f"**Where:** {LOCATION}\n",1)
+            await message.edit(embed=card,allowed_mentions=discord.AllowedMentions.none())
+            message=await channel.fetch_message(message.id)
+            if len(message.embeds)!=1 or message.embeds[0].description!=card.description or not linked(message):
+                raise ValueError("GM announcement world readback mismatch")
+            log.info("Vecs GM announcement world updated message=%s",message.id)
     log.info("Vecs GM announcement verified channel=%s message=%s url=https://discord.com/channels/%s/%s/%s",channel.id,message.id,GUILD,channel.id,message.id)
