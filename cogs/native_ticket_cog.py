@@ -929,6 +929,66 @@ class NativeTicketCog(commands.Cog):
             logger.info("Native Standard verified message=%s",message.id)
             return message.id
 
+    async def order_native_application(self,guild,standard_id):
+        """Move only the known Sync-owned application after the two native information posts."""
+        if not self.production or not self.public_enabled or not standard_id:
+            return
+        original_id=1581087183690014832
+        async with self.panel_lock:
+            channel=await guild.fetch_channel(panel_channel("application"))
+            bound=self.public_panels.get("application")
+            if not bound or bound[0]!=channel.id:
+                raise ValueError("Native membership binding missing")
+            artwork=await asyncio.to_thread(panel_artwork,"application")
+            embed=public_panel_embed("application",guild,"attachment://"+PANEL_ARTWORK["application"][0])
+            def matches(message):
+                return (message.author.id==guild.me.id and not message.webhook_id
+                        and len(message.embeds)==1 and message.embeds[0].title==embed.title
+                        and {getattr(c,"custom_id",None) for row in message.components for c in row.children}
+                        =={"novus:ticket:v1:application"})
+            if bound[1]>standard_id:
+                await verify_public_artwork(channel,bound[1],"application",artwork,matches)
+            else:
+                if bound[1]!=original_id:
+                    raise ValueError("Unrecognized application panel; relocation withheld")
+                old=await channel.fetch_message(original_id)
+                if not matches(old) or old.pinned:
+                    raise ValueError("Original application identity mismatch or pinned")
+                candidates=[m async for m in channel.history(limit=100,after=discord.Object(id=standard_id))
+                            if matches(m)]
+                if len(candidates)>1:
+                    raise ValueError("Ambiguous application relocation recovery")
+                view=PanelView(self,"application")
+                replacement=candidates[0] if candidates else await channel.send(embed=embed,view=view,
+                    file=panel_artwork_file("application",artwork),allowed_mentions=NO_MENTIONS)
+                if replacement.id<=standard_id:
+                    raise ValueError("Replacement application ordering mismatch")
+                await verify_public_artwork(channel,replacement.id,"application",artwork,matches)
+                def switch_binding():
+                    with self.store.transaction() as db:
+                        changed=db.execute("UPDATE native_ticket_public_panels_v1 SET message_id=? "
+                            "WHERE panel='application' AND channel_id=? AND message_id=?",
+                            (replacement.id,channel.id,original_id)).rowcount
+                        if changed!=1:
+                            raise ValueError("Application binding changed concurrently")
+                await asyncio.to_thread(switch_binding)
+                self.public_panels["application"]=(channel.id,replacement.id)
+                self.bot.add_view(view,message_id=replacement.id)
+                self.views.append(view)
+                bound=self.public_panels["application"]
+            # Only the exact previously verified native message is superseded.
+            # All legacy Novus/MEE6 posts are intentionally left to Jeremy.
+            if bound[1]!=original_id and bound[1]>standard_id:
+                try:
+                    old=await channel.fetch_message(original_id)
+                except discord.NotFound:
+                    old=None
+                if old:
+                    if not matches(old) or old.pinned:
+                        raise ValueError("Original native application changed; manual cleanup required")
+                    await old.delete()
+                logger.info("Native join-novus order verified standard=%s application=%s legacy retained",standard_id,bound[1])
+
     @commands.Cog.listener()
     async def on_member_update(self,before,after):
         if ({r.id for r in before.roles}&STAFF_IDS)!=({r.id for r in after.roles}&STAFF_IDS):
@@ -953,7 +1013,9 @@ class NativeTicketCog(commands.Cog):
             logger.exception("Legacy panel inventory withheld")
         roster_id=await self.refresh_staff_roster(self.bot.get_guild(GUILD_ID))
         try:
-            await self.publish_native_standard(self.bot.get_guild(GUILD_ID),roster_id)
+            guild=self.bot.get_guild(GUILD_ID)
+            standard_id=await self.publish_native_standard(guild,roster_id)
+            await self.order_native_application(guild,standard_id)
         except Exception:
             logger.exception("Native Standard publication withheld")
         if self.production and self.viewer_origin:
