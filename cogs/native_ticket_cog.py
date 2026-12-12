@@ -1087,6 +1087,63 @@ class NativeTicketCog(commands.Cog):
             await asyncio.to_thread(finish)
             logger.info("Native join batch verified roster=%s standard=%s application=%s legacy retained",*ids)
 
+    async def publish_community_rules(self,guild):
+        """Publish the Council-approved concise rules once, without pings."""
+        if not self.production or not guild or guild.id!=GUILD_ID:
+            return
+        async with self.panel_lock:
+            channel=await guild.fetch_channel(1532827531487477800)
+            if (not isinstance(channel,discord.TextChannel) or
+                    channel.name.split("│")[-1]!="rules"):
+                raise ValueError("Rules channel identity mismatch")
+            title="NOVUS | Community Rules"
+            description=(
+                "**1. Respect Everyone**\n"
+                "No harassment, discrimination, personal attacks, stalking, intimidation, racism or hate speech. Hate speech may result in immediate removal or a permanent ban.\n\n"
+                "**2. Leave Your Ego at the Door**\n"
+                "No elitism, gatekeeping, belittling, drama, flaming or excessive blame. Keep feedback constructive.\n\n"
+                "**3. No Scamming or Luring**\n"
+                "Scamming, luring or intentionally deceiving members will result in **immediate removal**.\n\n"
+                "**4. Split Drops by Default**\n"
+                "All PvM is split unless everyone agrees to FFA beforehand, including Ironmen.\n"
+                "-# The player requesting FFA must retain proof of unanimous agreement.\n\n"
+                "**5. Respect Channels & Voice Chat**\n"
+                "Use designated channels. Avoid disruptive noise, talking over others, spam, excessive pings and unapproved advertising.\n\n"
+                "**6. Play Fair**\n"
+                "Do not engage in or promote botting, RWT, cheating or other violations of Jagex's rules.\n\n"
+                "**7. Have Fun**\n"
+                "Help maintain a welcoming, skilled and enjoyable PvM community.\n\n"
+                "-# Staff reserve the right to address harmful behavior, even if not explicitly listed above."
+            )
+            embed=discord.Embed(title=title,description=description,color=CYAN)
+            def receipt():
+                with self.store.transaction() as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS native_community_rules_v1 (id INTEGER PRIMARY KEY CHECK(id=1), message_id INTEGER NOT NULL)")
+                    return db.execute("SELECT message_id FROM native_community_rules_v1 WHERE id=1").fetchone()
+            saved=await asyncio.to_thread(receipt)
+            if saved:
+                return
+            def matches(m):
+                return (m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
+                        and m.embeds[0].title==title and not m.components and not m.attachments)
+            existing=[m async for m in channel.history(limit=100) if matches(m)]
+            if len(existing)>1:
+                raise ValueError("Ambiguous native rules posts")
+            if existing:
+                message=existing[0]
+                if message.embeds[0].description!=description or message.embeds[0].colour!=discord.Colour(CYAN):
+                    await message.edit(embed=embed,allowed_mentions=NO_MENTIONS)
+            else:
+                message=await channel.send(embed=embed,allowed_mentions=NO_MENTIONS)
+            fresh=await channel.fetch_message(message.id)
+            if not matches(fresh) or fresh.embeds[0].description!=description:
+                raise ValueError("Rules publication readback mismatch")
+            def record():
+                with self.store.transaction() as db:
+                    db.execute("INSERT OR IGNORE INTO native_community_rules_v1 VALUES (1,?)",(message.id,))
+            await asyncio.to_thread(record)
+            logger.info("Native community rules verified channel=%s message=%s",channel.id,message.id)
+
     @commands.Cog.listener()
     async def on_member_update(self,before,after):
         if ({r.id for r in before.roles}&STAFF_IDS)!=({r.id for r in after.roles}&STAFF_IDS):
@@ -1104,6 +1161,10 @@ class NativeTicketCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
+        try:
+            await self.publish_community_rules(self.bot.get_guild(GUILD_ID))
+        except Exception:
+            logger.exception("Native rules publication withheld")
         try:
             await self.republish_join_novus_batch(self.bot.get_guild(GUILD_ID))
         except Exception:
