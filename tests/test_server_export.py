@@ -74,3 +74,43 @@ class PermissionAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["schema_version"], 3)
         self.assertNotIn("topic", record)
         guild.fetch_channels.assert_awaited_once()
+
+
+class RosterExportTests(unittest.TestCase):
+    def test_role_coverage_and_linked_accounts(self):
+        from cogs.server_export_cog import roster_inventory, ROLE_IDS, EVENTS_ROLE_ID
+        def member(mid, roles, bot=False):
+            return SimpleNamespace(id=mid, display_name=f"Player {mid}", nick=f"RSN {mid}", bot=bot,
+                roles=[SimpleNamespace(id=r, name=str(r)) for r in roles])
+        members = [member(1,[ROLE_IDS["member"],EVENTS_ROLE_ID]),
+                   member(2,[ROLE_IDS["trial member"]]),
+                   member(3,[ROLE_IDS["member"],ROLE_IDS["trial member"],EVENTS_ROLE_ID]),
+                   member(4,[ROLE_IDS["verified"]]),member(5,[ROLE_IDS["member"]],True)]
+        links = {1:{"primary":[{"rsn":"Main","wom_id":"101"}],"alternates":[{"rsn":"Alt","wom_id":"102"}]}}
+        result=roster_inventory(members,links)
+        self.assertEqual(result["events_coverage"]["all_eligible"],{"total":3,"with_events":2,"without_events":1})
+        self.assertEqual(result["events_coverage"]["member"]["total"],2)
+        self.assertEqual(result["events_coverage"]["trial_member"]["total"],2)
+        self.assertEqual(result["members"][0]["linked_primary"][0]["rsn"],"Main")
+        self.assertEqual(result["members"][0]["linked_alternates"][0]["rsn"],"Alt")
+        self.assertFalse(result["members"][1]["events_role"])
+        self.assertEqual(result["members"][1]["linked_primary"],[])
+        with self.assertRaises(ValueError):
+            roster_inventory([members[0],members[0]],links)
+
+    def test_read_only_link_snapshot_scoped_to_guild(self):
+        import sqlite3
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from cogs.server_export_cog import read_link_snapshot
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"wom_multi.db"
+            with sqlite3.connect(path) as db:
+                for table in ("links","alt_links"):
+                    db.execute(f"CREATE TABLE {table} (guild_id INTEGER,discord_id INTEGER,rsn TEXT,wom_id INTEGER)")
+                db.execute("INSERT INTO links VALUES (?,?,?,?)",(GUILD_ID,1,"Main",42))
+                db.execute("INSERT INTO links VALUES (?,?,?,?)",(999,1,"Other guild",99))
+                db.execute("INSERT INTO alt_links VALUES (?,?,?,?)",(GUILD_ID,1,"Alt",43))
+            self.assertEqual(read_link_snapshot(path,GUILD_ID),{1:{"primary":[{"rsn":"Main","wom_id":"42"}],"alternates":[{"rsn":"Alt","wom_id":"43"}]}})
+            with self.assertRaises(sqlite3.OperationalError):
+                read_link_snapshot(Path(tmp)/"missing.db",GUILD_ID)

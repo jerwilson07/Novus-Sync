@@ -1,6 +1,11 @@
 """Council-only private inventory of Novus server configuration and permissions."""
+import asyncio
 import io
 import json
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 from datetime import datetime, timezone
 
 import discord
@@ -9,6 +14,7 @@ from discord.ext import commands
 
 from novus_roles import ROLE_IDS, STAFF_IDS
 from novus_safe_reload import export_lock
+from event_mentions import EVENTS_ROLE_ID
 
 GUILD_ID = 1532817291048124466
 AUDIT_CHANNEL_IDS = {"general_chat": 1532817292205883514, "general_tickets": 1532957347507601419,
@@ -95,6 +101,77 @@ def build_export(guild, requester, bot_member, channels=None):
     }
 
 
+def read_link_snapshot(db_path, guild_id):
+    """Read both tables from one consistent, read-only SQLite snapshot."""
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=10)) as conn:
+        conn.execute("BEGIN")
+        result = {}
+        for table, key in (("links", "primary"), ("alt_links", "alternates")):
+            for did, rsn, wom_id in conn.execute(
+                f"SELECT discord_id,rsn,wom_id FROM {table} WHERE guild_id=?", (guild_id,)
+            ):
+                item = result.setdefault(int(did), {"primary": [], "alternates": []})
+                item[key].append({"rsn": rsn, "wom_id": snowflake(wom_id)})
+        for item in result.values():
+            for key in ("primary", "alternates"):
+                item[key].sort(key=lambda row: (str(row["rsn"]).casefold(), row["wom_id"] or ""))
+        return result
+
+
+def roster_inventory(members, links):
+    rows = []
+    seen = set()
+    for member in members:
+        if member.id in seen:
+            raise ValueError("Duplicate member in fetched roster")
+        seen.add(member.id)
+        role_ids = {r.id for r in member.roles}
+        full = ROLE_IDS["member"] in role_ids
+        trial = ROLE_IDS["trial member"] in role_ids
+        if member.bot or not (full or trial):
+            continue
+        linked = links.get(member.id, {"primary": [], "alternates": []})
+        rows.append({
+            "discord_id": str(member.id), "display_name": member.display_name,
+            "nickname": member.nick,
+            "member": full, "trial_member": trial,
+            "events_role": EVENTS_ROLE_ID in role_ids,
+            "roles": [{"id": str(r.id), "name": r.name} for r in member.roles],
+            "linked_primary": linked["primary"], "linked_alternates": linked["alternates"],
+        })
+    rows.sort(key=lambda row: (row["display_name"].casefold(), row["discord_id"]))
+    def coverage(group):
+        assigned = sum(row["events_role"] for row in group)
+        return {"total": len(group), "with_events": assigned, "without_events": len(group)-assigned}
+    return {
+        "source": "Fresh Discord member enumeration; Sync local link records (not live WOM verification)",
+        "fetched_guild_members": len(seen),
+        "events_role_id": str(EVENTS_ROLE_ID),
+        "events_coverage": {"all_eligible": coverage(rows),
+                            "member": coverage([r for r in rows if r["member"]]),
+                            "trial_member": coverage([r for r in rows if r["trial_member"]])},
+        "members": rows,
+    }
+
+
+async def add_roster_inventory(data, guild, db_path):
+    if guild.id != GUILD_ID:
+        raise ValueError("Unexpected guild")
+    if any(guild.get_role(rid) is None for rid in (ROLE_IDS["member"], ROLE_IDS["trial member"], EVENTS_ROLE_ID)):
+        raise ValueError("Canonical membership or Events role unavailable")
+    members = [member async for member in guild.fetch_members(limit=None)]
+    # Refuse a partial inventory rather than claiming everyone was counted.
+    if guild.member_count is None or len(members) != guild.member_count:
+        raise ValueError("Member enumeration count differs from guild count; retry")
+    links = await asyncio.to_thread(read_link_snapshot, db_path, guild.id)
+    data["member_roster"] = roster_inventory(members, links)
+    data["schema_version"] = 4
+    data["scope"] = ("Council-only configuration and eligible Member/Trial Member roster, "
+                     "including assigned roles and Sync-linked RSNs. No messages, threads or topics.")
+    return data
+
+
 def permission_summary(permissions):
     return {name: bool(getattr(permissions, name, False)) for name in AUDIT_PERMISSIONS}
 
@@ -168,7 +245,7 @@ class ServerExportCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="serverexport", description="Privately export Novus configuration IDs for Council maintenance.")
+    @app_commands.command(name="serverexport", description="Privately export Novus configuration and member roster for Council.")
     @app_commands.guild_only()
     @app_commands.checks.cooldown(1, 60.0, key=lambda i: (i.guild_id, i.user.id))
     async def serverexport(self, interaction: discord.Interaction):
@@ -196,12 +273,21 @@ class ServerExportCog(commands.Cog):
             return
         bot_member = await guild.fetch_member(self.bot.user.id)
         data = await build_permission_audit(guild, member, bot_member)
+        db_path = Path(os.getenv("NOVUS_DATA_DIR") or Path(__file__).resolve().parents[1]) / "wom_multi.db"
+        await add_roster_inventory(data, guild, db_path)
+        # Authorization may change during the full member fetch.
+        member = await guild.fetch_member(member.id)
+        if not authorized(guild.id, (r.id for r in member.roles)):
+            await interaction.followup.send("Founder or Council authorization is no longer present.", ephemeral=True)
+            return
+        coverage = data["member_roster"]["events_coverage"]["all_eligible"]
         filename = "novus-server-config.json"
         summary = (
             f"**Novus configuration export**\n"
             f"{len(data['roles'])} roles • {len(data['channels'])} visible channels • "
             f"{len(data['emojis'])} emojis • {len(data['stickers'])} stickers\n"
-            "Council only. Includes explicit member permission overrides; keep this file private."
+            f"Events role: {coverage['with_events']}/{coverage['total']} Members and Trials\n"
+            "Council only. Includes member roles, linked RSNs and explicit permission overrides; keep private."
         )
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
         if len(payload) > guild.filesize_limit:
