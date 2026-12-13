@@ -40,6 +40,32 @@ class WinnerClaimsTests(unittest.TestCase):
         channel = SimpleNamespace(permissions_for=lambda role: SimpleNamespace(view_channel=getattr(role,"id",None)!=blocked,mention_everyone=False))
         self.assertEqual({r.id for r in w.reward_notification_roles(guild,channel)},set(roles)-{blocked})
 
+    def test_weekly_announcement_branding(self):
+        start = w.parse_time("2026-12-14T15:00:00Z")
+        end = w.parse_time("2026-12-18T19:00:00Z")
+        cg = Mock(name="cg")
+        cg.name = "cg"
+        cg.available = True
+        cg.__str__ = Mock(return_value="<:cg:123>")
+        tob = Mock(name="tob")
+        tob.name = "tob"
+        tob.available = True
+        tob.__str__ = Mock(return_value="<:tob:456>")
+        guild = SimpleNamespace(id=w.GUILD, emojis=[cg, tob])
+        metrics = {"BOTW": "corrupted_gauntlet", "ROTW": "theatre_of_blood"}
+        urls = (w.BASE + "123", w.BASE + "456")
+        card = w.weekly_announcement_card(guild, 999, start, end, metrics, urls)
+        self.assertEqual(card.title, "Novus | BOTW & ROTW")
+        self.assertIn("[View Event]", card.description)
+        self.assertIn(f"<t:{int(start.timestamp())}:F>", card.description)
+        self.assertIn(f"<t:{int(end.timestamp())}:F>", card.description)
+        self.assertIn("<:cg:123>", card.fields[0].value)
+        self.assertIn("<:tob:456>", card.fields[1].value)
+        self.assertIn(urls[0], card.fields[0].value)
+        self.assertIn(urls[1], card.fields[1].value)
+        self.assertIsNone(card.thumbnail.url)
+        self.assertEqual(w.weekly_activity_icon(SimpleNamespace(emojis=[]), "nex"), "")
+
     def test_classification(self):
         row = {"groupId":w.GROUP,"type":"classic","title":"Maggot King - BOTW"}
         self.assertEqual(w.kind(row),"BOTW")
