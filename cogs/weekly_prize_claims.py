@@ -42,6 +42,44 @@ PLANNING_STAFF = STAFF_IDS | {ROLE_IDS["event coordinator"], ROLE_IDS["raid elde
 
 REWARD_PING_STAFF = frozenset(ROLE_IDS[n] for n in ("council", "moderator", "trial moderator"))
 
+WEEKLY_ANNOUNCEMENT_TITLE = "Novus | BOTW & ROTW"
+
+def weekly_activity_icon(guild, metric):
+    """Use available server emoji, without hard-coding unverified IDs."""
+    key = re.sub(r"[^a-z0-9]", "", metric.lower())
+    aliases = {
+        "thecorruptedgauntlet": ("corruptedgauntlet", "cg", "gauntletcorrupted"),
+        "corruptedgauntlet": ("thecorruptedgauntlet", "cg", "gauntletcorrupted"),
+        "theatreofblood": ("tob", "theaterofblood"),
+        "theatreofbloodhardmode": ("tobhm", "hmt", "tob"),
+        "chambersofxeric": ("cox",),
+        "chambersofxericchallengemode": ("coxcm", "cm", "cox"),
+        "tombsofamascut": ("toa",),
+        "tombsofamascutexpert": ("toaexpert", "toa"),
+        "thefracturedarchive": ("tfa",),
+    }
+    emojis = {re.sub(r"[^a-z0-9]", "", emoji.name.lower()): emoji
+              for emoji in getattr(guild, "emojis", ()) if getattr(emoji, "available", True)}
+    for candidate in (key, *aliases.get(key, ())):
+        if candidate in emojis:
+            return f"{emojis[candidate]} "
+    return ""
+
+def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
+    card = discord.Embed(title=WEEKLY_ANNOUNCEMENT_TITLE, color=0x00A8E1,
+        description=f"**Start:** <t:{int(start.timestamp())}:F>\n"
+                    f"**End:** <t:{int(finish.timestamp())}:F>\n"
+                    f"[View Event](https://discord.com/events/{guild.id}/{event_id})")
+    for category, url in zip(("BOTW", "ROTW"), urls):
+        metric = metrics[category]
+        activity = metric.replace("_", " ").title().replace(" Of ", " of ")
+        icon = weekly_activity_icon(guild, metric)
+        card.add_field(name="Boss of the Week" if category == "BOTW" else "Raid of the Week",
+            value=f"{icon}[{activity}]({url})" + ("\n\u200b" if category == "BOTW" else ""),
+            inline=False)
+    return card
+
+
 def reward_claim_card(row, mention):
     activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
     activity = discord.utils.escape_markdown(discord.utils.escape_mentions(activity or row["title"]))
@@ -787,7 +825,7 @@ class WeeklyPrizeClaims(commands.Cog):
         def verify_post(message,event_id):
             if (message.author.id!=bot_id or getattr(message,"webhook_id",None)
                     or post_refs(message)!=set(ids)
-                    or len(message.embeds)!=1 or message.embeds[0].title!=title
+                    or len(message.embeds)!=1 or message.embeds[0].title not in (title, WEEKLY_ANNOUNCEMENT_TITLE)
                     or f"https://discord.com/events/{guild.id}/{event_id}" not in (message.embeds[0].description or "")):
                 raise ValueError("Existing weekly announcement is split or conflicts; staff review")
 
@@ -825,21 +863,18 @@ class WeeklyPrizeClaims(commands.Cog):
             if event.creator_id!=bot_id:
                 raise ValueError("Created weekly event author mismatch")
         record("event",event.id)
+        card=weekly_announcement_card(guild,event.id,start,finish,metrics,urls)
         if posts:
             message=posts[0]
             verify_post(message,event.id)
+            if message.embeds[0].to_dict() != card.to_dict():
+                await message.edit(embed=card,allowed_mentions=discord.AllowedMentions.none())
+                message=await channel.fetch_message(message.id)
+                verify_post(message,event.id)
         else:
             if not reserve("post"):
                 log.warning("Combined weekly announcement reserved but missing boss=%s raid=%s; staff review",*ids)
                 return
-            card=discord.Embed(title=title,color=0x00A8E1,
-                description=f"**Start:** <t:{int(start.timestamp())}:F>\n**End:** <t:{int(finish.timestamp())}:F>\n[Discord event](https://discord.com/events/{guild.id}/{event.id})")
-            for category,url in zip(("BOTW","ROTW"),urls):
-                card.add_field(name="Boss of the Week" if category=="BOTW" else "Raid of the Week",
-                    value=f"[{metrics[category].replace('_',' ').title()}]({url})",inline=False)
-            icon=getattr(getattr(guild,"icon",None),"url",None)
-            if icon:
-                card.set_thumbnail(url=str(icon))
             sent=await channel.send(embed=card,**event_announcement_mentions(guild,channel))
             message=await channel.fetch_message(sent.id)
             verify_post(message,event.id)
