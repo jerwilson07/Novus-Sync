@@ -1826,16 +1826,41 @@ class ApplicationCog(commands.Cog):
             conn.execute("DELETE FROM application_form_prompts WHERE channel_id=? AND message_id=?",(channel.id,prompt_id))
         logger.info("Redundant completed application prompt removed channel=%s prompt=%s",channel.id,prompt_id)
 
+    async def fresh_gear_uploads(self, cards, attachments):
+        """Replace retained Discord attachment records with original fresh files.
+
+        Editing a message with retained embed attachments can expose the same
+        images as a separate gallery. Never remove unmatched evidence.
+        """
+        images=[card for card in cards if card.image.url]
+        names=[a.filename for a in attachments]
+        if (not 1<=len(names)<=4 or len(set(names))!=len(names)
+                or len(images)!=len(names)
+                or restore_gear_image_references(images,attachments)!=len(names)
+                or {card.image.url for card in images}!={f"attachment://{name}" for name in names}):
+            raise RuntimeError("Cannot safely re-upload all application gear images")
+        files=[]
+        try:
+            for attachment in attachments:
+                files.append(await asyncio.wait_for(attachment.to_file(filename=attachment.filename),timeout=30))
+            return files
+        except BaseException:
+            for file in files:
+                file.close()
+            raise
+
     async def edit_preserving_gear(self,message,cards,**kwargs):
-        """Rebind uploaded images to their embed slots before cosmetic edits."""
+        """Re-upload original evidence for cosmetic edits instead of retaining raw files."""
         cards=[card.copy() for card in cards]
-        if message.attachments:
-            expected=sum(bool(card.image.url) for card in cards)
-            restored=restore_gear_image_references(cards,message.attachments)
-            if expected and restored!=expected:
-                raise RuntimeError("Cannot safely restore application gear references")
-            kwargs["attachments"]=list(message.attachments)
-        return await message.edit(embeds=cards,allowed_mentions=discord.AllowedMentions.none(),**kwargs)
+        files=[]
+        try:
+            if message.attachments:
+                files=await self.fresh_gear_uploads(cards,message.attachments)
+                kwargs["attachments"]=files
+            return await message.edit(embeds=cards,allowed_mentions=discord.AllowedMentions.none(),**kwargs)
+        finally:
+            for file in files:
+                file.close()
 
     async def clean_submitted_ticket(self,channel,report_id):
         """Remove only our redundant submission prompts; retain evidence and live controls."""
@@ -1857,8 +1882,8 @@ class ApplicationCog(commands.Cog):
         key=(channel.id,report_id)
         # A prior cosmetic edit may have converted attachment:// references
         # back to CDN URLs, making the same image appear above the embed.
-        # Repair the current report once per process, without deleting or
-        # replacing any attachment or interactive control.
+        # Repair the current report once per process by re-uploading original
+        # bytes with fresh attachment references; preserve interactive controls.
         repair=(key not in self.gear_display_reconciled and bool(report.attachments)
                 and any(card.image.url for card in cards))
         if changed or kwargs or repair:
@@ -1956,6 +1981,9 @@ class ApplicationCog(commands.Cog):
                         attachments=temporary
                     else:
                         attachments = list(message.attachments)
+            if attachments and all(isinstance(a,discord.Attachment) for a in attachments):
+                temporary=await self.fresh_gear_uploads(details or [],attachments)
+                attachments=temporary
             if details:
                 submission_line = submission_line or application_submission_line(*message.embeds, *details)
             embeds = combined_application_embeds(eligibility, details, submission_line)
