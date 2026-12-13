@@ -42,3 +42,24 @@ class UnifiedPanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(is_unified_panel(message,456))
         message.webhook_id=42
         self.assertFalse(is_unified_panel(message,123))
+
+    async def test_refined_layout(self):
+        import discord
+        from types import SimpleNamespace
+        from cogs.notification_roles_cog import NotificationPanel, button_layout, GROUPS, PREFIX, PREFS
+        guild=SimpleNamespace(get_emoji=lambda eid:None,emojis=[])
+        view=NotificationPanel(None,guild)
+        rows=button_layout(view.children)
+        raid_ids=[PREFIX+str(r[1]) for r in GROUPS["raids"][2]]
+        self.assertEqual([[cid for cid,_ in row] for row in rows[:4]],
+                         [raid_ids[:2],raid_ids[2:4],raid_ids[4:6],raid_ids[6:]])
+        pvm_ids=[PREFIX+str(r[1]) for r in sorted(GROUPS["pvm"][2],key=lambda r:r[0].casefold())]
+        self.assertEqual([cid for row in rows[4:7] for cid,_ in row],pvm_ids)
+        self.assertEqual(rows[-1],((PREFS,discord.ButtonStyle.primary.value),))
+        private=NotificationPanel(None,guild,member=SimpleNamespace(id=123,roles=[]))
+        self.assertLessEqual(private.total_children_count,40)
+        self.assertTrue(any(b.label=="Disable all" and b.style==discord.ButtonStyle.danger
+                            for b in private.walk_children() if isinstance(b,discord.ui.Button)))
+        text=[b.content for b in private.walk_children() if isinstance(b,discord.ui.TextDisplay)]
+        self.assertIn("0 of 17 enabled",text[0])
+        self.assertFalse(any("Select an activity" in line for line in text))

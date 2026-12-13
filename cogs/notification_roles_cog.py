@@ -167,7 +167,7 @@ PREFS = PREFIX+"preferences"
 ALL_IDS = frozenset(row[1] for _,_,rows in GROUPS.values() for row in rows)
 GROUP_LABELS = {"raids":"Raids", "pvm":"PvM", "community":"Community"}
 # Keep related raid modes adjacent, with short rows suitable for mobile.
-ROW_SIZES = {"raids":(2,2,3), "pvm":(3,3,2), "community":(2,)}
+ROW_SIZES = {"raids":(2,2,2,1), "pvm":(3,3,2), "community":(2,)}
 
 def all_roles(guild):
     return {rid:role for key in GROUPS for rid,role in role_map(guild,key).items()}
@@ -187,6 +187,19 @@ def is_unified_panel(message,bot_id):
     return len(ids)==len(expected) and set(ids)==expected and any(
         (getattr(child,"content","") or "").split("\n",1)[0]=="## "+TITLE
         for part in message.components for child in getattr(part,"children",()))
+
+def button_layout(parts):
+    """Compare row grouping and button styles independent of Discord component IDs."""
+    result=[]
+    for part in parts:
+        children=getattr(part,"children",()) or ()
+        buttons=tuple((getattr(child,"custom_id",None),int(child.style.value))
+                      for child in children if getattr(child,"custom_id",None))
+        if buttons:
+            result.append(buttons)
+        else:
+            result.extend(button_layout(children))
+    return result
 
 def current_emoji(guild,name,eid):
     if eid is None:
@@ -209,9 +222,11 @@ class NotificationPanel(discord.ui.LayoutView):
         box=discord.ui.Container(accent_colour=CYAN)
         box.add_item(discord.ui.TextDisplay(
             "## "+("✦ My Preferences" if private else TITLE)+"\n"+
-            (f"**{len(active)}/{len(ALL_IDS)} enabled** · Green = enabled" if private else
+            (f"**{len(active)} of {len(ALL_IDS)} enabled**" if private else
              f"Find teammates in <#{LFG}> and stay connected in <#{EVENTS}>.")))
         for key,(_,_,rows) in GROUPS.items():
+            if key=="pvm":
+                rows=sorted(rows,key=lambda item:item[0].casefold())
             box.add_item(discord.ui.Separator())
             box.add_item(discord.ui.TextDisplay("**"+GROUP_LABELS[key]+"**"))
             pos=0
@@ -231,7 +246,7 @@ class NotificationPanel(discord.ui.LayoutView):
         row=discord.ui.ActionRow()
         if private:
             for label,target in (("Enable all","enable"),("Disable all","disable")):
-                button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary,
+                button=discord.ui.Button(label=label,style=discord.ButtonStyle.danger if target=="disable" else discord.ButtonStyle.secondary,
                     custom_id=prefix+target)
                 async def bulk(i,action=target):
                     await self.change(i,action)
@@ -239,11 +254,12 @@ class NotificationPanel(discord.ui.LayoutView):
                 row.add_item(button)
         else:
             button=discord.ui.Button(label="My Preferences",emoji="⚙️",
-                style=discord.ButtonStyle.secondary,custom_id=PREFS)
+                style=discord.ButtonStyle.primary,custom_id=PREFS)
             button.callback=self.open
             row.add_item(button)
         box.add_item(row)
-        box.add_item(discord.ui.TextDisplay("-# Select an activity to toggle its notifications."))
+        if not private:
+            box.add_item(discord.ui.TextDisplay("-# Select an activity to toggle its notifications."))
         self.add_item(box)
         if self.total_children_count>40:
             raise ValueError("Notification panel exceeds Discord component limit")
@@ -364,7 +380,16 @@ class NotificationRoles(commands.Cog):
         else:
             view=NotificationPanel(self,guild)
         if found:
-            confirmed=found[0]
+            confirmed=await channel.fetch_message(found[0].id)
+            if not is_unified_panel(confirmed,self.bot.user.id):
+                raise ValueError("Existing unified panel identity changed")
+            expected=button_layout(view.children)
+            if button_layout(confirmed.components)!=expected:
+                await confirmed.edit(view=view,allowed_mentions=discord.AllowedMentions.none())
+                confirmed=await channel.fetch_message(confirmed.id)
+                if not is_unified_panel(confirmed,self.bot.user.id) or button_layout(confirmed.components)!=expected:
+                    raise ValueError("Updated notification layout readback failed")
+                log.info("Novus notification layout refined in place message=%s",confirmed.id)
         else:
             sent=await channel.send(view=view,silent=True,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(sent.id)
