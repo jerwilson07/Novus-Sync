@@ -58,3 +58,47 @@ class EventStartTests(unittest.IsolatedAsyncioTestCase):
                 await n.send_start_notice(guild,db,e,"Event starting")
             self.assertFalse(await n.send_start_notice(guild,db,e,"Event starting"))
             channel.send.assert_awaited_once()
+
+    async def test_sync_scheduler_delivers_only_verified_weekly_pair(self):
+        import os
+        import sqlite3
+        from unittest.mock import patch
+        from cogs import weekly_prize_claims as w
+
+        now = datetime.now(timezone.utc)
+        event = self.event()
+        event.start_time = now-timedelta(seconds=1)
+        event.end_time = now+timedelta(days=4)
+        event.name = "BOTW & ROTW"
+        event.url = "https://discord.com/events/1532817291048124466/42"
+        event.description = ("**Boss of the Week:** The Corrupted Gauntlet\n"
+                             "https://wiseoldman.net/competitions/123\n\n"
+                             "**Raid of the Week:** Theatre Of Blood\n"
+                             "https://wiseoldman.net/competitions/456")
+        unrelated = NS(**{**vars(event), "id":43})
+        invalid = NS(**{**vars(event), "id":44,
+                        "description":event.description.replace("/456","/789")})
+        cancelled = NS(**{**vars(event), "id":45,
+                          "status":discord.EventStatus.cancelled})
+        guild = NS(id=w.GUILD, emojis=[],
+                   fetch_scheduled_events=AsyncMock(return_value=[unrelated, invalid, cancelled, event]))
+        bot = NS(user=NS(id=77), get_guild=lambda _:guild)
+        cog = NS(bot=bot)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp)/"weekly.sqlite3")
+            with patch.object(w,"DB",db), patch.dict(os.environ,{
+                "NOVUS_DATA_DIR":os.getcwd(),
+                "WOM_WEEKLY_PUBLICATION_ENABLED":"true",
+                "WOM_WINNER_PREFLIGHT_ONLY":"false",
+            }), patch.object(w,"send_start_notice",new_callable=AsyncMock,return_value=True) as send:
+                w.initialize()
+                with sqlite3.connect(db) as conn:
+                    conn.executemany("INSERT INTO weekly_publication VALUES (?, 'event', ?)",
+                                     [(123,42),(456,42),(1234,44),(4567,44)])
+                await w.WeeklyPrizeClaims.start_notices.coro(cog)
+                send.assert_awaited_once()
+                self.assertIs(send.await_args.args[2],event)
+                content = send.await_args.args[3]
+                self.assertIn("The Corrupted Gauntlet",content)
+                self.assertIn("Theatre of Blood",content)
+                self.assertIn(event.url,content)
