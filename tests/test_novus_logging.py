@@ -33,6 +33,13 @@ class LoggingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("secret-example", line)
         self.assertNotIn("signature=hidden", line)
 
+    def test_wom_verification_credential_is_redacted(self):
+        row = logging.LogRecord("novus.test", logging.ERROR, __file__, 1,
+                                "Request failed: synthetic-wom-verification-code", (), None)
+        with patch.dict(os.environ, {"WOM_GROUP_VERIFICATION_CODE": "synthetic-wom-verification-code"}):
+            message = json.loads(RailwayFormatter("test").format(row))["message"]
+        self.assertEqual(message, "Request failed: [redacted]")
+
     def test_interaction_context_and_expected_denial(self):
         i = SimpleNamespace(id=1, guild_id=2, channel_id=3)
         with self.assertLogs("novus.interactions", level="DEBUG") as captured:
