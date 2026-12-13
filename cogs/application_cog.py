@@ -1351,7 +1351,7 @@ class ApplicationCog(commands.Cog):
                 break
         card.add_field(name="Trial Membership Pathways",value=format_membership_trial_pathways(),inline=False)
         card.description=(card.description or "")+"\n\n"+MEMBERSHIP_COMPLETE_PROMPT+"\n\u200b"
-        image=os.environ.get("NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL","")
+        image="https://raw.githubusercontent.com/jerwilson07/Novus-Sync/5a3089ff74cf02d86cc9d538b17772802107cca4/reqs.png"
         parsed=urlsplit(image)
         if parsed.scheme=="https" and parsed.hostname and not parsed.username and not parsed.password:
             card.set_image(url=image)
