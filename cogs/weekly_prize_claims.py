@@ -766,8 +766,9 @@ class WeeklyPrizeClaims(commands.Cog):
         if not code:
             raise ValueError("WOM group verification credential unavailable")
         start, finish = next_competition_window(parse_time(rows[0]["end_at"]))
-        if now < selection_deadline(parse_time(rows[0]["end_at"])) or now >= start:
+        if now < selection_deadline(parse_time(rows[0]["end_at"])) or now >= min(finish, start+dt.timedelta(days=1)):
             return {}
+        # A late restart can reconcile existing WOM competitions, never create them.
         created = {}
         for row, selection in zip(rows, selections):
             cid, category, metric = row["competition_id"], row["kind"], selection["metric"]
@@ -792,6 +793,8 @@ class WeeklyPrizeClaims(commands.Cog):
                     raise ValueError("Conflicting existing WOM competition; staff review")
                 wom_id = int(candidate["id"])
             else:
+                if now >= start:
+                    continue
                 with sqlite3.connect(DB, timeout=15) as c:
                     reserved = c.execute("INSERT OR IGNORE INTO weekly_wom_creation(source_id,state) VALUES (?,'sending')",(cid,)).rowcount
                 if not reserved:
@@ -831,8 +834,9 @@ class WeeklyPrizeClaims(commands.Cog):
         if parse_time(rows[1]["end_at"]) != end:
             raise ValueError("Competition end times differ")
         start, finish = next_competition_window(end)
-        if not selection_deadline(end)+dt.timedelta(hours=1) <= now < start:
+        if not selection_deadline(end)+dt.timedelta(hours=1) <= now < min(finish, start+dt.timedelta(days=1)):
             return
+        reconcile_only = now >= start
         ids = (created["BOTW"],created["ROTW"])
         if any(type(cid) is not int or cid<=0 for cid in ids) or ids[0]==ids[1]:
             raise ValueError("Invalid WOM competition IDs")
@@ -876,7 +880,9 @@ class WeeklyPrizeClaims(commands.Cog):
 
         def verify_event(event):
             if (event_refs(event)!=set(ids) or event.start_time!=start
-                    or event.end_time!=finish or event.name!=title):
+                    or event.end_time!=finish or event.name!=title
+                    or getattr(event,"creator_id",None)!=bot_id
+                    or getattr(event,"status",None)==discord.EventStatus.cancelled):
                 raise ValueError("Existing weekly event is split or conflicts; staff review")
 
         def verify_post(message,event_id):
@@ -908,6 +914,8 @@ class WeeklyPrizeClaims(commands.Cog):
         else:
             if posts:
                 raise ValueError("Existing weekly announcement without verified event; staff review")
+            if reconcile_only:
+                return
             if not reserve("event"):
                 log.warning("Combined weekly event reserved but missing boss=%s raid=%s; staff review",*ids)
                 return
@@ -929,6 +937,8 @@ class WeeklyPrizeClaims(commands.Cog):
                 message=await channel.fetch_message(message.id)
                 verify_post(message,event.id)
         else:
+            if reconcile_only:
+                return event.id
             if not reserve("post"):
                 log.warning("Combined weekly announcement reserved but missing boss=%s raid=%s; staff review",*ids)
                 return
@@ -948,8 +958,10 @@ class WeeklyPrizeClaims(commands.Cog):
                 if not all(rows) or rows[0]["kind"] != "BOTW" or rows[1]["kind"] != "ROTW":
                     continue
                 end = parse_time(rows[0]["end_at"])
-                if parse_time(rows[1]["end_at"]) != end or now < end or now >= selection_deadline(end)+dt.timedelta(days=1):
+                start, finish = next_competition_window(end)
+                if parse_time(rows[1]["end_at"]) != end or now < end or now >= min(finish, start+dt.timedelta(days=1)):
                     continue
+                late_handoff = now >= selection_deadline(end)+dt.timedelta(days=1)
                 selections = [selection_row(cid) for cid in (boss_id, raid_id)]
                 if any(s is not None and not selection_confirmed(s) for s in selections):
                     log.warning("Combined weekly handoff withheld: uncertain prior selection %s/%s",boss_id,raid_id)
@@ -960,6 +972,8 @@ class WeeklyPrizeClaims(commands.Cog):
                     handoff = c.execute("SELECT state,message_id FROM weekly_selection_handoffs WHERE boss_id=? AND raid_id=?",(boss_id,raid_id)).fetchone()
                     if handoff and (handoff[0] != "sent" or not handoff[1]):
                         continue
+                if late_handoff and not handoff:
+                    continue
                 if handoff:
                     channel = await self.planning_channel(guild)
                     message = await channel.fetch_message(handoff[1])
@@ -968,6 +982,9 @@ class WeeklyPrizeClaims(commands.Cog):
                         raise ValueError("Combined handoff identity mismatch")
                     created = await self.ensure_next_wom(rows,selections,now)
                     event_id = await self.publish_next_week(guild,rows,selections,created,now)
+                    if late_handoff and (len(created)!=2 or not event_id):
+                        # Keep a previously verified handoff intact on incomplete evidence.
+                        continue
                     card = combined_selection_card(rows,selections,guild,created,event_id)
                     existing = message.embeds[0]
                     if existing.to_dict() != card.to_dict():
