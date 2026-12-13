@@ -67,6 +67,16 @@ def weekly_activity_icon(guild, metric):
             return f"{emojis[candidate]} "
     return ""
 
+WEEKLY_PLANNING_TITLE = "Novus | Next BOTW & ROTW"
+LEGACY_WEEKLY_PLANNING_TITLE = "Next Weekly Competitions"
+
+
+def weekly_activity_text(guild, metric, url=None):
+    name = discord.utils.escape_markdown(metric.replace("_", " ").title().replace(" Of ", " of "))
+    activity = f"[{name}]({url})" if url else f"**{name}**"
+    return weekly_activity_icon(guild, metric) + activity
+
+
 def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
     card = discord.Embed(title=WEEKLY_ANNOUNCEMENT_TITLE, color=0x00A8E1,
         description=f"**Start:** <t:{int(start.timestamp())}:F>\n"
@@ -74,10 +84,8 @@ def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
                     f"[View Event](https://discord.com/events/{guild.id}/{event_id})")
     for category, url in zip(("BOTW", "ROTW"), urls):
         metric = metrics[category]
-        activity = metric.replace("_", " ").title().replace(" Of ", " of ")
-        icon = weekly_activity_icon(guild, metric)
         card.add_field(name="Boss of the Week" if category == "BOTW" else "Raid of the Week",
-            value=f"{icon}[{activity}]({url})" + ("\n\u200b" if category == "BOTW" else ""),
+            value=weekly_activity_text(guild, metric, url) + ("\n\u200b" if category == "BOTW" else ""),
             inline=False)
     return card
 
@@ -330,25 +338,29 @@ def next_competition_window(end):
     finish = dt.datetime.combine(friday + dt.timedelta(days=7), dt.time(14), tzinfo=ET)
     return start, finish
 
-def combined_selection_card(rows, selections, icon_url=None, created=None):
-    card = discord.Embed(title="Next Weekly Competitions", color=0x00A8E1)
+def combined_selection_card(rows, selections, guild=None, created=None, event_id=None):
+    """Mirror public weekly competition styling while retaining staff handoff details."""
+    card = discord.Embed(title=WEEKLY_PLANNING_TITLE, color=0x00A8E1)
     start, finish = next_competition_window(parse_time(rows[0]["end_at"]))
+    destination = (f"[View Event](https://discord.com/events/{guild.id}/{event_id})"
+                   if event_id else f"[Open Novus on WOM](https://wiseoldman.net/groups/{GROUP})")
     card.description = (f"**Start:** <t:{int(start.timestamp())}:F>\n"
                         f"**End:** <t:{int(finish.timestamp())}:F>\n"
-                        f"[Open Novus on WOM](https://wiseoldman.net/groups/{GROUP})")
-    if icon_url:
-        card.set_thumbnail(url=str(icon_url))
+                        f"{destination}")
     for row, selected in zip(rows, selections):
-        label = "Boss of the Week" if row["kind"] == "BOTW" else "Raid of the Week"
+        category = row["kind"]
+        label = "Boss of the Week" if category == "BOTW" else "Raid of the Week"
         if selection_confirmed(selected):
-            name = discord.utils.escape_markdown(selected["metric"].replace("_"," ").title())
-            value = f"**{name}**\nSelected by <@{row['discord_id']}>"
+            url = f"{BASE}{created[category]}" if created and category in created else None
+            value = weekly_activity_text(guild, selected["metric"], url)
+            value += f"\nSelected by <@{row['discord_id']}>"
         else:
             value = "No selection submitted. Staff may choose."
-        if created and row["kind"] in created:
-            value += f"\n[WOM competition]({BASE}{created[row['kind']]})"
-        card.add_field(name=label,value=value,inline=False)
+        if category == "BOTW":
+            value += "\n\u200b"
+        card.add_field(name=label, value=value, inline=False)
     return card
+
 
 def reserve_followup(cid, action):
     if action not in ("reminder","fallback"):
@@ -882,6 +894,7 @@ class WeeklyPrizeClaims(commands.Cog):
             verify_post(message,event.id)
         record("post",message.id)
         log.info("Combined weekly Discord publication verified boss=%s raid=%s event=%s message=%s",*ids,event.id,message.id)
+        return event.id
 
     async def combined_selection_handoffs(self, guild, now):
         # The caller holds the shared interaction/scan lock. Keep uncertain
@@ -908,15 +921,13 @@ class WeeklyPrizeClaims(commands.Cog):
                     channel = await self.planning_channel(guild)
                     message = await channel.fetch_message(handoff[1])
                     if (message.author.id != self.bot.user.id or len(message.embeds) != 1
-                            or message.embeds[0].title != "Next Weekly Competitions"):
+                            or message.embeds[0].title not in (LEGACY_WEEKLY_PLANNING_TITLE, WEEKLY_PLANNING_TITLE)):
                         raise ValueError("Combined handoff identity mismatch")
                     created = await self.ensure_next_wom(rows,selections,now)
-                    await self.publish_next_week(guild,rows,selections,created,now)
-                    card = combined_selection_card(rows,selections, getattr(getattr(guild, "icon", None), "url", None), created)
+                    event_id = await self.publish_next_week(guild,rows,selections,created,now)
+                    card = combined_selection_card(rows,selections,guild,created,event_id)
                     existing = message.embeds[0]
-                    if (existing.description != card.description
-                            or existing.thumbnail.url != card.thumbnail.url
-                            or [(f.name,f.value) for f in existing.fields] != [(f.name,f.value) for f in card.fields]):
+                    if existing.to_dict() != card.to_dict():
                         await message.edit(content="Upcoming WOM competitions verified." if len(created)==2 else message.content,embed=card,allowed_mentions=discord.AllowedMentions.none())
                         log.info("Combined weekly planning card refreshed in place message=%s",message.id)
                     continue
@@ -931,7 +942,7 @@ class WeeklyPrizeClaims(commands.Cog):
                 recipient = await guild.fetch_member(HOKAGE_ID)
                 if not channel.permissions_for(recipient).view_channel:
                     raise ValueError("Hokage cannot view event planning")
-                card = combined_selection_card(rows,selections, getattr(getattr(guild, "icon", None), "url", None))
+                card = combined_selection_card(rows,selections,guild)
                 message = None
                 if legacy:
                     row,s = legacy[0]
