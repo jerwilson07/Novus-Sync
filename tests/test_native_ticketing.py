@@ -382,7 +382,7 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
         cog=c.NativeTicketCog.__new__(c.NativeTicketCog)
         cog.production=cog.public_enabled=True
         cog.panel_lock=asyncio.Lock()
-        config=NS(revision=2,values={})
+        config=NS(revision=2,values={"branding.general_color":"#00A8E1","branding.diary_color":"#FF626A"})
         cog.live_branding=AsyncMock(return_value=config)
         cog.public_panels={"pvm-diary":(panel_channel("pvm-diary"),123)}
         guild=NS(id=GUILD_ID,me=NS(id=42),icon=None)
