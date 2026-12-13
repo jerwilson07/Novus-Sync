@@ -66,6 +66,39 @@ class WinnerClaimsTests(unittest.TestCase):
         self.assertIsNone(card.thumbnail.url)
         self.assertEqual(w.weekly_activity_icon(SimpleNamespace(emojis=[]), "nex"), "")
 
+    def test_planning_card_matches_weekly_events_style(self):
+        cg = Mock()
+        cg.name, cg.available = "corrupted_hunllef", True
+        cg.__str__ = Mock(return_value="<:corrupted_hunllef:1569906266984153088>")
+        tob = Mock()
+        tob.name, tob.available = "tob", True
+        tob.__str__ = Mock(return_value="<:tob:1571026918277652510>")
+        guild = SimpleNamespace(id=w.GUILD, emojis=[cg, tob])
+        rows = [dict(kind="BOTW", end_at="2026-12-11T20:00:00Z", discord_id=55),
+                dict(kind="ROTW", end_at="2026-12-11T20:00:00Z", discord_id=66)]
+        selections = [dict(metric="the_corrupted_gauntlet", post_state="recorded"),
+                      dict(metric="theatre_of_blood", post_state="recorded")]
+        initial = w.combined_selection_card(rows,selections,guild)
+        self.assertEqual(initial.title,w.WEEKLY_PLANNING_TITLE)
+        self.assertIn("Open Novus on WOM",initial.description)
+        self.assertTrue(initial.fields[0].value.startswith("<:corrupted_hunllef:1569906266984153088> **The Corrupted Gauntlet**"))
+        self.assertIn("Selected by <@55>",initial.fields[0].value)
+        self.assertIsNone(initial.thumbnail.url)
+        self.assertTrue(initial.fields[0].value.endswith("\n\u200b"))
+        created = {"BOTW":123,"ROTW":456}
+        final = w.combined_selection_card(rows,selections,guild,created,999)
+        start,finish = w.next_competition_window(w.parse_time(rows[0]["end_at"]))
+        public = w.weekly_announcement_card(guild,999,start,finish,
+            {"BOTW":selections[0]["metric"],"ROTW":selections[1]["metric"]},
+            (w.BASE+"123",w.BASE+"456"))
+        self.assertEqual(final.description,public.description)
+        self.assertEqual(final.colour,public.colour)
+        for private_field,public_field in zip(final.fields,public.fields):
+            self.assertEqual(private_field.name,public_field.name)
+            self.assertEqual(private_field.value.splitlines()[0],public_field.value.splitlines()[0])
+        self.assertIn("Selected by <@66>",final.fields[1].value)
+        self.assertIn("Staff may choose",w.combined_selection_card(rows,[None,selections[1]],guild).fields[0].value)
+
     def test_classification(self):
         row = {"groupId":w.GROUP,"type":"classic","title":"Maggot King - BOTW"}
         self.assertEqual(w.kind(row),"BOTW")
@@ -232,7 +265,7 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             channel.send.assert_awaited_once()
             card=channel.send.await_args.kwargs["embed"]
             self.assertIn("Nex",card.fields[0].value)
-            self.assertIn("Theatre Of Blood",card.fields[1].value)
+            self.assertIn("Theatre of Blood",card.fields[1].value)
             self.assertEqual(w.selection_row(123)["message_id"],999)
             self.assertEqual(w.selection_row(456)["message_id"],999)
             w.initialize()
