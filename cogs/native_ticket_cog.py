@@ -331,6 +331,8 @@ class RequestModal(discord.ui.Modal):
             return
         await self.cog.create_ticket(interaction,self.kind,self.panel_message_id,answers)
 
+STANDARD_TITLES = frozenset(("NOVUS | The Standard", "✦ NOVUS | The Standard"))
+ROSTER_TITLES = frozenset(("NOVUS | Leadership & Staff", "✦ NOVUS | Leadership & Staff"))
 STANDARD_LEGACY_CONTROLS = {"novus:standard:v1:"+k for k in ("requirements","trials","ranks","diary")}
 STANDARD_SELECT_ID = "novus:standard:v2:navigate"
 STANDARD_OPTIONS = (
@@ -885,7 +887,7 @@ class NativeTicketCog(commands.Cog):
                 labels=[str(getattr(c,"label",None) or getattr(c,"placeholder",None) or "")[:80]
                         for row in message.components for c in row.children]
                 titles=[str(e.title or "")[:120] for e in message.embeds]
-                if labels or "NOVUS | Leadership & Staff" in titles:
+                if labels or any(title in ROSTER_TITLES for title in titles):
                     logger.info("Legacy panel inventory channel=%s message=%s author=%s webhook=%s titles=%r controls=%r pinned=%s",
                         channel.id,message.id,message.author.id,message.webhook_id,titles,labels,message.pinned)
 
@@ -900,7 +902,7 @@ class NativeTicketCog(commands.Cog):
                     return
                 matches=[m async for m in channel.history(limit=100)
                          if m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
-                         and m.embeds[0].title=="NOVUS | Leadership & Staff" and not m.components]
+                         and m.embeds[0].title in ROSTER_TITLES and not m.components]
                 if len(matches)>1:
                     raise ValueError("Ambiguous native staff roster")
                 message=matches[0] if matches else None
@@ -944,7 +946,7 @@ class NativeTicketCog(commands.Cog):
                 logger.exception("Staff roster refresh withheld")
 
     async def publish_native_standard(self,guild,roster_id):
-        if not self.production or not self.public_enabled or not guild or not roster_id:
+        if not self.production or not self.public_enabled or not guild or guild.id!=GUILD_ID:
             return
         async with self.panel_lock:
             channel=await guild.fetch_channel(panel_channel("application"))
@@ -953,13 +955,22 @@ class NativeTicketCog(commands.Cog):
                 return {getattr(c,"custom_id",None) for row in m.components for c in row.children}
             def is_standard(m):
                 return (m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
-                        and m.embeds[0].title=="NOVUS | The Standard" and controls(m) in (expected,STANDARD_LEGACY_CONTROLS))
+                        and m.embeds[0].title in STANDARD_TITLES and controls(m) in (expected,STANDARD_LEGACY_CONTROLS))
             found=[m async for m in channel.history(limit=100) if is_standard(m)]
             if len(found)>1:
                 raise ValueError("Ambiguous native Standard")
             if found:
                 message=found[0]
+                # When roster recognition fails, edit only the existing panel confirmed
+                # to precede the currently bound application. Never publish a fallback.
+                if not roster_id:
+                    bound=self.public_panels.get("application")
+                    if not bound or bound[0]!=channel.id or message.id>=bound[1]:
+                        raise ValueError("Existing Standard order cannot be established")
             else:
+                if not roster_id:
+                    logger.warning("Native Standard unavailable; no replacement without verified roster")
+                    return
                 legacy=await channel.fetch_message(1579064194316247196)
                 labels=[getattr(c,"label",None) for row in legacy.components for c in row.children]
                 if (legacy.author.id!=1565513296889516072 or legacy.webhook_id
@@ -972,7 +983,7 @@ class NativeTicketCog(commands.Cog):
                 embed=legacy.embeds[0].copy()
                 embed.colour=discord.Colour(CYAN)
                 message=await channel.send(embed=embed,view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
-            if message.id<=roster_id:
+            if roster_id and message.id<=roster_id:
                 raise ValueError("Native Standard identity/order mismatch")
             if controls(message)==STANDARD_LEGACY_CONTROLS:
                 await message.edit(view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
