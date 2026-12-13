@@ -246,7 +246,7 @@ def application_membership_requirements(guild):
                     .replace("Infernal Cape", infernal)
                     .replace("Dizana's Quiver", quiver))
     raid_icons = " ".join(RAID_ICONS[k] for k in ("cox", "tob", "toa", "tfa"))
-    return MEMBERSHIP_REQUIREMENTS_INTRO + "\n\n" + "\n\n".join(f"{line} {raid_icons}" for line in requirements.splitlines())
+    return MEMBERSHIP_REQUIREMENTS_INTRO + "\n\n" + "\n\n".join(f"{line} {raid_icons}" for line in requirements.splitlines()) + "\n\u200b"
 
 
 def applicant_status_embed(eligibility, *, submitted=False, approved=False):
