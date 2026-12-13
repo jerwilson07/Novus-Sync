@@ -82,10 +82,61 @@ def inline_audit_name(name):
     return "`" + str(name).replace("`", "'").replace("\n", " ").strip() + "`"
 
 
+AUTO_TENURE_HEADING = "Automatic Discord Tenure Promotions"
+AUTO_CA_HEADING = "Automatic Discord CA Promotions"
+AUTO_PROMOTION_HEADINGS = (AUTO_TENURE_HEADING, AUTO_CA_HEADING)
+_AUTO_EMOJI = r"<a?:[A-Za-z0-9_]+:\d+>\s*"
+_AUTO_RANK = r"(none|squire|duellist|inquisitor|expert|knight|paladin)"
+_AUTO_TENURE_ROW = re.compile(
+    r"^(?P<prefix>[-•] .+?: )(?:" + _AUTO_EMOJI + r")?`?" + _AUTO_RANK +
+    r"`?\s*→\s*(?:" + _AUTO_EMOJI + r")?`?" + _AUTO_RANK + r"`?$", re.I)
+_AUTO_CA_ROW = re.compile(
+    r"^(?P<status>\S+) (?P<mention><@!?\d+>) → (?:" + _AUTO_EMOJI +
+    r")?\*\*(?P<tier>Master|Grandmaster) CA\*\* \((?P<state>awarded|Discord pending)\)$", re.I)
+
+
+def raw_automatic_promotion_line(heading, line):
+    """Restore the stable report format before retry merging/award acknowledgement."""
+    if heading.startswith(AUTO_TENURE_HEADING):
+        match = _AUTO_TENURE_ROW.fullmatch(line)
+        if match:
+            return f"{match['prefix']}`{match[2].lower()}` → `{match[3].lower()}`"
+    elif heading.startswith(AUTO_CA_HEADING):
+        match = _AUTO_CA_ROW.fullmatch(line)
+        if match:
+            status = check() if match["state"].lower() == "awarded" else "⚠️"
+            return f"{status} {match['mention']} → **{match['tier'].title()} CA** ({match['state']})"
+    return line
+
+
+def automatic_promotion_line(heading, line, guild):
+    if heading.startswith(AUTO_TENURE_HEADING):
+        match = _AUTO_TENURE_ROW.fullmatch(line)
+        if match:
+            return (f"{match['prefix']}{promotion_rank_label(guild, match[2])} → "
+                    f"{promotion_rank_label(guild, match[3])}")
+    elif heading.startswith(AUTO_CA_HEADING):
+        match = _AUTO_CA_ROW.fullmatch(line)
+        if match:
+            tier = match["tier"].title()
+            emoji = next((e for e in guild.emojis if e.name.casefold() == tier.casefold()
+                          and e.available), None)
+            rank_icon = f"{emoji} " if emoji else ""
+            status = check() if match["state"].lower() == "awarded" else "🟡"
+            return f"{status} {match['mention']} → {rank_icon}**{tier} CA** ({match['state']})"
+    return line
+
+
 def mobile_staff_promotion_embed(embed, guild):
     # Embed.copy() can share mutable fields; isolate the original for edit detection.
     result = discord.Embed.from_dict(deepcopy(embed.to_dict()))
     for i, field in enumerate(result.fields):
+        if field.name.startswith(AUTO_PROMOTION_HEADINGS):
+            value = "\n".join(automatic_promotion_line(field.name, line, guild)
+                              for line in field.value.splitlines())
+            if len(value) <= 1024 and len(result) - len(field.value) + len(value) <= 6000:
+                result.set_field_at(i, name=field.name, value=value, inline=field.inline)
+            continue
         if not field.name.startswith(("In-Game Promotions Due Today", "Overdue In-Game Promotions")):
             continue
         lines = []
@@ -6608,9 +6659,14 @@ class TasksCog(commands.Cog):
                                 continue
                             index = next((i for i,f in enumerate(embed.fields) if f.name.startswith(prefix)), None)
                             if index is None:
-                                embed.add_field(name=field.name,value=field.value,inline=False)
+                                value = field.value
+                                if field.name.startswith(AUTO_PROMOTION_HEADINGS):
+                                    value = "\n".join(raw_automatic_promotion_line(field.name, line) for line in value.splitlines())
+                                embed.add_field(name=field.name,value=value,inline=False)
                             else:
                                 old_value, new_value = field.value, embed.fields[index].value
+                                if field.name.startswith(AUTO_PROMOTION_HEADINGS):
+                                    old_value = "\n".join(raw_automatic_promotion_line(field.name, line) for line in old_value.splitlines())
                                 # For legacy plain-name reports, deduplicate against the
                                 # corresponding new mention without stripping the mention itself.
                                 lines = list(dict.fromkeys(old_value.splitlines()+new_value.splitlines()))
@@ -7123,7 +7179,7 @@ class TasksCog(commands.Cog):
         """Edit the verified existing report only; never rerun roles or repost."""
         if guild.id != NOVUS_GUILD_ID or not message_id:
             return
-        key = f"daily_audit_name_boxes_v1:{guild.id}:{day}"
+        key = f"daily_audit_name_boxes_v2:{guild.id}:{day}"
         with closing(sqlite3.connect("wom_multi.db")) as conn:
             if self._one_time_delivery_sent(conn.cursor(), key):
                 return
