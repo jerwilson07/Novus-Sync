@@ -846,7 +846,7 @@ class NativeTicketCog(commands.Cog):
                     kwargs={}
                     artwork=None
                     if panel=="application":
-                        current.remove_image()
+                        current.set_image(url=None)
                         kwargs["attachments"]=[]
                     elif panel in PANEL_ARTWORK:
                         artwork=await asyncio.to_thread(panel_artwork,panel)
