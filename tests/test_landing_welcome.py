@@ -24,7 +24,17 @@ class LandingWelcomeTests(unittest.TestCase):
         with Image.open(w.render_card(icon.getvalue(), "Vecs", 246, avatar.getvalue())) as img:
             self.assertEqual(img.size, (600, 240))
             self.assertEqual(img.getpixel((87, 120)), (220, 140, 30))
-            self.assertEqual(img.getpixel((238, 123)), (50, 100, 220))
+            avatar_pixels = [x for x in range(200, 570)
+                             if img.getpixel((x, 120)) == (50, 100, 220)]
+            self.assertGreater(len(avatar_pixels), 60)
+            self.assertGreater(min(avatar_pixels), 200)
+            # The identity group, not the username alone, is centered.
+            name_pixels = [x for x in range(200, 570)
+                           if any(img.getpixel((x, y)) == (240, 245, 250)
+                                  for y in range(95, 145))]
+            self.assertTrue(name_pixels)
+            self.assertLess(abs((min(avatar_pixels) + max(name_pixels)) / 2 - 384.5), 8)
+            self.assertGreater(min(name_pixels) - max(avatar_pixels), 8)
 
     def test_welcome_lines_rotate(self):
         lines = [w.welcome_text(i, "<@123>") for i in range(len(w.WELCOME_LINES))]
