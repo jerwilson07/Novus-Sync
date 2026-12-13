@@ -1362,7 +1362,7 @@ class ApplicationCog(commands.Cog):
                 card.set_field_at(i,name="Membership Requirements",value=application_membership_requirements(channel.guild),inline=False)
                 break
         card.add_field(name="Trial Membership Pathways",value=MEMBERSHIP_TRIAL_PATHWAYS.replace("\n•","\n\n•"),inline=False)
-        card.description=(card.description or "")+"\n\n"+MEMBERSHIP_COMPLETE_PROMPT
+        card.description=(card.description or "")+"\n\n"+MEMBERSHIP_COMPLETE_PROMPT+"\n\u200b"
         image=os.environ.get("NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL","")
         parsed=urlsplit(image)
         if parsed.scheme=="https" and parsed.hostname and not parsed.username and not parsed.password:
