@@ -1,6 +1,6 @@
 import aiohttp
 import discord
-from novus_logging import check, bind_novus_ui, start_check_migration, notice, STATUS_X, STATUS_WARNING
+from novus_logging import check, bind_novus_ui, start_check_migration, notice, STATUS_X, STATUS_WARNING, STATUS_INCOMPLETE, STATUS_PENDING
 from discord.ext import commands
 import sqlite3
 import datetime
@@ -382,7 +382,7 @@ class VerificationReviewButton(discord.ui.DynamicItem[discord.ui.Button], templa
     async def callback(self, interaction):
         bot = interaction.client
         if not bot.verification_staff_allowed(interaction):
-            await notice(interaction, False, "Only Novus staff in #mod-chat can use this button.", ephemeral=True)
+            await notice(interaction, False, f"Only Novus staff in <#{bot.VERIFICATION_MOD_CHAT}> can use this button.", ephemeral=True)
             return
         # The explicitly labelled button is the staff member's confirmation.
         # Stale Remind buttons must not silently become direct-send controls.
@@ -651,7 +651,7 @@ class WOMBot(
     def apply_verification_button_status(button, status):
         styles = {
             "sent": ("Sent", discord.ButtonStyle.success),
-            "closed DMs": ("DMs Closed", discord.ButtonStyle.danger),
+            "closed DMs": ("DMs Closed", discord.ButtonStyle.secondary),
             "delivery unconfirmed": ("Unconfirmed", discord.ButtonStyle.secondary),
             "pending": ("Pending", discord.ButtonStyle.secondary),
             "verified": ("Verified", discord.ButtonStyle.success),
@@ -661,7 +661,15 @@ class WOMBot(
         }
         if status:
             button.label, button.style = styles.get(status, ("Attempted", discord.ButtonStyle.secondary))
-            button.emoji = discord.PartialEmoji.from_str(check()) if status in ("sent", "verified") else discord.PartialEmoji.from_str(STATUS_X if status == "closed DMs" else STATUS_WARNING) if status in ("closed DMs", "delivery unconfirmed", "prior record") else None
+            marks = {
+                "sent": check(), "verified": check(),
+                "closed DMs": STATUS_INCOMPLETE, "left": STATUS_INCOMPLETE,
+                "ineligible": STATUS_INCOMPLETE,
+                "delivery unconfirmed": STATUS_WARNING, "prior record": STATUS_WARNING,
+                "pending": STATUS_PENDING,
+            }
+            mark = marks.get(status)
+            button.emoji = discord.PartialEmoji.from_str(mark) if mark else None
             button.disabled = True
         else:
             button.emoji = None
@@ -919,7 +927,7 @@ class WOMBot(
     async def send_verification_reminder(self, interaction, member, requested, *, from_button=False):
         guild = interaction.guild
         if not self.verification_staff_allowed(interaction):
-            await notice(interaction, False, "This command is restricted to Novus staff in #mod-chat.", ephemeral=True)
+            await notice(interaction, False, f"This command is restricted to Novus staff in <#{self.VERIFICATION_MOD_CHAT}>.", ephemeral=True)
             return
         if not requested:
             await notice(interaction, False, "Only send when the guest has requested verification assistance.", ephemeral=True)
