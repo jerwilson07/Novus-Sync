@@ -117,13 +117,13 @@ class EventSubscriptions(commands.Cog):
                     and "react below" in (embed.description or "").casefold()
                     and any(str(r.emoji)=="🎉" for r in msg.reactions))
         # Native panel is the successor; continue granting defaults after MEE6 is retired.
-        from cogs.notification_roles_cog import is_native_panel
+        from cogs.notification_roles_cog import is_native_panel, is_unified_panel
         cards=[]
         native=False
         async for msg in channel.history(limit=None):
             if existing_reaction_card(msg):
                 cards.append(msg)
-            if is_native_panel(msg,self.bot.user.id,"community"):
+            if is_native_panel(msg,self.bot.user.id,"community") or is_unified_panel(msg,self.bot.user.id):
                 native=True
         if native:
             return True

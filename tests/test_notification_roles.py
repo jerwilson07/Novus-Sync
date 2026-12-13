@@ -15,3 +15,19 @@ class NotificationRoleTests(unittest.TestCase):
     def test_panels_cyan(self):
         for key in GROUPS:
             self.assertEqual(panel(key).colour.value,CYAN)
+
+class UnifiedPanelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_layout_budget_and_ids(self):
+        import discord
+        from types import SimpleNamespace
+        from cogs.notification_roles_cog import NotificationPanel, ALL_IDS, PREFIX, PREFS, nested_ids
+        guild=SimpleNamespace(get_emoji=lambda eid:None,emojis=[])
+        public=NotificationPanel(None,guild)
+        self.assertLessEqual(public.total_children_count,40)
+        self.assertTrue(public.is_persistent())
+        ids=set(nested_ids(public.children))
+        self.assertEqual(ids,{PREFIX+str(r) for r in ALL_IDS}|{PREFS})
+        member=SimpleNamespace(id=123,roles=[SimpleNamespace(id=next(iter(ALL_IDS)))])
+        private=NotificationPanel(None,guild,member=member)
+        self.assertLessEqual(private.total_children_count,40)
+        self.assertEqual(sum(isinstance(x,discord.ui.Button) and x.style==discord.ButtonStyle.success for x in private.walk_children()),1)
