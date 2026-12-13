@@ -20,7 +20,7 @@ from cogs.ticket_access_cog import MEE6_ID, ticket_open_state, ticket_controls, 
 from cogs.ticket_introduction import metadata, slug, ticket_name
 from discord.ext import commands, tasks
 
-from native_ticket_policy import CYAN, MEMBERSHIP_REQUIREMENTS, MEMBERSHIP_TRIAL_PATHWAYS, MEMBERSHIP_COMPLETE_PROMPT, RAID_ICONS
+from native_ticket_policy import CYAN, MEMBERSHIP_REQUIREMENTS, MEMBERSHIP_TRIAL_PATHWAYS, MEMBERSHIP_COMPLETE_PROMPT, RAID_ICONS, MEMBERSHIP_REQUIREMENTS_INTRO
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress, rpp_complete
@@ -246,7 +246,7 @@ def application_membership_requirements(guild):
                     .replace("Infernal Cape", infernal)
                     .replace("Dizana's Quiver", quiver))
     raid_icons = " ".join(RAID_ICONS[k] for k in ("cox", "tob", "toa", "tfa"))
-    return "\n\n".join(f"{line} {raid_icons}" for line in requirements.splitlines())
+    return MEMBERSHIP_REQUIREMENTS_INTRO + "\n\n" + "\n\n".join(f"{line} {raid_icons}" for line in requirements.splitlines())
 
 
 def applicant_status_embed(eligibility, *, submitted=False, approved=False):
