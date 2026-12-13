@@ -325,20 +325,33 @@ class RequestModal(discord.ui.Modal):
             return
         await self.cog.create_ticket(interaction,self.kind,self.panel_message_id,answers)
 
+STANDARD_LEGACY_CONTROLS = {"novus:standard:v1:"+k for k in ("requirements","trials","ranks","diary")}
+STANDARD_SELECT_ID = "novus:standard:v2:navigate"
+STANDARD_OPTIONS = (
+    ("requirements", "Membership Requirements"),
+    ("trials", "Trial Pathways"),
+    ("ranks", "Clan Ranks"),
+    ("diary", "PvM Diary"),
+)
+
+
 class StandardInfoView(discord.ui.View):
-    """Persistent native informational buttons; no ticket or role mutations."""
+    """Persistent informational navigation; no ticket or role mutations."""
     def __init__(self,cog):
         super().__init__(timeout=None)
         self.cog=cog
-        for key,label in (("requirements","Requirements"),("trials","Trial Pathways"),
-                          ("ranks","Clan Ranks"),("diary","PvM Diary")):
-            button=discord.ui.Button(label=label,custom_id=f"novus:standard:v1:{key}",
-                style=discord.ButtonStyle.danger if key=="diary" else discord.ButtonStyle.primary,
+        menu=discord.ui.Select(custom_id=STANDARD_SELECT_ID,placeholder="Explore Novus",
+            min_values=1,max_values=1,
+            options=[discord.SelectOption(label=label,value=key,
                 emoji="<:paragon:1537938580008206357>" if key=="diary" else None)
-            async def callback(interaction,kind=key):
-                await self.show_info(interaction,kind)
-            button.callback=callback
-            self.add_item(button)
+                for key,label in STANDARD_OPTIONS])
+        async def callback(interaction):
+            values=(interaction.data or {}).get("values",[])
+            if not isinstance(values,list) or len(values)!=1 or values[0] not in dict(STANDARD_OPTIONS):
+                return await interaction.response.send_message("This option is unavailable.",ephemeral=True)
+            await self.show_info(interaction,values[0])
+        menu.callback=callback
+        self.add_item(menu)
 
     async def show_info(self,interaction,kind):
         if (not self.cog.public_enabled or interaction.guild_id!=GUILD_ID
@@ -923,12 +936,12 @@ class NativeTicketCog(commands.Cog):
             return
         async with self.panel_lock:
             channel=await guild.fetch_channel(panel_channel("application"))
-            expected={"novus:standard:v1:"+k for k in ("requirements","trials","ranks","diary")}
+            expected={STANDARD_SELECT_ID}
             def controls(m):
                 return {getattr(c,"custom_id",None) for row in m.components for c in row.children}
             def is_standard(m):
                 return (m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
-                        and m.embeds[0].title=="NOVUS | The Standard" and controls(m)==expected)
+                        and m.embeds[0].title=="NOVUS | The Standard" and controls(m) in (expected,STANDARD_LEGACY_CONTROLS))
             found=[m async for m in channel.history(limit=100) if is_standard(m)]
             if len(found)>1:
                 raise ValueError("Ambiguous native Standard")
@@ -947,8 +960,13 @@ class NativeTicketCog(commands.Cog):
                 embed=legacy.embeds[0].copy()
                 embed.colour=discord.Colour(CYAN)
                 message=await channel.send(embed=embed,view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
-            if not is_standard(await channel.fetch_message(message.id)) or message.id<=roster_id:
+            if message.id<=roster_id:
                 raise ValueError("Native Standard identity/order mismatch")
+            if controls(message)==STANDARD_LEGACY_CONTROLS:
+                await message.edit(view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
+            fresh=await channel.fetch_message(message.id)
+            if not is_standard(fresh) or controls(fresh)!=expected:
+                raise ValueError("Native Standard dropdown readback mismatch")
             self.standard_message_id=message.id
             logger.info("Native Standard verified message=%s",message.id)
             return message.id
@@ -1026,14 +1044,15 @@ class NativeTicketCog(commands.Cog):
             app_embed=public_panel_embed("application",guild,"attachment://"+PANEL_ARTWORK["application"][0],await self.live_branding())
             expected=(
                 ("NOVUS | Leadership & Staff",set()),
-                ("NOVUS | The Standard",{"novus:standard:v1:"+k for k in ("requirements","trials","ranks","diary")}),
+                ("NOVUS | The Standard",STANDARD_LEGACY_CONTROLS),
                 (app_embed.title,{"novus:ticket:v1:application"}),
             )
             def matches(message,index):
                 title,controls=expected[index]
                 return (message.author.id==guild.me.id and not message.webhook_id and not message.pinned
                         and len(message.embeds)==1 and message.embeds[0].title==title
-                        and {getattr(c,"custom_id",None) for row in message.components for c in row.children}==controls)
+                        and ({getattr(c,"custom_id",None) for row in message.components for c in row.children}==controls
+                             or (index==1 and {getattr(c,"custom_id",None) for row in message.components for c in row.children}=={STANDARD_SELECT_ID})))
             def receipt():
                 with self.store.transaction() as db:
                     db.execute("CREATE TABLE IF NOT EXISTS native_join_repost_20261211 (id INTEGER PRIMARY KEY CHECK(id=1), roster INTEGER NOT NULL, standard INTEGER NOT NULL, application INTEGER NOT NULL, cleaned INTEGER NOT NULL DEFAULT 0)")
