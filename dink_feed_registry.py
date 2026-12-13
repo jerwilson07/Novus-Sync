@@ -47,3 +47,19 @@ def build_feed_snapshot(group, primary_links, alt_links, guild, *, now=None):
     return {"schema_version": 1, "guild_id": GUILD_ID, "group_id": GROUP_ID,
             "generated_at": int(time.time()) if now is None else now,
             "complete": True, "accounts": accounts}
+
+def authorize_enrollment(group, primary_links, alt_links, guild, *, actor_id, wom_id,
+                         observed_at, key, rotate=False, now=None):
+    """Called only with a server-authenticated Discord actor and a freshly fetched WOM roster."""
+    from dink_enrollment_protocol import mint
+    now = int(time.time()) if now is None else now
+    if type(observed_at) is not int or not 0 <= now - observed_at <= 60:
+        raise ValueError("Fresh roster evidence required")
+    primary_links, alt_links = list(primary_links), list(alt_links)
+    snapshot = build_feed_snapshot(group, primary_links, alt_links, guild, now=now)
+    if wom_id not in {row["wom_id"] for row in snapshot["accounts"]}:
+        raise ValueError("Account not eligible")
+    owners = [owner for owner, _, wid in primary_links + alt_links if wid == wom_id]
+    if owners != [actor_id]:
+        raise ValueError("Account not linked to authenticated member")
+    return mint(key, actor_id=actor_id, wom_id=wom_id, rotate=rotate, now=now)
