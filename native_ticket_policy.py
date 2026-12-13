@@ -268,6 +268,7 @@ def opening_ping_roles(kind,*,public):
 
 
 # Applicant-facing summary. Keep these synchronized with the approved trial policy.
+MEMBERSHIP_REQUIREMENTS_INTRO = "Meet at least **one** of the following requirements:"
 MEMBERSHIP_REQUIREMENTS = (
     "• **200+ total raid KC**\n"
     "• **Infernal Cape or Dizana's Quiver + 100+ total raid KC**"
