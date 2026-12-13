@@ -62,3 +62,26 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await NativeTicketCog.publish_native_standard(cog,guild,None))
         channel.send.assert_not_awaited()
         channel.fetch_message.assert_not_awaited()
+
+    async def test_selection_resets_menu_and_keeps_information_private(self):
+        from unittest.mock import patch
+        from cogs.native_ticket_cog import panel_channel
+        bot=NS(user=NS(id=42))
+        cog=NS(public_enabled=True,standard_message_id=123,bot=bot)
+        view=StandardInfoView(cog)
+        interaction=NS(
+            guild_id=GUILD_ID,channel_id=panel_channel("application"),
+            guild=NS(emojis=[]),message=NS(id=123,author=bot.user),
+            response=NS(edit_message=AsyncMock(),send_message=AsyncMock()),
+            followup=NS(send=AsyncMock()))
+        with patch("cogs.native_ticket_cog.discord.File",return_value=object()):
+            await view.show_info(interaction,"requirements")
+        interaction.response.edit_message.assert_awaited_once()
+        new_view=interaction.response.edit_message.call_args.kwargs["view"]
+        self.assertEqual(new_view.children[0].placeholder,"Explore Novus")
+        self.assertTrue(all(not o.default for o in new_view.children[0].options))
+        self.assertEqual(new_view.children[0].custom_id,view.children[0].custom_id)
+        interaction.followup.send.assert_awaited_once()
+        self.assertTrue(interaction.followup.send.call_args.kwargs["ephemeral"])
+        self.assertIn("Membership Requirements",interaction.followup.send.call_args.kwargs["embed"].title)
+        interaction.response.send_message.assert_not_awaited()
