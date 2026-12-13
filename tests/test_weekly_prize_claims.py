@@ -272,12 +272,14 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
                    66:SimpleNamespace(id=66,mention='<@66>',bot=False,send=AsyncMock())}
         class FakeTextChannel:
             guild = SimpleNamespace(id=w.GUILD)
+            id=w.EVENTS_CHANNEL_ID
             send = AsyncMock(return_value=SimpleNamespace(id=999))
             fetch_message = AsyncMock(return_value=SimpleNamespace(author=SimpleNamespace(id=77),edit=AsyncMock()))
             def permissions_for(self, member):
                 return SimpleNamespace(view_channel=True,send_messages=True,embed_links=True)
         general = FakeTextChannel()
         guild = SimpleNamespace(id=w.GUILD,me=object(),
+            get_role=lambda rid:SimpleNamespace(id=rid,mention=f"<@&{rid}>",mentionable=True),
             fetch_member=AsyncMock(side_effect=lambda uid:members[uid]),
             fetch_channel=AsyncMock(return_value=general))
         with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")), patch.dict(os.environ,{"WOM_WINNER_CLAIMS_WRITE":"true","WOM_WINNER_SELECTION_ENABLED":"true","WOM_WINNER_ANNOUNCEMENTS_ENABLED":"true"}), patch.object(w,"linked_discord_id",side_effect=lambda pid:{7:55,8:66}[pid]), patch.object(w,"has_novus_member_role",return_value=True), patch.object(w.discord,"TextChannel",FakeTextChannel):
@@ -298,6 +300,8 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await cog.announce_winners(guild,[boss,raid],end+dt.timedelta(minutes=45))
             self.assertEqual(general.send.await_count,1)
             view=general.send.await_args.kwargs["view"]
+            self.assertEqual(view.children[0].content,f"<@&{w.EVENTS_ROLE_ID}>")
+            self.assertEqual(general.send.await_args.kwargs["allowed_mentions"].to_dict(),{"roles":[w.EVENTS_ROLE_ID],"parse":[]})
             self.assertEqual([item.item.label for item in view.walk_children() if isinstance(item,w.discord.ui.DynamicItem)],
                              ["Select Next Boss","Claim Reward","Select Next Raid","Claim Reward"])
             for member in members.values():
@@ -322,8 +326,9 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             edited.assert_awaited_once()
             layout = edited.await_args.kwargs["view"]
             self.assertIsInstance(layout,w.discord.ui.LayoutView)
-            self.assertEqual(layout.children[0].children[0].content,"## Weekly Winners #1")
-            self.assertEqual(layout.children[0].children[1].content,"First-place winners: claim your reward and select next week\'s activity below.")
+            self.assertEqual(layout.children[0].content,f"<@&{w.EVENTS_ROLE_ID}>")
+            self.assertEqual(layout.children[1].children[0].content,"## Weekly Winners #1")
+            self.assertEqual(layout.children[1].children[1].content,"First-place winners: claim your reward and select next week\'s activity below.")
             buttons = [item.item for item in layout.walk_children() if isinstance(item,w.discord.ui.DynamicItem)]
             self.assertEqual([b.disabled for b in buttons],[False,True,True,False])
 

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 import discord
-from event_mentions import event_announcement_mentions
+from event_mentions import event_announcement_mentions, EVENTS_ROLE_ID
 from discord.ext import commands, tasks
 from common import has_novus_member_role
 from novus_roles import STAFF_IDS, ROLE_IDS
@@ -225,6 +225,7 @@ def announcement_row(boss_id, raid_id):
 def winner_view(boss, raid, standings=None, number=None):
     card = public_winners_card(boss, raid, standings, number)
     view = discord.ui.LayoutView(timeout=None)
+    view.add_item(discord.ui.TextDisplay(f"<@&{EVENTS_ROLE_ID}>"))
     container = discord.ui.Container(accent_colour=0x00A8E1)
     container.add_item(discord.ui.TextDisplay(f"## {card.title}"))
     container.add_item(discord.ui.TextDisplay("First-place winners: claim your reward and select next week\'s activity below."))
@@ -618,7 +619,7 @@ class WeeklyPrizeClaims(commands.Cog):
             view = winner_view(boss, raid, standings, record["number"])
             try:
                 if fresh:
-                    message = await channel.send(view=view,allowed_mentions=discord.AllowedMentions.none())
+                    message = await channel.send(view=view,allowed_mentions=event_announcement_mentions(guild,channel)["allowed_mentions"])
                     announcement_posted(pair["BOTW"],pair["ROTW"],message.id)
                     log.info("Weekly winner announcement published message=%s competitions=%s",message.id,pair)
                 elif record["state"] == "sent" and record["message_id"]:
