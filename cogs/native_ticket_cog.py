@@ -30,7 +30,7 @@ from native_ticket_policy import (
     validate_answers, intro_color, TRANSCRIPT_CHANNEL, primary_ticket_name, raid_guide_link,
     panel_for_kind, public_panel_authorized, opening_ping_roles,
 )
-from novus_logging import notice, start_logged_task, _dismiss_private
+from novus_logging import notice, start_logged_task, _dismiss_private, branded_title
 from native_ticket_store import TicketStore
 from novus_roles import MOD_CHAT_ID
 from novus_live_config import LiveConfig
@@ -1167,7 +1167,7 @@ class NativeTicketCog(commands.Cog):
             if (not isinstance(channel,discord.TextChannel) or
                     channel.id!=1532827531487477800 or channel.guild.id!=GUILD_ID):
                 raise ValueError("Rules channel identity mismatch")
-            title="NOVUS | Community Rules"
+            title=branded_title("NOVUS | Community Rules")
             description=(
                 "**1. Respect Everyone**\n"
                 "No harassment, discrimination, personal attacks, stalking or intimidation.\n\n"
@@ -1204,15 +1204,17 @@ class NativeTicketCog(commands.Cog):
             saved=await asyncio.to_thread(receipt)
             def matches(m):
                 return (m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
-                        and m.embeds[0].title==title and not m.components and not m.attachments)
+                        and m.embeds[0].title in (title,"NOVUS | Community Rules")
+                        and not m.components and not m.attachments)
             if saved:
                 message=await channel.fetch_message(saved[0])
                 if not matches(message):
                     raise ValueError("Saved native rules identity mismatch")
-                if message.embeds[0].description!=description or message.embeds[0].colour!=discord.Colour(CYAN):
+                if (message.embeds[0].title!=title or message.embeds[0].description!=description
+                        or message.embeds[0].colour!=discord.Colour(CYAN)):
                     await message.edit(embed=embed,allowed_mentions=NO_MENTIONS)
                     fresh=await channel.fetch_message(message.id)
-                    if not matches(fresh) or fresh.embeds[0].description!=description or fresh.embeds[0].colour!=discord.Colour(CYAN):
+                    if not matches(fresh) or fresh.embeds[0].title!=title or fresh.embeds[0].description!=description or fresh.embeds[0].colour!=discord.Colour(CYAN):
                         raise ValueError("Rules refresh readback mismatch")
                     logger.info("Native community rules refreshed channel=%s message=%s",channel.id,message.id)
                 return
@@ -1221,12 +1223,13 @@ class NativeTicketCog(commands.Cog):
                 raise ValueError("Ambiguous native rules posts")
             if existing:
                 message=existing[0]
-                if message.embeds[0].description!=description or message.embeds[0].colour!=discord.Colour(CYAN):
+                if (message.embeds[0].title!=title or message.embeds[0].description!=description
+                        or message.embeds[0].colour!=discord.Colour(CYAN)):
                     await message.edit(embed=embed,allowed_mentions=NO_MENTIONS)
             else:
                 message=await channel.send(embed=embed,allowed_mentions=NO_MENTIONS)
             fresh=await channel.fetch_message(message.id)
-            if not matches(fresh) or fresh.embeds[0].description!=description:
+            if not matches(fresh) or fresh.embeds[0].title!=title or fresh.embeds[0].description!=description:
                 raise ValueError("Rules publication readback mismatch")
             def record():
                 with self.store.transaction() as db:
