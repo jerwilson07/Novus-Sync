@@ -350,8 +350,9 @@ class VerifyCog(commands.Cog):
     async def migrate_welcome_panel(self,channel,message):
         """Reuse the existing verification message and original legacy artwork."""
         titles=[e.title or "" for e in message.embeds]
-        ready=(len(titles) in (3,4) and titles[1]=="NOVUS | Welcome" and "NOVUS | RSN Verification" in titles[2]
-               and (len(titles)==3 or titles[3]=="NOVUS | Server Invite"))
+        ready=(len(titles) in (3,4) and titles[1] in ("NOVUS | Welcome","Welcome to Novus!")
+               and titles[2].endswith("RSN Verification")
+               and (len(titles)==3 or titles[3] in ("NOVUS | Server Invite","Share our server with your friends!")))
         if not ready:
             from cogs.native_ticket_cog import fetch_embedded_artwork
             import hashlib
@@ -408,11 +409,21 @@ class VerifyCog(commands.Cog):
         # Keep a visible, copyable invitation as the final embed of the same
         # message. No separate post, second button, or navigation.
         fresh=await channel.fetch_message(message.id)
-        invite_text="Share this link with your friends:\n"+chr(96)+"https://discord.gg/novusosrs"+chr(96)
+        welcome_title="Welcome to Novus!"
+        welcome_text="Before getting started, please review our <#1532827531487477800>.\n\nOnce you\'ve reviewed the rules, select **Verify Your RSN** below to get started."
+        verify_title="RSN Verification"
+        invite_title="Share our server with your friends!"
+        invite_text="`https://discord.gg/novusosrs`"
         artwork_names=("novus-animated-banner.gif","novus-rsn-verification.")
         exposed=[a for a in fresh.attachments if a.filename==artwork_names[0]
                  or a.filename.startswith(artwork_names[1])]
-        if len(fresh.embeds)==3 or exposed:
+        copy_changed=(len(fresh.embeds)!=4
+                      or fresh.embeds[1].title!=welcome_title
+                      or fresh.embeds[1].description!=welcome_text
+                      or fresh.embeds[2].title!=verify_title
+                      or fresh.embeds[3].title!=invite_title
+                      or fresh.embeds[3].description!=invite_text)
+        if copy_changed or exposed:
             # Discord resolves attachment:// references to CDN URLs on fetch.
             # Re-serializing these URLs leaves the files exposed as a gallery.
             # Restore both attachment references and upload their original bytes
@@ -456,16 +467,20 @@ class VerifyCog(commands.Cog):
                     filename=expected+ext
                 e.set_image(url="attachment://"+filename)
                 files.append(discord.File(io.BytesIO(data),filename=filename))
-            invite=discord.Embed(title="NOVUS | Server Invite",description=invite_text,color=0x00A8E1)
+            embeds[1].title=welcome_title
+            embeds[1].description=welcome_text
+            embeds[2].title=verify_title
+            invite=discord.Embed(title=invite_title,description=invite_text,color=0x00A8E1)
             await fresh.edit(embeds=[*embeds,invite],attachments=files,view=VerifyView(self),
                              allowed_mentions=discord.AllowedMentions.none())
             fresh=await channel.fetch_message(message.id)
             logger.info("Native welcome artwork references restored panel=%s",fresh.id)
         if (fresh.author.id!=self.bot.user.id or len(fresh.embeds)!=4
-                or fresh.embeds[1].title!="NOVUS | Welcome"
-                or "NOVUS | RSN Verification" not in (fresh.embeds[2].title or "")
+                or fresh.embeds[1].title!=welcome_title
+                or fresh.embeds[1].description!=welcome_text
+                or fresh.embeds[2].title!=verify_title
                 or not fresh.embeds[0].image.url or not fresh.embeds[2].image.url
-                or fresh.embeds[3].title!="NOVUS | Server Invite"
+                or fresh.embeds[3].title!=invite_title
                 or fresh.embeds[3].description!=invite_text
                 or len(fresh.components)!=1 or len(fresh.components[0].children)!=1):
             raise ValueError("Compact welcome panel readback mismatch")
@@ -535,7 +550,7 @@ class VerifyCog(commands.Cog):
                         for component in action_row.children
                     ):
                         raise RuntimeError("Saved message is not a verification panel")
-                    if message.embeds and any("NOVUS | RSN Verification" in (e.title or "") for e in message.embeds):
+                    if message.embeds and any((e.title or "").endswith("RSN Verification") for e in message.embeds):
                         newer_messages=[]
                     else:
                         newer_messages=[m async for m in channel.history(limit=100, after=message, oldest_first=False)]
