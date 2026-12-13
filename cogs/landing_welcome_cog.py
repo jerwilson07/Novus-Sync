@@ -172,6 +172,41 @@ class LandingWelcome(commands.Cog):
             record(key, message.id)
             log.info("Novus welcome %s posted channel=%s message=%s member=%s", scope, channel.id, message.id, member.id)
 
+    async def verify_live_destination(self, guild):
+        """Validate the landing pad before suppressing only Discord's duplicate joins."""
+        channel_id = int(os.environ.get("NOVUS_LANDING_WELCOME_CHANNEL_ID", "0"))
+        if channel_id != 1532824813016580266:
+            raise ValueError("Live welcome destination is not the approved landing pad")
+        channel = await guild.fetch_channel(channel_id)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID or channel.id != channel_id:
+            raise ValueError("Live welcome destination mismatch")
+        me = guild.me or await guild.fetch_member(self.bot.user.id)
+        perms = channel.permissions_for(me)
+        if not (perms.view_channel and perms.send_messages and perms.attach_files and perms.embed_links):
+            raise ValueError("Live welcome destination missing permissions")
+        fresh = await self.bot.fetch_guild(GUILD_ID)
+        if fresh.id != GUILD_ID or fresh.icon is None:
+            raise ValueError("Current Novus server icon unavailable")
+        system_channel = guild.system_channel
+        if system_channel is not None and system_channel.id == channel.id:
+            flags = fresh.system_channel_flags
+            if flags.join_notifications or flags.join_notification_replies:
+                if not me.guild_permissions.manage_guild:
+                    log.warning("Novus live welcome enabled but native join notices require Manage Server to disable")
+                else:
+                    flags.join_notifications = False
+                    flags.join_notification_replies = False
+                    await guild.edit(system_channel_flags=flags, reason="Replace duplicate landing-pad join notices with approved Novus welcome cards")
+                    confirmed = await self.bot.fetch_guild(GUILD_ID)
+                    if confirmed.system_channel_flags.join_notifications or confirmed.system_channel_flags.join_notification_replies:
+                        raise RuntimeError("Native welcome suppression readback failed")
+                    log.info("Novus native join notices and sticker prompts disabled; other system flags preserved")
+            else:
+                log.info("Novus native join notices and sticker prompts already disabled")
+        else:
+            log.info("Novus native join settings left unchanged: system channel is not landing-pad")
+        log.info("Novus live welcome ready channel=%s seasonal_icon=%s rotation=%s", channel.id, fresh.icon.key, len(WELCOME_LINES))
+
     @commands.Cog.listener()
     async def on_ready(self):
         if self.preview_attempted:
@@ -180,6 +215,9 @@ class LandingWelcome(commands.Cog):
         try:
             guild = self.bot.get_guild(GUILD_ID)
             if guild is None:
+                return
+            if os.environ.get("NOVUS_LANDING_WELCOME_LIVE", "").lower() in ("1", "true"):
+                await self.verify_live_destination(guild)
                 return
             channel = await guild.fetch_channel(TEST_CHANNEL_ID)
             if channel.id != TEST_CHANNEL_ID or channel.guild.id != GUILD_ID:
@@ -205,7 +243,7 @@ class LandingWelcome(commands.Cog):
             return
         try:
             channel_id = int(os.environ.get("NOVUS_LANDING_WELCOME_CHANNEL_ID", "0"))
-            if not channel_id or channel_id == TEST_CHANNEL_ID:
+            if channel_id != 1532824813016580266:
                 raise ValueError("Live welcome destination not configured")
             channel = await member.guild.fetch_channel(channel_id)
             if channel.id != channel_id:
