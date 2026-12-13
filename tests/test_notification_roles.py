@@ -31,3 +31,14 @@ class UnifiedPanelTests(unittest.IsolatedAsyncioTestCase):
         private=NotificationPanel(None,guild,member=member)
         self.assertLessEqual(private.total_children_count,40)
         self.assertEqual(sum(isinstance(x,discord.ui.Button) and x.style==discord.ButtonStyle.success for x in private.walk_children()),1)
+
+    async def test_readback_identity(self):
+        from types import SimpleNamespace
+        from cogs.notification_roles_cog import NotificationPanel, is_unified_panel
+        guild=SimpleNamespace(get_emoji=lambda eid:None,emojis=[])
+        view=NotificationPanel(None,guild)
+        message=SimpleNamespace(author=SimpleNamespace(id=123),webhook_id=None,embeds=[],components=view.children)
+        self.assertTrue(is_unified_panel(message,123))
+        self.assertFalse(is_unified_panel(message,456))
+        message.webhook_id=42
+        self.assertFalse(is_unified_panel(message,123))

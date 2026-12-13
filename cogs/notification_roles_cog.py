@@ -1,6 +1,7 @@
 """Native self-service notification roles. Only export-confirmed opt-in IDs."""
 import asyncio
 import logging
+import uuid
 import discord
 from discord.ext import commands
 from novus_roles import GUILD_ID, ROLE_IDS, STAFF_IDS
@@ -184,7 +185,7 @@ def is_unified_panel(message,bot_id):
     ids=list(nested_ids(message.components))
     expected={PREFIX+str(rid) for rid in ALL_IDS}|{PREFS}
     return len(ids)==len(expected) and set(ids)==expected and any(
-        getattr(child,"content",None)=="## "+TITLE
+        (getattr(child,"content","") or "").split("\n",1)[0]=="## "+TITLE
         for part in message.components for child in getattr(part,"children",()))
 
 def current_emoji(guild,name,eid):
@@ -204,6 +205,7 @@ class NotificationPanel(discord.ui.LayoutView):
         self.cog=cog
         self.member_id=member.id if private else None
         active={r.id for r in member.roles}&ALL_IDS if private else set()
+        prefix=PREFIX+("private:"+uuid.uuid4().hex[:12]+":" if private else "")
         box=discord.ui.Container(accent_colour=CYAN)
         box.add_item(discord.ui.TextDisplay(
             "## "+("✦ My Preferences" if private else TITLE)+"\n"+
@@ -218,7 +220,7 @@ class NotificationPanel(discord.ui.LayoutView):
                 for label,rid,name,eid in rows[pos:pos+count]:
                     button=discord.ui.Button(label=label,emoji=current_emoji(guild,name,eid),
                         style=discord.ButtonStyle.success if rid in active else discord.ButtonStyle.secondary,
-                        custom_id=PREFIX+("private:" if private else "")+str(rid))
+                        custom_id=prefix+str(rid))
                     async def toggle(i,target=rid):
                         await self.change(i,target)
                     button.callback=toggle
@@ -230,7 +232,7 @@ class NotificationPanel(discord.ui.LayoutView):
         if private:
             for label,target in (("Enable all","enable"),("Disable all","disable")):
                 button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary,
-                    custom_id=PREFIX+"private:"+target)
+                    custom_id=prefix+target)
                 async def bulk(i,action=target):
                     await self.change(i,action)
                 button.callback=bulk
