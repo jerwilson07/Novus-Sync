@@ -69,12 +69,13 @@ def is_native_panel(message, bot_id, key):
         and {getattr(child,"custom_id",None) for row in message.components for child in row.children} == {custom_id(key)})
 
 def panel(key):
-    title, description, rows = GROUPS[key]
-    destination = f"<#{LFG}>" if key != "community" else f"<#{EVENTS}>"
+    title, _, rows = GROUPS[key]
+    description = (f"Choose your notifications for **<#{LFG}>**." if key != "community"
+                   else f"Choose your notifications for **<#{EVENTS}>** and Combat Achievements.")
     labels = [f"{f'<:{name}:{eid}>' if eid else name} {label}" for label, _, name, eid in rows]
     lines = ["  ·  ".join(labels[i:i+2]) for i in range(0,len(labels),2)]
     return discord.Embed(title="✦ "+title, color=CYAN,
-        description=description+"\n\n"+"\n".join(lines)+"\n\n"+destination)
+        description=description+"\n\n"+"\n".join(lines))
 
 def emoji_for(guild, name, eid):
     if eid is None:
