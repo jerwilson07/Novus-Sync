@@ -10,6 +10,9 @@ from discord import app_commands
 from novus_logging import RailwayFormatter, report_interaction_error, start_logged_task
 
 
+import discord
+from novus_logging import NovusNoticeModal, notice
+
 class LoggingTests(unittest.IsolatedAsyncioTestCase):
     def test_structured_log_preserves_traceback_and_redacts(self):
         try:
@@ -119,3 +122,61 @@ class HistoricalComponentBrandingTests(unittest.TestCase):
         self.assertEqual(children[2],original["components"][0]["components"][2])
         self.assertEqual(status_history_parts(revised),revised)
         self.assertEqual(original["components"][0]["components"][0]["content"],"✅ Complete ✖️ Closed")
+
+
+class NoticeDeliveryTests(unittest.IsolatedAsyncioTestCase):
+    def interaction(self, kind, *, is_staff=False):
+        roles = [SimpleNamespace(id=1532830356875513906)] if is_staff else []
+        return SimpleNamespace(
+            guild_id=1532817291048124466,
+            guild=SimpleNamespace(owner_id=99),
+            type=kind,
+            user=SimpleNamespace(id=7, roles=roles),
+            response=SimpleNamespace(
+                is_done=lambda: False,
+                send_message=AsyncMock(),
+                send_modal=AsyncMock(),
+            ),
+        )
+
+    def assert_notice_modal(self, interaction, text):
+        interaction.response.send_modal.assert_awaited_once()
+        modal = interaction.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, NovusNoticeModal)
+        self.assertEqual(modal.children[0].content, text)
+        interaction.response.send_message.assert_not_awaited()
+
+    async def test_member_slash_command_uses_notice_modal(self):
+        interaction = self.interaction(discord.InteractionType.application_command)
+        await notice(interaction, False, "Group details saved.", ephemeral=True)
+        self.assert_notice_modal(interaction, "Group details saved.")
+
+    async def test_brief_staff_slash_command_uses_temporary_private_message(self):
+        interaction = self.interaction(discord.InteractionType.application_command, is_staff=True)
+        await notice(interaction, False, "Group details saved.", ephemeral=True)
+        interaction.response.send_modal.assert_not_awaited()
+        interaction.response.send_message.assert_awaited_once_with(
+            "Group details saved.", ephemeral=True, delete_after=10
+        )
+
+    async def test_detailed_staff_slash_command_uses_notice_modal(self):
+        interaction = self.interaction(discord.InteractionType.application_command, is_staff=True)
+        text = "Group details saved. " + "Details. " * 34
+        self.assertGreater(len(text), 300)
+        await notice(interaction, False, text, ephemeral=True)
+        self.assert_notice_modal(interaction, text)
+
+    async def test_brief_staff_component_uses_notice_modal(self):
+        interaction = self.interaction(discord.InteractionType.component, is_staff=True)
+        await notice(interaction, False, "Group details saved.", ephemeral=True)
+        self.assert_notice_modal(interaction, "Group details saved.")
+
+    async def test_modal_submission_falls_back_to_temporary_private_message(self):
+        interaction = self.interaction(discord.InteractionType.modal_submit)
+        await notice(interaction, False, "Enter a valid world.", ephemeral=True)
+        interaction.response.send_modal.assert_not_awaited()
+        interaction.response.send_message.assert_awaited_once_with(
+            "Enter a valid world.", ephemeral=True, delete_after=10
+        )
+
+
