@@ -59,7 +59,7 @@ class WinnerClaimsTests(unittest.TestCase):
         self.assertIn("[View Event]", card.description)
         self.assertIn(f"<t:{int(start.timestamp())}:F>", card.description)
         self.assertIn(f"<t:{int(end.timestamp())}:F>", card.description)
-        self.assertIn("<:cg:123>", card.fields[0].value)
+        self.assertNotIn("<:cg:123>", card.fields[0].value)
         self.assertIn("<:tob:456>", card.fields[1].value)
         self.assertIn(urls[0], card.fields[0].value)
         self.assertIn(urls[1], card.fields[1].value)
