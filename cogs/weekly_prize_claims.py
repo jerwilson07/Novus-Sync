@@ -48,8 +48,10 @@ def weekly_activity_icon(guild, metric):
     """Use available server emoji, without hard-coding unverified IDs."""
     key = re.sub(r"[^a-z0-9]", "", metric.lower())
     aliases = {
-        "thecorruptedgauntlet": ("corruptedgauntlet", "cg", "gauntletcorrupted"),
-        "corruptedgauntlet": ("thecorruptedgauntlet", "cg", "gauntletcorrupted"),
+        "thecorruptedgauntlet": ("corruptedhunllef", "corruptedgauntlet", "cg", "gauntletcorrupted"),
+        "corruptedgauntlet": ("corruptedhunllef", "thecorruptedgauntlet", "cg", "gauntletcorrupted"),
+        "thegauntlet": ("crystallinehunllef", "gauntlet"),
+        "gauntlet": ("crystallinehunllef", "thegauntlet"),
         "theatreofblood": ("tob", "theaterofblood"),
         "theatreofbloodhardmode": ("tobhm", "hmt", "tob"),
         "chambersofxeric": ("cox",),
@@ -73,7 +75,7 @@ def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
     for category, url in zip(("BOTW", "ROTW"), urls):
         metric = metrics[category]
         activity = metric.replace("_", " ").title().replace(" Of ", " of ")
-        icon = weekly_activity_icon(guild, metric) if category == "ROTW" else ""
+        icon = weekly_activity_icon(guild, metric)
         card.add_field(name="Boss of the Week" if category == "BOTW" else "Raid of the Week",
             value=f"{icon}[{activity}]({url})" + ("\n\u200b" if category == "BOTW" else ""),
             inline=False)
