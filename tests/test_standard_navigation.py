@@ -84,4 +84,28 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         interaction.followup.send.assert_awaited_once()
         self.assertTrue(interaction.followup.send.call_args.kwargs["ephemeral"])
         self.assertIn("Membership Requirements",interaction.followup.send.call_args.kwargs["embed"].title)
+        from native_ticket_policy import format_membership_requirements, format_membership_trial_pathways
+        from cogs.application_cog import application_membership_requirements
+        description=interaction.followup.send.call_args.kwargs["embed"].description
+        self.assertIn(format_membership_requirements(interaction.guild),description)
+        self.assertIn(format_membership_trial_pathways(),description)
+        self.assertEqual(application_membership_requirements(interaction.guild).removesuffix("\n\u200b"),format_membership_requirements(interaction.guild))
+        self.assertIn("Infernal Cape or Dizana's Quiver",description)
+        self.assertIn("Use `!trial`",description)
+
+    async def test_requirement_icons_and_spacing(self):
+        from native_ticket_policy import format_membership_requirements, RAID_ICONS
+        class Emoji:
+            available=True
+            def __init__(self,name,id):
+                self.name,self.id=name,id
+            def __str__(self):
+                return f"<:{self.name}:{self.id}>"
+        guild=NS(emojis=[Emoji("infernal",1578239952813293618),Emoji("quiver",1578239642048798720)])
+        text=format_membership_requirements(guild)
+        lines=text.split("\n\n")
+        self.assertEqual(len(lines),3)
+        self.assertIn("**one**",lines[0])
+        self.assertIn("<:infernal:1578239952813293618> or <:quiver:1578239642048798720>",lines[2])
+        self.assertTrue(all(line.endswith(" ".join(RAID_ICONS[k] for k in ("cox","tob","toa","tfa"))) for line in lines[1:]))
         interaction.response.send_message.assert_not_awaited()
