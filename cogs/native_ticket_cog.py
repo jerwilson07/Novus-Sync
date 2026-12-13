@@ -350,7 +350,7 @@ class StandardInfoView(discord.ui.View):
         self.cog=cog
         menu=discord.ui.Select(custom_id=STANDARD_SELECT_ID,placeholder="Explore Novus",
             min_values=1,max_values=1,
-            options=[discord.SelectOption(label=label,value=key,
+            options=[discord.SelectOption(label=label,value=key,default=False,
                 emoji="<:paragon:1537938580008206357>" if key=="diary" else None)
                 for key,label in STANDARD_OPTIONS])
         async def callback(interaction):
@@ -407,12 +407,16 @@ class StandardInfoView(discord.ui.View):
                 description="\n".join(icon(n)+f"**{n.title()}**" for n in ("challenger","vanguard","paragon"))+
                 f"\n\nUse `/diary` to view your qualifying times and eligibility.\n\n[Open a PvM Diary Application]({target}) once eligible for a tier.")
             filename="pvm-diary.png"
+        # Acknowledge the component by replacing its view with an unselected
+        # menu. Keep the information private in a followup, not on the panel.
+        await interaction.response.edit_message(view=StandardInfoView(self.cog),
+            allowed_mentions=NO_MENTIONS)
         if filename:
             embed.set_image(url="attachment://"+filename)
-            await interaction.response.send_message(embed=embed,file=discord.File(ARTWORK_ROOT/filename),
+            await interaction.followup.send(embed=embed,file=discord.File(ARTWORK_ROOT/filename),
                 ephemeral=True,allowed_mentions=NO_MENTIONS)
         else:
-            await interaction.response.send_message(embed=embed,ephemeral=True,allowed_mentions=NO_MENTIONS)
+            await interaction.followup.send(embed=embed,ephemeral=True,allowed_mentions=NO_MENTIONS)
 
 class PanelView(discord.ui.View):
     def __init__(self,cog,panel,raid_emojis=None):
