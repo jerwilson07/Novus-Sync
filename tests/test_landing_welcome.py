@@ -16,6 +16,16 @@ class LandingWelcomeTests(unittest.TestCase):
             self.assertEqual(img.size, (600, 240))
             self.assertEqual(img.getpixel((105, 120)), (220, 140, 30))
 
+    def test_card_includes_actual_member_avatar(self):
+        icon = io.BytesIO()
+        avatar = io.BytesIO()
+        Image.new("RGB", (256, 256), (220, 140, 30)).save(icon, format="PNG")
+        Image.new("RGB", (256, 256), (50, 100, 220)).save(avatar, format="PNG")
+        with Image.open(w.render_card(icon.getvalue(), "Vecs", 246, avatar.getvalue())) as img:
+            self.assertEqual(img.size, (600, 240))
+            self.assertEqual(img.getpixel((87, 120)), (220, 140, 30))
+            self.assertEqual(img.getpixel((238, 123)), (50, 100, 220))
+
     def test_welcome_lines_rotate(self):
         lines = [w.welcome_text(i, "<@123>") for i in range(len(w.WELCOME_LINES))]
         self.assertEqual(len(set(lines)), 8)
