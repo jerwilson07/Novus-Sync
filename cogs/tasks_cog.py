@@ -5461,9 +5461,9 @@ class TasksCog(commands.Cog):
             rank=str((match or {}).get("role") or "").strip().casefold()
             has_member=any(r.id==CANONICAL_ROLE_IDS["member"] for r in member.roles)
             if has_member:
-                result["review"].append(f"⚠️ {member.mention}: Member and Trial Member both present. Confirm approval and reconcile roles.")
+                result["review"].append(f"🟡 {member.mention}: Member and Trial Member both present. Confirm approval and reconcile roles.")
             elif rank in NOVUS_TENURE_ROLES:
-                result["review"].append(f"⚠️ {member.mention}: WOM {rank.title()} • Discord Trial Member. Confirm completed application before /approve.")
+                result["review"].append(f"🟡 {member.mention}: WOM {rank.title()} • Discord Trial Member. Confirm completed application before /approve.")
         return result
 
     # ========================================================
