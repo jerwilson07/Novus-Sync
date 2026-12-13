@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 import discord
 from cogs.native_ticket_cog import (StandardInfoView, STANDARD_OPTIONS, STANDARD_SELECT_ID,
-    STANDARD_LEGACY_CONTROLS, NativeTicketCog)
+    STANDARD_LEGACY_CONTROLS, NativeTicketCog, GUILD_ID)
 
 
 class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
@@ -28,7 +28,7 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.show_info.await_count,4)
 
     async def test_migration_edits_once_and_retains_message(self):
-        embed=discord.Embed(title="NOVUS | The Standard",description="Original text")
+        embed=discord.Embed(title="✦ NOVUS | The Standard",description="Original text")
         def rows(ids):
             return [NS(children=[NS(custom_id=x) for x in ids])]
         message=NS(id=200,author=NS(id=77),webhook_id=None,embeds=[embed],
@@ -39,13 +39,26 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         message.edit=AsyncMock(side_effect=edit)
         async def history(**kwargs):
             yield message
-        channel=NS(history=history,fetch_message=AsyncMock(return_value=message),send=AsyncMock())
-        guild=NS(me=NS(id=77),fetch_channel=AsyncMock(return_value=channel))
-        cog=NS(production=True,public_enabled=True,panel_lock=asyncio.Lock(),standard_message_id=None)
-        for _ in range(2):
-            result=await NativeTicketCog.publish_native_standard(cog,guild,100)
+        channel=NS(id=111,history=history,fetch_message=AsyncMock(return_value=message),send=AsyncMock())
+        guild=NS(id=GUILD_ID,me=NS(id=77),fetch_channel=AsyncMock(return_value=channel))
+        cog=NS(production=True,public_enabled=True,panel_lock=asyncio.Lock(),standard_message_id=None,
+               public_panels={"application":(111,300)})
+        for roster_id in (None,100):
+            result=await NativeTicketCog.publish_native_standard(cog,guild,roster_id)
             self.assertEqual(result,200)
         message.edit.assert_awaited_once()
         channel.send.assert_not_awaited()
         self.assertEqual(cog.standard_message_id,200)
         self.assertEqual(message.embeds[0].description,"Original text")
+
+    async def test_missing_roster_does_not_create_replacement(self):
+        async def history(**kwargs):
+            for message in ():
+                yield message
+        channel=NS(id=111,history=history,fetch_message=AsyncMock(),send=AsyncMock())
+        guild=NS(id=GUILD_ID,me=NS(id=77),fetch_channel=AsyncMock(return_value=channel))
+        cog=NS(production=True,public_enabled=True,panel_lock=asyncio.Lock(),
+               standard_message_id=None,public_panels={"application":(111,300)})
+        self.assertIsNone(await NativeTicketCog.publish_native_standard(cog,guild,None))
+        channel.send.assert_not_awaited()
+        channel.fetch_message.assert_not_awaited()
