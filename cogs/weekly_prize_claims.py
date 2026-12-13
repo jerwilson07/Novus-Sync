@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import aiohttp
 import discord
 from event_mentions import EVENTS_ROLE_ID, event_announcement_mentions
+from event_start_notices import notice_due, send_start_notice
 from discord.ext import commands, tasks
 from common import has_novus_member_role
 from novus_roles import STAFF_IDS, ROLE_IDS
@@ -582,11 +583,54 @@ class WeeklyPrizeClaims(commands.Cog):
         initialize()
         self.bot.add_dynamic_items(ClaimButton, SelectButton, PayoutButton)
         self.scan.start()
+        self.start_notices.start()
         log.info("Weekly prize workflow scanner scheduled; persistent storage configured")
 
     def cog_unload(self):
         self.scan.cancel()
+        self.start_notices.cancel()
         self.bot.remove_dynamic_items(ClaimButton, SelectButton, PayoutButton)
+
+    @tasks.loop(seconds=20)
+    async def start_notices(self):
+        # Independent of WOM's quarter-hour scanner so reminders land at the start.
+        if not flag("WOM_WEEKLY_PUBLICATION_ENABLED") or flag("WOM_WINNER_PREFLIGHT_ONLY"):
+            return
+        try:
+            guild = self.bot.get_guild(GUILD)
+            root = os.getenv("NOVUS_DATA_DIR")
+            if guild is None or not root or os.path.realpath(root) != os.path.realpath(os.getcwd()):
+                return
+            now = dt.datetime.now(UTC)
+            for event in await guild.fetch_scheduled_events():
+                if event.name != "BOTW & ROTW" or not notice_due(event, now, self.bot.user.id):
+                    continue
+                # Only our own verified, paired WOM publication is eligible.
+                with sqlite3.connect(DB, timeout=15) as conn:
+                    ids = {row[0] for row in conn.execute(
+                        "SELECT wom_id FROM weekly_publication WHERE stage='event' AND object_id=?",
+                        (event.id,))}
+                if len(ids) != 2:
+                    continue
+                matches = re.findall(
+                    r"^\*\*(Boss of the Week|Raid of the Week):\*\* ([^\n]+)\n(https://wiseoldman\.net/competitions/(\d+))$",
+                    event.description or "", re.M)
+                by_kind = {label: (name, url, int(cid)) for label, name, url, cid in matches}
+                if (len(matches) != 2 or set(by_kind) != {"Boss of the Week", "Raid of the Week"}
+                        or {v[2] for v in by_kind.values()} != ids):
+                    continue
+                activities = [weekly_activity_text(guild, normalize_metric(by_kind[label][0]))
+                              for label in ("Boss of the Week", "Raid of the Week")]
+                content = ("This week's **BOTW & ROTW** are officially underway! Good luck at "
+                           + " and ".join(activities) + f". [View Event]({event.url})")
+                if await send_start_notice(guild, DB, event, content):
+                    log.info("Weekly event start notice delivered event=%s", event.id)
+        except Exception:
+            log.exception("Weekly event start notice check failed; uncertain sends will not be duplicated")
+
+    @start_notices.before_loop
+    async def before_start_notices(self):
+        await self.bot.wait_until_ready()
 
     async def get(self, path, params=None):
         headers = {}
