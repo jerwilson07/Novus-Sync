@@ -18,7 +18,7 @@ class EnrollmentInteractionTests(unittest.IsolatedAsyncioTestCase):
         evidence=AsyncMock(return_value=(group,[(42,"Vecs",1)],[],int(time.time())))
         async def redeem(raw,sig,*,actor_id):
             self.assertEqual(verify(b"x"*32,raw,sig,actor_id=actor_id)["wom_id"],1)
-            return {"webhook_url":"https://example.com/dink/"+ "x"*43}
+            return {"webhook_url":"https://example.com/dink?token="+ "x"*43}
         return interaction,evidence,AsyncMock(side_effect=redeem)
 
     async def test_private_enrollment_and_pilot_gate(self):
@@ -30,7 +30,7 @@ class EnrollmentInteractionTests(unittest.IsolatedAsyncioTestCase):
         interaction.followup.send.assert_awaited_once()
         self.assertTrue(interaction.followup.send.call_args.kwargs["ephemeral"])
         self.assertTrue(interaction.followup.send.call_args.kwargs["suppress_embeds"])
-        self.assertIn("https://example.com/dink/",interaction.followup.send.call_args.args[0])
+        self.assertIn("https://example.com/dink?token=",interaction.followup.send.call_args.args[0])
         interaction,evidence,redeem=self.setup_case()
         kwargs.update(pilot_users=set(),load_evidence=evidence,redeem=redeem)
         self.assertFalse(await enroll(interaction,**kwargs))
