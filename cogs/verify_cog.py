@@ -412,6 +412,7 @@ class VerifyCog(commands.Cog):
         welcome_title="Welcome to Novus!"
         welcome_text="Before getting started, please review our <#1532827531487477800>.\n\nOnce you\'ve reviewed the rules, select **Verify Your RSN** below to get started."
         verify_title="RSN Verification"
+        verify_text="Select **Verify Your RSN** below and enter the OSRS username of the account you intend to join Novus with.\n\n**Single Account**\n`Minor Mohi`\n\n**Multiple Accounts**\n`Minor Mohi | Echo Mohi`\n\nSeparate multiple accounts using `|` or `/`.\n\n🟡 **List your primary clan account first. Only include additional accounts you intend to have in Novus.**\n\nYour Discord nickname will automatically update, and you'll receive the **Verified** role.\n\nAlternatively, use </rsn:1575000836361162773>."
         invite_title="Share our server with your friends!"
         invite_text="`https://discord.gg/novusosrs`"
         artwork_names=("novus-animated-banner.gif","novus-rsn-verification.")
@@ -421,6 +422,7 @@ class VerifyCog(commands.Cog):
                       or fresh.embeds[1].title!=welcome_title
                       or fresh.embeds[1].description!=welcome_text
                       or fresh.embeds[2].title!=verify_title
+                      or fresh.embeds[2].description!=verify_text
                       or fresh.embeds[3].title!=invite_title
                       or fresh.embeds[3].description!=invite_text)
         if copy_changed or exposed:
@@ -470,6 +472,7 @@ class VerifyCog(commands.Cog):
             embeds[1].title=welcome_title
             embeds[1].description=welcome_text
             embeds[2].title=verify_title
+            embeds[2].description=verify_text
             invite=discord.Embed(title=invite_title,description=invite_text,color=0x00A8E1)
             await fresh.edit(embeds=[*embeds,invite],attachments=files,view=VerifyView(self),
                              allowed_mentions=discord.AllowedMentions.none())
