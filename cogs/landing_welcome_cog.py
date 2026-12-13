@@ -52,27 +52,24 @@ def render_card(icon_bytes, display_name, member_count, avatar_bytes=None):
         d.line((0, y, w, y), fill=(int(16-7*t), int(25-12*t), int(39-20*t)))
     d.rounded_rectangle((12, 12, w-13, h-13), radius=28, outline=GOLD, width=2)
     d.line((350, 70, 350, 410), fill="#675739", width=2)
-    # The original Discord asset is fitted inside a circular mask.
+    # Preserve the original seasonal artwork in a softly rounded square.
     with Image.open(io.BytesIO(icon_bytes)) as source:
         icon = ImageOps.fit(source.convert("RGBA"), (256, 256), method=Image.Resampling.LANCZOS)
     mask = Image.new("L", icon.size, 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, 255, 255), radius=20, fill=255)
     im.paste(icon, (47, 112), mask)
-    # Equal top/bottom margins and one aligned text column.
-    center = 785
-    d.text((center, 111), "WELCOME", font=font("DejaVuSerif.ttf", 51),
+    # Center the entire identity row (avatar + measured name + fixed gap)
+    # on the same axis as the heading, rule, count, and bottom accent.
+    left, right = 400, 1138
+    center = (left + right) // 2
+    heading_y, identity_y, count_y = 96, 240, 384
+    d.text((center, heading_y), "WELCOME", font=font("DejaVuSerif.ttf", 51),
            fill=GOLD, anchor="mm")
-    d.line((447, 163, 1123, 163), fill="#28566C", width=2)
-    if avatar_bytes is not None:
-        with Image.open(io.BytesIO(avatar_bytes)) as source:
-            avatar = ImageOps.fit(source.convert("RGBA"), (144, 144), method=Image.Resampling.LANCZOS)
-        avatar_mask = Image.new("L", avatar.size, 0)
-        ImageDraw.Draw(avatar_mask).ellipse((0, 0, 143, 143), fill=255)
-        d.ellipse((400, 169, 554, 323), outline=CYAN, width=3)
-        im.paste(avatar, (405, 174), avatar_mask)
+    d.line((left, 150, right, 150), fill="#28566C", width=2)
     name = " ".join(str(display_name).split()) or "New member"
-    name_center = 850 if avatar_bytes is not None else center
-    name_width = 530 if avatar_bytes is not None else 640
+    avatar_size, gap = 144, 32
+    avatar_space = avatar_size + gap if avatar_bytes is not None else 0
+    name_width = right - left - avatar_space
     size = 68
     name_font = font("DejaVuSans-Bold.ttf", size)
     while d.textlength(name, font=name_font) > name_width and size > 30:
@@ -80,11 +77,22 @@ def render_card(icon_bytes, display_name, member_count, avatar_bytes=None):
         name_font = font("DejaVuSans-Bold.ttf", size)
     while d.textlength(name, font=name_font) > name_width and len(name) > 1:
         name = name[:-2].rstrip() + "…" if not name.endswith("…") else name[:-2] + "…"
-    d.text((name_center, 245), name, font=name_font, fill="#F0F5FA", anchor="mm")
+    text_width = d.textlength(name, font=name_font)
+    group_left = round(center - (text_width + avatar_space) / 2)
+    if avatar_bytes is not None:
+        with Image.open(io.BytesIO(avatar_bytes)) as source:
+            avatar = ImageOps.fit(source.convert("RGBA"), (avatar_size, avatar_size), method=Image.Resampling.LANCZOS)
+        avatar_mask = Image.new("L", avatar.size, 0)
+        ImageDraw.Draw(avatar_mask).ellipse((0, 0, avatar_size-1, avatar_size-1), fill=255)
+        top = identity_y - avatar_size // 2
+        d.ellipse((group_left-5, top-5, group_left+avatar_size+4, top+avatar_size+4), outline=CYAN, width=3)
+        im.paste(avatar, (group_left, top), avatar_mask)
+    d.text((group_left + avatar_space + text_width / 2, identity_y), name,
+           font=name_font, fill="#F0F5FA", anchor="mm")
     label = f"SERVER MEMBER #{member_count:,}" if isinstance(member_count, int) else "NEW SERVER MEMBER"
-    d.text((center, 363), label, font=font("DejaVuSans.ttf", 30),
+    d.text((center, count_y), label, font=font("DejaVuSans.ttf", 30),
            fill="#A8B9CA", anchor="mm")
-    d.line((723, 408, 847, 408), fill=CYAN, width=3)
+    d.line((center-62, 428, center+62, 428), fill=CYAN, width=3)
     out = io.BytesIO()
     im.resize((600, 240), Image.Resampling.LANCZOS).save(out, format="PNG", optimize=True)
     out.seek(0)
@@ -139,7 +147,7 @@ class LandingWelcome(commands.Cog):
             avatar = await member.display_avatar.with_format("png").with_size(256).read()
             card = await asyncio.to_thread(render_card, icon, name or member.display_name, channel.guild.member_count, avatar)
             seq = reserve(key, scope)
-            filename = "novus-welcome-v3.png"
+            filename = "novus-welcome-v4.png"
             if seq is None:
                 if scope != "preview":
                     return
