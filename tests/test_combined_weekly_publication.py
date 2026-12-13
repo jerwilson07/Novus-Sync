@@ -84,3 +84,38 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         await self.publish()
         self.guild.create_scheduled_event.assert_awaited_once()
         self.channel.send.assert_not_awaited()
+
+    async def test_late_restart_recovers_verified_pair_without_new_sends(self):
+        await self.publish()
+        start,_=w.next_competition_window(w.parse_time(self.rows[0]["end_at"]))
+        self.now=start+dt.timedelta(minutes=15)
+        with w.sqlite3.connect(w.DB) as conn:
+            conn.execute("DELETE FROM weekly_publication")
+        await self.publish()
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+        with w.sqlite3.connect(w.DB) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM weekly_publication WHERE object_id IS NOT NULL").fetchone()[0],4)
+
+    async def test_late_restart_never_creates_missing_event_or_announcement(self):
+        start,_=w.next_competition_window(w.parse_time(self.rows[0]["end_at"]))
+        self.now=start+dt.timedelta(minutes=15)
+        await self.publish()
+        self.guild.create_scheduled_event.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+        self.now=start-dt.timedelta(hours=1)
+        self.channel.send.side_effect=RuntimeError("uncertain send")
+        with self.assertRaises(RuntimeError):
+            await self.publish()
+        self.now=start+dt.timedelta(minutes=15)
+        await self.publish()
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+
+    async def test_foreign_event_with_matching_links_is_not_adopted(self):
+        await self.publish()
+        self.events[0].creator_id=999
+        with self.assertRaises(ValueError):
+            await self.publish()
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
