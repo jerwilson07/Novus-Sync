@@ -56,7 +56,7 @@ def attach_pilot(bot, app, env):
     """Register only when explicitly enabled; caller owns app and command lifecycle."""
     if env.get("DINK_PILOT_ENABLED")!="true":
         return None
-    from discord import Object, app_commands
+    from discord import Interaction, Object, app_commands
     from dink_membership_server import make_registry_app
     from dink_membership_protocol import PATH
     from dink_enrollment_client import enrollment_client
@@ -91,7 +91,7 @@ def attach_pilot(bot, app, env):
         raise ValueError("Dink pilot command already registered")
     @app_commands.command(name="dinksetup",description="Private Novus Dink pilot setup")
     @app_commands.describe(rotate="Explicitly replace a lost or exposed setup URL")
-    async def setup(interaction: __import__("discord").Interaction, rotate:bool=False):
+    async def setup(interaction: Interaction, rotate:bool=False):
         await enroll(interaction,account=account,rotate=rotate,pilot_users={actor},
             load_evidence=load,redeem=redeem,key=enrollment_key)
     app.router.add_post(PATH,route.handler)
