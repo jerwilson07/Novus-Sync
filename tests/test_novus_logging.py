@@ -96,13 +96,16 @@ if __name__ == "__main__":
 
 class CanonicalStatusTests(unittest.TestCase):
     def test_shared_novus_status_symbols(self):
-        from novus_logging import check, replace_status_marks, STATUS_X, STATUS_WARNING
+        from novus_logging import check, replace_status_marks, STATUS_X, STATUS_WARNING, STATUS_INCOMPLETE, STATUS_PENDING
         self.assertEqual(check(), "<a:neoncheck:1575270636455076010>")
         self.assertEqual(STATUS_X, "❌")
-        self.assertEqual(STATUS_WARNING, "⚠️")
-        canonical = "<a:neoncheck:1575270636455076010> ❌ ⚠️"
+        self.assertEqual(STATUS_WARNING, "🟡")
+        self.assertEqual(STATUS_INCOMPLETE, "✖️")
+        self.assertEqual(STATUS_PENDING, "⏳")
+        canonical = "<a:neoncheck:1575270636455076010> ✖️ 🟡"
         self.assertEqual(replace_status_marks("✅ ✖️ :warning:"), canonical)
         self.assertEqual(replace_status_marks(canonical), canonical)
+        self.assertEqual(replace_status_marks("✖️ ❌ ⚠️ :hourglass_flowing_sand:"), "✖️ ❌ 🟡 ⏳")
 
 
 class HistoricalComponentBrandingTests(unittest.TestCase):
@@ -115,7 +118,7 @@ class HistoricalComponentBrandingTests(unittest.TestCase):
         ]}]}
         revised=status_history_parts(original)
         children=revised["components"][0]["components"]
-        self.assertEqual(children[0]["content"],check()+" Complete ❌ Closed")
+        self.assertEqual(children[0]["content"],check()+" Complete ✖️ Closed")
         self.assertEqual(children[1]["components"][0]["custom_id"],"legacy✅")
         self.assertEqual(children[1]["components"][0]["emoji"]["id"],"1575270636455076010")
         self.assertEqual(children[1]["components"][1],original["components"][0]["components"][1]["components"][1])
