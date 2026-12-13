@@ -8,13 +8,13 @@ import sys
 
 import discord
 from discord import app_commands
+from novus_roles import GUILD_ID as _NOVUS_GUILD, NOVUS_CHECK, STAFF_IDS as _CANONICAL_STAFF_IDS
 
 
 _URL_QUERY = re.compile(r"""(https?://[^\s"'<>?]+)\?[^\s"'<>]*""")
-_SECRET_NAMES = ("DISCORD_TOKEN", "DISCORD_BOT_TOKEN", "WOM_API_KEY", "DATABASE_URL")
+_SECRET_NAMES = ("DISCORD_TOKEN", "DISCORD_BOT_TOKEN", "WOM_API_KEY", "DATABASE_URL",
+                 "WOM_GROUP_VERIFICATION_CODE")
 _TASKS = set()
-_ALERT_COOLDOWN = {}
-_ALERT_WINDOW = 3600
 
 
 def _redact(value):
@@ -134,13 +134,11 @@ def start_logged_task(coro, *, name):
 
 # Shared Novus UI policy. Use the pinned Novus animated status emoji.
 _UI_CLIENT = None
-_NOVUS_GUILD = 1532817291048124466
 
 def bind_novus_ui(client):
     global _UI_CLIENT
     _UI_CLIENT = client
 
-NOVUS_CHECK = "<a:neoncheck:1575270636455076010>"
 STATUS_X = "❌"
 STATUS_INCOMPLETE = "✖️"
 STATUS_ATTENTION = "🟡"
@@ -179,8 +177,7 @@ class NovusNoticeModal(LoggedModal):
 
 
 # Founder, Council, Moderator and Trial Moderator roles in Novus.
-_NOTICE_STAFF_IDS = frozenset((1532829195657285843, 1532830356875513906,
-                              1532830960062693396, 1533587986204069908))
+_NOTICE_STAFF_IDS = _CANONICAL_STAFF_IDS
 
 
 def _brief_staff_command_notice(interaction, content):
