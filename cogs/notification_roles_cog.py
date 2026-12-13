@@ -1,6 +1,7 @@
 """Native self-service notification roles. Only export-confirmed opt-in IDs."""
 import asyncio
 import logging
+import uuid
 import discord
 from discord.ext import commands
 from novus_roles import GUILD_ID, ROLE_IDS, STAFF_IDS
@@ -48,8 +49,7 @@ def role_map(guild, key):
         role = guild.get_role(rid)
         if (role is None or role.managed or role.name != label or guild.me is None
             or not guild.me.guild_permissions.manage_roles or role >= guild.me.top_role
-            or role.permissions.administrator or role.permissions.manage_roles
-            or role.permissions.manage_guild):
+            or role.permissions.value != 0):
             raise ValueError("Notification role configuration unavailable")
         result[rid] = role
     return result
@@ -161,49 +161,236 @@ class PublicView(discord.ui.View):
         except (ValueError,discord.HTTPException):
             await i.response.send_message("Notification selection is currently unavailable.",ephemeral=True)
 
+TITLE = "✦ Notification Preferences"
+PREFIX = "novus:notification:v2:"
+PREFS = PREFIX+"preferences"
+ALL_IDS = frozenset(row[1] for _,_,rows in GROUPS.values() for row in rows)
+GROUP_LABELS = {"raids":"Raids", "pvm":"PvM", "community":"Community"}
+# Keep related raid modes adjacent, with short rows suitable for mobile.
+ROW_SIZES = {"raids":(2,2,3), "pvm":(3,3,2), "community":(2,)}
+
+def all_roles(guild):
+    return {rid:role for key in GROUPS for rid,role in role_map(guild,key).items()}
+
+def nested_ids(parts):
+    for part in parts:
+        cid=getattr(part,"custom_id",None)
+        if cid:
+            yield cid
+        yield from nested_ids(getattr(part,"children",()) or ())
+
+def is_unified_panel(message,bot_id):
+    if message.author.id!=bot_id or getattr(message,"webhook_id",None) or message.embeds:
+        return False
+    ids=list(nested_ids(message.components))
+    expected={PREFIX+str(rid) for rid in ALL_IDS}|{PREFS}
+    return len(ids)==len(expected) and set(ids)==expected and any(
+        (getattr(child,"content","") or "").split("\n",1)[0]=="## "+TITLE
+        for part in message.components for child in getattr(part,"children",()))
+
+def current_emoji(guild,name,eid):
+    if eid is None:
+        return name
+    emoji=emoji_for(guild,name,eid)
+    if emoji:
+        return emoji
+    # A replacement upload may change the ID, but not the emoji name.
+    matches=[e for e in guild.emojis if e.available and e.name.casefold()==name.casefold()]
+    return matches[0] if len(matches)==1 else None
+
+class NotificationPanel(discord.ui.LayoutView):
+    def __init__(self,cog,guild,*,member=None):
+        private=member is not None
+        super().__init__(timeout=180 if private else None)
+        self.cog=cog
+        self.member_id=member.id if private else None
+        active={r.id for r in member.roles}&ALL_IDS if private else set()
+        prefix=PREFIX+("private:"+uuid.uuid4().hex[:12]+":" if private else "")
+        box=discord.ui.Container(accent_colour=CYAN)
+        box.add_item(discord.ui.TextDisplay(
+            "## "+("✦ My Preferences" if private else TITLE)+"\n"+
+            (f"**{len(active)}/{len(ALL_IDS)} enabled** · Green = enabled" if private else
+             f"Find teammates in <#{LFG}> and stay connected in <#{EVENTS}>.")))
+        for key,(_,_,rows) in GROUPS.items():
+            box.add_item(discord.ui.Separator())
+            box.add_item(discord.ui.TextDisplay("**"+GROUP_LABELS[key]+"**"))
+            pos=0
+            for count in ROW_SIZES[key]:
+                row=discord.ui.ActionRow()
+                for label,rid,name,eid in rows[pos:pos+count]:
+                    button=discord.ui.Button(label=label,emoji=current_emoji(guild,name,eid),
+                        style=discord.ButtonStyle.success if rid in active else discord.ButtonStyle.secondary,
+                        custom_id=prefix+str(rid))
+                    async def toggle(i,target=rid):
+                        await self.change(i,target)
+                    button.callback=toggle
+                    row.add_item(button)
+                box.add_item(row)
+                pos+=count
+        box.add_item(discord.ui.Separator())
+        row=discord.ui.ActionRow()
+        if private:
+            for label,target in (("Enable all","enable"),("Disable all","disable")):
+                button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary,
+                    custom_id=prefix+target)
+                async def bulk(i,action=target):
+                    await self.change(i,action)
+                button.callback=bulk
+                row.add_item(button)
+        else:
+            button=discord.ui.Button(label="My Preferences",emoji="⚙️",
+                style=discord.ButtonStyle.secondary,custom_id=PREFS)
+            button.callback=self.open
+            row.add_item(button)
+        box.add_item(row)
+        box.add_item(discord.ui.TextDisplay("-# Select an activity to toggle its notifications."))
+        self.add_item(box)
+        if self.total_children_count>40:
+            raise ValueError("Notification panel exceeds Discord component limit")
+
+    def valid(self,i):
+        return (i.guild_id==GUILD_ID and i.channel_id==CHANNEL and
+                (self.member_id is None or i.user.id==self.member_id))
+
+    async def open(self,i):
+        if not self.valid(i):
+            return await i.response.send_message("Use the Assign Roles channel.",ephemeral=True)
+        await i.response.defer(ephemeral=True,thinking=True)
+        try:
+            member=await i.guild.fetch_member(i.user.id)
+            if not allowed(member):
+                raise ValueError("Membership required")
+            all_roles(i.guild)
+            await i.edit_original_response(view=NotificationPanel(self.cog,i.guild,member=member))
+        except Exception:
+            log.exception("Notification preferences unavailable")
+            await i.edit_original_response(content="Notification preferences are currently unavailable.")
+
+    async def change(self,i,target):
+        if not self.valid(i) or (target in ("enable","disable") and self.member_id is None):
+            return await i.response.send_message("This control is not available to you.",ephemeral=True)
+        private=self.member_id is not None
+        await i.response.defer(ephemeral=not private,thinking=not private)
+        try:
+            member,changed=await self.cog.change_roles(i,target)
+            if private:
+                await i.edit_original_response(view=NotificationPanel(self.cog,i.guild,member=member))
+                self.stop()
+            else:
+                await i.edit_original_response(content=changed)
+        except Exception:
+            log.exception("Notification preference change incomplete")
+            if private:
+                await i.followup.send("Could not verify the change. Reopen My Preferences to check your roles.",ephemeral=True)
+            else:
+                await i.edit_original_response(content="Could not verify the change. Check My Preferences.")
+
 class NotificationRoles(commands.Cog):
     def __init__(self,bot):
         self.bot=bot
         self.lock=asyncio.Lock()
         self.publish_lock=asyncio.Lock()
+        self.views=[]
     async def cog_load(self):
+        # Legacy buttons remain functional until their verified replacement is posted.
         for key in GROUPS:
-            self.bot.add_view(PublicView(self,key))
+            view=PublicView(self,key)
+            self.bot.add_view(view)
+            self.views.append(view)
+
+    def cog_unload(self):
+        for view in self.views:
+            view.stop()
+
+    async def change_roles(self,i,target):
+        if i.guild_id!=GUILD_ID or i.channel_id!=CHANNEL:
+            raise ValueError("Wrong destination")
+        if target not in ("enable","disable") and target not in ALL_IDS:
+            raise ValueError("Unknown role")
+        async with self.lock:
+            event_cog=self.bot.get_cog("EventSubscriptions")
+            if event_cog is None:
+                raise ValueError("Event preference service unavailable")
+            async with event_cog.lock:
+                fresh=await i.guild.fetch_member(i.user.id)
+                if not allowed(fresh):
+                    raise ValueError("Membership required")
+                roles=all_roles(i.guild)
+                current={r.id for r in fresh.roles}&ALL_IDS
+                if target=="enable":
+                    selected=set(ALL_IDS)
+                elif target=="disable":
+                    selected=set()
+                else:
+                    selected=current^{target}
+                add,remove=delta(current,selected,roles)
+                # Only targeted allowlisted roles are mutated; never replace full member roles.
+                if add:
+                    await fresh.add_roles(*(roles[r] for r in sorted(add)),reason="Novus notification preferences")
+                if remove:
+                    await fresh.remove_roles(*(roles[r] for r in sorted(remove)),reason="Novus notification preferences")
+                confirmed=await i.guild.fetch_member(fresh.id)
+                if {r.id for r in confirmed.roles}&ALL_IDS != selected:
+                    raise ValueError("Role readback mismatch")
+                if target in ("enable","disable",defaults.EVENTS_ROLE_ID):
+                    defaults.record(fresh.id,"user-enabled" if defaults.EVENTS_ROLE_ID in selected else "user-disabled")
+                message=(f"**{roles[target].name}** notifications "+("enabled." if target in selected else "disabled.")
+                    if target in ALL_IDS else "All notification roles "+("enabled." if selected else "disabled."))
+                return confirmed,message
+
+    async def publish(self,guild):
+        channel=await guild.fetch_channel(CHANNEL)
+        if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID or channel.id!=CHANNEL:
+            raise ValueError("Notification panel destination mismatch")
+        all_roles(guild)
+        perms=channel.permissions_for(guild.me)
+        if not all(getattr(perms,p,False) for p in ("view_channel","read_message_history","send_messages")):
+            raise ValueError("Notification panel permissions unavailable")
+        # Scan exact bot-owned identities; never touch MEE6 or member messages.
+        found=[]
+        legacy=[]
+        async for msg in channel.history(limit=None):
+            if is_unified_panel(msg,self.bot.user.id):
+                found.append(msg)
+            elif any(is_native_panel(msg,self.bot.user.id,key) for key in GROUPS):
+                legacy.append(msg)
+        if len(found)>1:
+            raise ValueError("Duplicate unified panels; staff review required")
+        if not self._unified_registered:
+            view=NotificationPanel(self,guild)
+            self.bot.add_view(view)
+            self.views.append(view)
+            self._unified_registered=True
+        else:
+            view=NotificationPanel(self,guild)
+        if found:
+            confirmed=found[0]
+        else:
+            sent=await channel.send(view=view,silent=True,allowed_mentions=discord.AllowedMentions.none())
+            confirmed=await channel.fetch_message(sent.id)
+            if not is_unified_panel(confirmed,self.bot.user.id):
+                raise ValueError("Unified panel readback failed; existing panels retained")
+        log.info("Unified Novus notification panel verified channel=%s message=%s",CHANNEL,confirmed.id)
+        for old in legacy:
+            try:
+                latest=await channel.fetch_message(old.id)
+                if any(is_native_panel(latest,self.bot.user.id,key) for key in GROUPS):
+                    await latest.delete()
+            except discord.NotFound:
+                continue
+        log.info("Unified notification panel migration complete; old native panels=%s",len(legacy))
 
     @commands.Cog.listener()
     async def on_ready(self):
         async with self.publish_lock:
             try:
                 guild=self.bot.get_guild(GUILD_ID)
-                if guild is None:
-                    return
-                channel=await guild.fetch_channel(CHANNEL)
-                if not isinstance(channel,discord.TextChannel) or channel.guild.id != GUILD_ID or channel.id != CHANNEL:
-                    raise ValueError("Notification panel destination mismatch")
-                for key in GROUPS:
-                    role_map(guild,key)
-                perms=channel.permissions_for(guild.me)
-                if not all(getattr(perms,p,False) for p in ("view_channel","read_message_history","send_messages","embed_links")):
-                    raise ValueError("Notification panel permissions unavailable")
-                # Never delete or edit MEE6 messages. Recover existing native panels by identity.
-                found={}
-                async for msg in channel.history(limit=None):
-                    for key in GROUPS:
-                        if is_native_panel(msg,self.bot.user.id,key):
-                            if key in found:
-                                raise ValueError("Duplicate native panel; staff review required")
-                            found[key]=msg.id
-                for key in GROUPS:
-                    if key not in found:
-                        msg=await channel.send(embed=panel(key),view=PublicView(self,key),
-                            silent=True,allowed_mentions=discord.AllowedMentions.none())
-                        confirmed=await channel.fetch_message(msg.id)
-                        if not is_native_panel(confirmed,self.bot.user.id,key):
-                            raise ValueError("Panel readback failed")
-                        found[key]=msg.id
-                log.info("Novus notification role panels verified channel=%s ids=%s",CHANNEL,found)
+                if guild:
+                    await self.publish(guild)
             except Exception:
                 log.exception("Native notification role panel publication incomplete")
+
+    _unified_registered=False
 
 async def setup(bot):
     await bot.add_cog(NotificationRoles(bot))
