@@ -1410,6 +1410,20 @@ class WOMBot(
                 ", ".join(sorted(allowed_commands))
             )
 
+        # The pilot is guild scoped. Never replace unrelated guild commands.
+        pilot_guild=getattr(native_tickets,"dink_pilot_guild",None)
+        if pilot_guild:
+            try:
+                existing=await self.tree.fetch_commands(guild=pilot_guild)
+                local=self.tree.get_commands(guild=pilot_guild)
+                if {c.name for c in existing}<={"dinksetup"} and {c.name for c in local}=={"dinksetup"}:
+                    await self.tree.sync(guild=pilot_guild)
+                    logger.info("Dink private pilot command registered")
+                else:
+                    logger.warning("Dink pilot guild command sync withheld: unrelated commands present")
+            except Exception as exc:
+                logger.warning("Dink pilot command sync withheld: %s",type(exc).__name__)
+
         # Start CLI loop only in an interactive terminal.
         if sys.stdin.isatty():
             start_logged_task(self.cli_loop(), name="sync-local-cli")
