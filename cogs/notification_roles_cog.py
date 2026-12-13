@@ -69,10 +69,12 @@ def is_native_panel(message, bot_id, key):
         and {getattr(child,"custom_id",None) for row in message.components for child in row.children} == {custom_id(key)})
 
 def panel(key):
-    title, description, _ = GROUPS[key]
-    destination = f"See <#{LFG}> for groups." if key != "community" else f"See <#{EVENTS}> for upcoming activities."
+    title, description, rows = GROUPS[key]
+    destination = f"<#{LFG}>" if key != "community" else f"<#{EVENTS}>"
+    labels = [f"{f'<:{name}:{eid}>' if eid else name} {label}" for label, _, name, eid in rows]
+    lines = ["  ·  ".join(labels[i:i+2]) for i in range(0,len(labels),2)]
     return discord.Embed(title="✦ "+title, color=CYAN,
-        description=description+"\n\n"+destination+"\nManage your selections below.")
+        description=description+"\n\n"+"\n".join(lines)+"\n\n"+destination)
 
 def emoji_for(guild, name, eid):
     if eid is None:
@@ -97,30 +99,33 @@ class PrivateSelect(discord.ui.Select):
         await i.response.defer(ephemeral=True,thinking=True)
         try:
             async with self.cog.lock:
-                fresh=await i.guild.fetch_member(i.user.id)
-                if not allowed(fresh):
-                    raise ValueError("Membership required")
-                roles=role_map(i.guild,self.key)
-                current={r.id for r in fresh.roles}
-                if current & set(roles) != self.initial:
-                    return await i.followup.send("Your roles changed. Open the menu again.",ephemeral=True)
-                selected={int(value) for value in self.values}
-                add,remove=delta(current,selected,roles)
                 event_cog=self.cog.bot.get_cog("EventSubscriptions")
-                if self.key=="community" and event_cog is None:
-                    raise ValueError("Event preference service unavailable")
-                # Serialize with one-time default grants; persist the explicit choice.
                 if self.key=="community":
+                    if event_cog is None:
+                        raise ValueError("Event preference service unavailable")
                     async with event_cog.lock:
-                        await self.apply(i,fresh,roles,add,remove,selected)
-                        defaults.record(fresh.id,"user-enabled" if defaults.EVENTS_ROLE_ID in selected else "user-disabled")
+                        await self.update_roles(i,save_events=True)
                 else:
-                    await self.apply(i,fresh,roles,add,remove,selected)
+                    await self.update_roles(i)
             await i.followup.send("Your notification roles are updated.",ephemeral=True)
             self.view.stop()
         except (ValueError,discord.HTTPException):
             log.exception("Notification preference update incomplete")
             await i.followup.send("Could not verify all changes. Reopen the menu to check your current roles.",ephemeral=True)
+
+    async def update_roles(self,i,save_events=False):
+        fresh=await i.guild.fetch_member(i.user.id)
+        if not allowed(fresh):
+            raise ValueError("Membership required")
+        roles=role_map(i.guild,self.key)
+        current={r.id for r in fresh.roles}
+        if current & set(roles) != self.initial:
+            raise ValueError("Roles changed since menu opened")
+        selected={int(value) for value in self.values}
+        add,remove=delta(current,selected,roles)
+        await self.apply(i,fresh,roles,add,remove,selected)
+        if save_events:
+            defaults.record(fresh.id,"user-enabled" if defaults.EVENTS_ROLE_ID in selected else "user-disabled")
 
     async def apply(self,i,member,roles,add,remove,selected):
         if add:
