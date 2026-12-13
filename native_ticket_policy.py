@@ -279,3 +279,23 @@ MEMBERSHIP_TRIAL_PATHWAYS = (
     "• **Raid Trial:** Up to 2 weeks to obtain 3 unique member vouches."
 )
 MEMBERSHIP_COMPLETE_PROMPT = "Select **Complete Application** below to submit your details and gear screenshots."
+
+
+def format_membership_requirements(guild):
+    """Keep eligibility wording shared; substitute the guild's reward icons."""
+    emojis = {
+        re.sub(r"[^a-z0-9]", "", emoji.name.lower()): str(emoji)
+        for emoji in (getattr(guild, "emojis", ()) or ())
+        if getattr(emoji, "available", True)
+    }
+    infernal = next((emojis[key] for key in ("infernalcape", "infernal", "infernocape", "inferno") if key in emojis), "Infernal Cape")
+    quiver = next((emojis[key] for key in ("dizanasquiver", "dizanaquiver", "quiver", "colosseumquiver") if key in emojis), "Dizana's Quiver")
+    requirements = (MEMBERSHIP_REQUIREMENTS
+                    .replace("Infernal Cape", infernal)
+                    .replace("Dizana's Quiver", quiver))
+    raid_icons = " ".join(RAID_ICONS[k] for k in ("cox", "tob", "toa", "tfa"))
+    return MEMBERSHIP_REQUIREMENTS_INTRO + "\n\n" + "\n\n".join(f"{line} {raid_icons}" for line in requirements.splitlines())
+
+
+def format_membership_trial_pathways():
+    return MEMBERSHIP_TRIAL_PATHWAYS.replace("\n•", "\n\n•")
