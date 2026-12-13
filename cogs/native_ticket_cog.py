@@ -845,8 +845,11 @@ class NativeTicketCog(commands.Cog):
                         raise ValueError("Saved public panel identity mismatch")
                     current=message.embeds[0]
                     desired=public_panel_embed(panel,guild,current.image.url,config)
+                    refresh_application_button = panel=="application" and any(
+                        str(getattr(c,"emoji",""))=="📋" for row in message.components for c in row.children
+                        if getattr(c,"custom_id",None)=="novus:ticket:v1:application")
                     remove_application_art = panel=="application" and (current.image.url or message.attachments)
-                    if not remove_application_art and (current.title,current.description,current.colour,current.thumbnail.url)==(desired.title,desired.description,desired.colour,desired.thumbnail.url):
+                    if not remove_application_art and not refresh_application_button and (current.title,current.description,current.colour,current.thumbnail.url)==(desired.title,desired.description,desired.colour,desired.thumbnail.url):
                         results[panel]="unchanged"
                         continue
                     current.title=desired.title
@@ -863,11 +866,20 @@ class NativeTicketCog(commands.Cog):
                         artwork=await asyncio.to_thread(panel_artwork,panel)
                         current.set_image(url="attachment://"+PANEL_ARTWORK[panel][0])
                         kwargs["attachments"]=[panel_artwork_file(panel,artwork)]
+                    if refresh_application_button:
+                        view=PanelView(self,"application")
+                        kwargs["view"]=view
                     await message.edit(embed=current,allowed_mentions=NO_MENTIONS,**kwargs)
                     verified=await channel.fetch_message(message_id)
                     if (not matches(verified) or verified.embeds[0].title!=desired.title
                             or verified.embeds[0].description!=desired.description or verified.embeds[0].colour!=desired.colour):
                         raise ValueError("Public panel refresh readback mismatch")
+                    if refresh_application_button:
+                        if not any(str(getattr(c,"emoji",""))=="📝" for row in verified.components for c in row.children
+                                   if getattr(c,"custom_id",None)=="novus:ticket:v1:application"):
+                            raise ValueError("Application button icon readback mismatch")
+                        self.bot.add_view(view,message_id=message_id)
+                        self.views.append(view)
                     if panel=="application" and (verified.embeds[0].image.url or verified.attachments):
                         raise ValueError("Application artwork removal readback mismatch")
                     if artwork is not None:
@@ -878,6 +890,38 @@ class NativeTicketCog(commands.Cog):
                     results[panel]="not verified"
                     logger.exception("Native bound panel refresh withheld panel=%s",panel)
         return results
+
+    async def refresh_application_header_icons(self,guild):
+        """Update only verified open native application introductions, in place."""
+        if not self.production or not guild or guild.id!=GUILD_ID:
+            return
+        category=guild.get_channel(TYPES["application"].category_id)
+        if not isinstance(category,discord.CategoryChannel):
+            return
+        old_title="NOVUS | 📋 Membership Application"
+        for channel in category.text_channels:
+            record=await asyncio.to_thread(self.store.by_channel,channel.id)
+            if not record or record.kind!="application" or record.state!="open":
+                continue
+            if not await self.verified_owner(channel,"application"):
+                continue
+            async for msg in channel.history(limit=30,oldest_first=True):
+                if msg.author.id!=guild.me.id or msg.webhook_id:
+                    continue
+                if not any(getattr(c,"custom_id",None)=="novus:ticket:v1:archive" for row in msg.components for c in row.children):
+                    continue
+                if not any(e.title==old_title for e in msg.embeds):
+                    continue
+                embeds=[e.copy() for e in msg.embeds]
+                for embed in embeds:
+                    if embed.title==old_title:
+                        embed.title=intro_title("application")
+                await msg.edit(embeds=embeds,allowed_mentions=NO_MENTIONS)
+                fresh=await channel.fetch_message(msg.id)
+                if not any(e.title==intro_title("application") for e in fresh.embeds):
+                    raise ValueError("Application introduction icon readback mismatch")
+                logger.info("Native application introduction icon verified channel=%s message=%s",channel.id,msg.id)
+                break
 
     async def inventory_legacy_public_panels(self,guild):
         """Read-only inventory of possible superseded controls; never delete by label."""
@@ -1263,6 +1307,10 @@ class NativeTicketCog(commands.Cog):
         except Exception:
             logger.exception("Native join batch withheld")
         await self.refresh_bound_public_panels(self.bot.get_guild(GUILD_ID))
+        try:
+            await self.refresh_application_header_icons(self.bot.get_guild(GUILD_ID))
+        except Exception:
+            logger.exception("Native application introduction icon refresh withheld")
         try:
             await self.inventory_legacy_public_panels(self.bot.get_guild(GUILD_ID))
         except Exception:
