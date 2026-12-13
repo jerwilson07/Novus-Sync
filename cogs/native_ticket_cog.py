@@ -367,18 +367,16 @@ class StandardInfoView(discord.ui.View):
                 or not interaction.message or interaction.message.id!=self.cog.standard_message_id
                 or interaction.message.author.id!=self.cog.bot.user.id):
             return await interaction.response.send_message("This panel is unavailable.",ephemeral=True)
-        from native_ticket_policy import MEMBERSHIP_REQUIREMENTS,MEMBERSHIP_TRIAL_PATHWAYS,RAID_ICONS,MEMBERSHIP_REQUIREMENTS_INTRO
+        from native_ticket_policy import format_membership_requirements,format_membership_trial_pathways
         guild=interaction.guild
         def icon(name):
             matches=[e for e in guild.emojis if e.name.casefold()==name.casefold()]
             return (str(matches[0])+" ") if len(matches)==1 else ""
         filename=None
         if kind=="requirements":
-            raid_icons=" ".join(RAID_ICONS[k] for k in ("cox","tob","toa","tfa"))
-            lines=MEMBERSHIP_REQUIREMENTS.splitlines()
-            text=MEMBERSHIP_REQUIREMENTS_INTRO+"\n\n"+"\n".join(line+" "+raid_icons for line in lines)
+            text=format_membership_requirements(guild)
             embed=discord.Embed(title="NOVUS | Membership Requirements",color=CYAN,
-                description=text+"\n\n**Trial Membership Pathways**\n"+MEMBERSHIP_TRIAL_PATHWAYS+
+                description=text+"\n\n**Trial Membership Pathways**\n"+format_membership_trial_pathways()+
                 "\n\nUse `!trial` for more information.")
             filename="reqs.png"
         elif kind=="trials":
