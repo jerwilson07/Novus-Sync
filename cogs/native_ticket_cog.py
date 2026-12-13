@@ -57,8 +57,8 @@ PUBLIC_ARTWORK_ENV={
 # size; read back the same bytes from Discord after publication.
 CONFIRMED_ARTWORK_MESSAGES={"pvm-diary":1565518684263293022}
 PANEL_ARTWORK={
-    "application":("reqs.png",2701881,"a271995184353d0d7c962b8b3f9bb54fedc2a1f6"),
-    "pvm-diary":("pvm-diary.png",2244173,"73da65126439468eebc7f905cf6747046113cd2f"),
+    "application":("reqs.png",2898696,"3c77939267496d6bd1e6d74af9ef8f1aff09dc67"),
+    "pvm-diary":("pvm-diary.png",2181520,"8e1ed3c59771cd4359b31557c5a4f2b4a5adcee0"),
 }
 ARTWORK_ROOT=Path(__file__).resolve().parents[1]
 
@@ -126,11 +126,11 @@ async def fetch_embedded_artwork(url,limit):
             return bytes(chunks)
 
 
-async def verify_public_artwork(channel,message_id,panel,original,matches):
+async def verify_public_artwork(channel,message_id,panel,original,matches,*,delays=(0,1,2,4,8)):
     # Discord hides inline attachments from message.attachments. Verify the
     # original via the embed's trusted CDN reference in that case.
     reason="unknown"
-    for delay in (0,1,2,4,8):
+    for delay in delays:
         if delay:
             await asyncio.sleep(delay)
         message=await channel.fetch_message(message_id)
@@ -851,21 +851,30 @@ class NativeTicketCog(commands.Cog):
                         str(getattr(c,"emoji",""))=="📋" for row in message.components for c in row.children
                         if getattr(c,"custom_id",None)=="novus:ticket:v1:application")
                     remove_application_art = panel=="application" and (current.image.url or message.attachments)
+                    artwork=None
+                    if panel in PANEL_ARTWORK and panel!="application":
+                        artwork=await asyncio.to_thread(panel_artwork,panel)
                     if not remove_application_art and not refresh_application_button and (current.title,current.description,current.colour,current.thumbnail.url)==(desired.title,desired.description,desired.colour,desired.thumbnail.url):
-                        results[panel]="unchanged"
-                        continue
+                        if artwork is None:
+                            results[panel]="unchanged"
+                            continue
+                        try:
+                            await verify_public_artwork(channel,message_id,panel,artwork,matches,delays=(0,))
+                        except ValueError:
+                            logger.info("Native bound artwork needs refresh panel=%s message=%s",panel,message_id)
+                        else:
+                            results[panel]="unchanged"
+                            continue
                     current.title=desired.title
                     current.description=desired.description
                     current.colour=desired.colour
                     if desired.thumbnail.url:
                         current.set_thumbnail(url=desired.thumbnail.url)
                     kwargs={}
-                    artwork=None
                     if panel=="application":
                         current.set_image(url=None)
                         kwargs["attachments"]=[]
-                    elif panel in PANEL_ARTWORK:
-                        artwork=await asyncio.to_thread(panel_artwork,panel)
+                    elif artwork is not None:
                         current.set_image(url="attachment://"+PANEL_ARTWORK[panel][0])
                         kwargs["attachments"]=[panel_artwork_file(panel,artwork)]
                     if refresh_application_button:
