@@ -142,15 +142,19 @@ def bind_novus_ui(client):
 
 NOVUS_CHECK = "<a:neoncheck:1575270636455076010>"
 STATUS_X = "❌"
-STATUS_WARNING = "⚠️"
+STATUS_INCOMPLETE = "✖️"
+STATUS_ATTENTION = "🟡"
+STATUS_PENDING = "⏳"
+STATUS_WARNING = STATUS_ATTENTION  # compatibility for existing attention callers
 _LEGACY_CHECKS = ("✅", "✔️", "✔", "✓", ":white_check_mark:", ":heavy_check_mark:", "<:Check:1154902522008445078>", ":Check:")
 
 def replace_status_marks(value):
     for mark in _LEGACY_CHECKS:
         value = value.replace(mark, NOVUS_CHECK)
-    for mark in ("✖️", "✖", "✗", "✘", ":x:", ":heavy_multiplication_x:"):
-        value = value.replace(mark, STATUS_X)
-    return value.replace(":warning:", STATUS_WARNING)
+    # Keep neutral and rejection symbols distinct; never infer a red X\'s meaning.
+    value = value.replace(":heavy_multiplication_x:", STATUS_INCOMPLETE)
+    value = value.replace(":x:", STATUS_X)
+    return value.replace("⚠️", STATUS_ATTENTION).replace("⚠", STATUS_ATTENTION).replace(":warning:", STATUS_ATTENTION).replace(":yellow_circle:", STATUS_ATTENTION).replace(":hourglass_flowing_sand:", STATUS_PENDING)
 
 def check():
     return NOVUS_CHECK
@@ -181,21 +185,22 @@ _NOTICE_STAFF_IDS = frozenset((1532829195657285843, 1532830356875513906,
 
 def _brief_staff_command_notice(interaction, content):
     """Keep routine staff slash-command feedback unobtrusive."""
-    if (interaction.guild_id != _NOVUS_GUILD
-            or interaction.type != discord.InteractionType.application_command
+    if (getattr(interaction, "guild_id", None) != _NOVUS_GUILD
+            or getattr(interaction, "type", None) != discord.InteractionType.application_command
             or not isinstance(content, str) or not 0 < len(content) <= 300):
         return False
-    member = interaction.user
-    return (getattr(interaction.guild, "owner_id", None) == member.id
+    member = getattr(interaction, "user", None)
+    member_id = getattr(member, "id", None)
+    return member_id is not None and (getattr(getattr(interaction, "guild", None), "owner_id", None) == member_id
             or any(role.id in _NOTICE_STAFF_IDS for role in getattr(member, "roles", ())))
 
 
 async def try_notice_modal(interaction, content):
     """Use a modal for eligible initial responses; preserve normal delivery otherwise."""
     if (_brief_staff_command_notice(interaction, content)
-            or interaction.response.is_done()
-            or interaction.type not in (discord.InteractionType.application_command,
+            or getattr(interaction, "type", None) not in (discord.InteractionType.application_command,
                                         discord.InteractionType.component)
+            or interaction.response.is_done()
             or not hasattr(discord.ui, "TextDisplay")
             or not isinstance(content, str) or not 0 < len(content) <= 4000
             or re.search(r"https?://|attachment://", content)):
@@ -312,8 +317,8 @@ def status_component_fields(value):
         if (emoji.get("id") in (None,"1154902522008445078",1154902522008445078)
                 and name in (*_LEGACY_CHECKS,"Check")):
             out["emoji"]={"id":"1575270636455076010","name":"neoncheck","animated":True}
-        elif emoji.get("id") is None and name in ("✖️","✖","✗","✘"):
-            out["emoji"]={"id":None,"name":STATUS_X}
+        elif emoji.get("id") is None and name in ("⚠️","⚠"):
+            out["emoji"]={"id":None,"name":STATUS_ATTENTION}
     return out
 
 
