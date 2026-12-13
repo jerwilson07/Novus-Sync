@@ -374,6 +374,38 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result,{"general":"unchanged"})
         msg.edit.assert_awaited_once()
 
+    async def test_application_removes_only_large_art_and_preserves_button(self):
+        import asyncio
+        from types import SimpleNamespace as NS
+        from unittest.mock import AsyncMock
+        from cogs.native_ticket_cog import NativeTicketCog,public_panel_embed
+        cog=NativeTicketCog.__new__(NativeTicketCog)
+        cog.production=cog.public_enabled=True
+        cog.panel_lock=asyncio.Lock()
+        config=NS(revision=2,values={"branding.general_color":"#00A8E1",
+                                     "branding.diary_color":"#FF626A"})
+        cog.live_branding=AsyncMock(return_value=config)
+        cog.public_panels={"application":(panel_channel("application"),123)}
+        guild=NS(id=GUILD_ID,me=NS(id=42),icon=NS(url="https://example.com/logo.png"))
+        embed=public_panel_embed("application",guild,config=config)
+        embed.set_image(url="attachment://reqs.png")
+        controls=[NS(children=[NS(custom_id="novus:ticket:v1:application")])]
+        message=NS(author=NS(id=42),webhook_id=None,embeds=[embed],components=controls,attachments=[NS(filename="reqs.png")])
+        async def edit(**kwargs):
+            self.assertEqual(kwargs["attachments"],[])
+            self.assertNotIn("view",kwargs)
+            message.attachments=[]
+        message.edit=AsyncMock(side_effect=edit)
+        channel=NS(fetch_message=AsyncMock(return_value=message),send=AsyncMock())
+        guild.fetch_channel=AsyncMock(return_value=channel)
+        self.assertEqual(await cog.refresh_bound_public_panels(guild,only="application"),{"application":"verified"})
+        self.assertIsNone(embed.image.url)
+        self.assertEqual(embed.thumbnail.url,"https://example.com/logo.png")
+        self.assertEqual(message.components,controls)
+        self.assertEqual(await cog.refresh_bound_public_panels(guild,only="application"),{"application":"unchanged"})
+        message.edit.assert_awaited_once()
+        channel.send.assert_not_awaited()
+
     async def test_refresh_refuses_untrusted_message(self):
         import asyncio
         from types import SimpleNamespace
@@ -417,9 +449,13 @@ class RepositoryArtworkTests(unittest.TestCase):
         guild=SimpleNamespace(icon=None)
         for panel,(filename,_,_) in cog.PANEL_ARTWORK.items():
             url="attachment://"+filename
-            self.assertEqual(cog.public_panel_embed(panel,guild,url).image.url,url)
-            with self.assertRaises(ValueError):
-                cog.public_panel_embed(panel,guild,"attachment://other.png")
+            if panel=="application":
+                self.assertIsNone(cog.public_panel_embed(panel,guild,url).image.url)
+                self.assertIsNone(cog.public_panel_embed(panel,guild,"attachment://other.png").image.url)
+            else:
+                self.assertEqual(cog.public_panel_embed(panel,guild,url).image.url,url)
+                with self.assertRaises(ValueError):
+                    cog.public_panel_embed(panel,guild,"attachment://other.png")
 
     def test_uploaded_original_files(self):
         from cogs import native_ticket_cog as cog
