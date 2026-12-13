@@ -245,7 +245,7 @@ def application_membership_requirements(guild):
     return (MEMBERSHIP_REQUIREMENTS
             .replace("Infernal Cape", infernal)
             .replace("Dizana's Quiver", quiver)
-            .replace("\n•", "\n\n•") + "\n\u200b")
+            .replace("\n•", "\n\n•"))
 
 
 def applicant_status_embed(eligibility, *, submitted=False, approved=False):
