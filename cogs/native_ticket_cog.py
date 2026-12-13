@@ -51,7 +51,6 @@ def panel_embed(panel):
     return discord.Embed(title=title,description=description,color=accent)
 
 PUBLIC_ARTWORK_ENV={
-    "application":"NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL",
     "pvm-diary":"NATIVE_DIARY_PANEL_IMAGE_URL",
 }
 # Exact original PNGs uploaded by Jeremy. Pin the Git blob identity and
@@ -168,6 +167,13 @@ async def verify_public_artwork(channel,message_id,panel,original,matches):
         logger.info("Native public artwork verified panel=%s message=%s bytes=%s exact=%s inline=%s",panel,message_id,len(received),digest(original)==digest(received),not message.attachments)
         return message
     raise ValueError(f"{panel}: published original artwork failed verification: {reason}")
+
+
+async def verify_plain_application(channel,message_id,matches):
+    message=await channel.fetch_message(message_id)
+    if not matches(message) or message.embeds[0].image.url or message.attachments:
+        raise ValueError("Application panel identity or artwork removal mismatch")
+    return message
 
 
 def artwork_source_url(message):
@@ -828,7 +834,8 @@ class NativeTicketCog(commands.Cog):
                         raise ValueError("Saved public panel identity mismatch")
                     current=message.embeds[0]
                     desired=public_panel_embed(panel,guild,current.image.url,config)
-                    if (current.title,current.description,current.colour,current.thumbnail.url)==(desired.title,desired.description,desired.colour,desired.thumbnail.url):
+                    remove_application_art = panel=="application" and (current.image.url or message.attachments)
+                    if not remove_application_art and (current.title,current.description,current.colour,current.thumbnail.url)==(desired.title,desired.description,desired.colour,desired.thumbnail.url):
                         results[panel]="unchanged"
                         continue
                     current.title=desired.title
@@ -838,7 +845,10 @@ class NativeTicketCog(commands.Cog):
                         current.set_thumbnail(url=desired.thumbnail.url)
                     kwargs={}
                     artwork=None
-                    if panel in PANEL_ARTWORK:
+                    if panel=="application":
+                        current.remove_image()
+                        kwargs["attachments"]=[]
+                    elif panel in PANEL_ARTWORK:
                         artwork=await asyncio.to_thread(panel_artwork,panel)
                         current.set_image(url="attachment://"+PANEL_ARTWORK[panel][0])
                         kwargs["attachments"]=[panel_artwork_file(panel,artwork)]
@@ -847,6 +857,8 @@ class NativeTicketCog(commands.Cog):
                     if (not matches(verified) or verified.embeds[0].title!=desired.title
                             or verified.embeds[0].description!=desired.description or verified.embeds[0].colour!=desired.colour):
                         raise ValueError("Public panel refresh readback mismatch")
+                    if panel=="application" and (verified.embeds[0].image.url or verified.attachments):
+                        raise ValueError("Application artwork removal readback mismatch")
                     if artwork is not None:
                         await verify_public_artwork(channel,message_id,panel,artwork,matches)
                     results[panel]="verified"
@@ -981,15 +993,14 @@ class NativeTicketCog(commands.Cog):
             bound=self.public_panels.get("application")
             if not bound or bound[0]!=channel.id:
                 raise ValueError("Native membership binding missing")
-            artwork=await asyncio.to_thread(panel_artwork,"application")
-            embed=public_panel_embed("application",guild,"attachment://"+PANEL_ARTWORK["application"][0],await self.live_branding())
+            embed=public_panel_embed("application",guild,config=await self.live_branding())
             def matches(message):
                 return (message.author.id==guild.me.id and not message.webhook_id
                         and len(message.embeds)==1 and message.embeds[0].title==embed.title
                         and {getattr(c,"custom_id",None) for row in message.components for c in row.children}
                         =={"novus:ticket:v1:application"})
             if bound[1]>standard_id:
-                await verify_public_artwork(channel,bound[1],"application",artwork,matches)
+                await verify_plain_application(channel,bound[1],matches)
             else:
                 if bound[1]!=original_id:
                     raise ValueError("Unrecognized application panel; relocation withheld")
@@ -1002,10 +1013,10 @@ class NativeTicketCog(commands.Cog):
                     raise ValueError("Ambiguous application relocation recovery")
                 view=PanelView(self,"application")
                 replacement=candidates[0] if candidates else await channel.send(embed=embed,view=view,
-                    file=panel_artwork_file("application",artwork),allowed_mentions=NO_MENTIONS)
+                    allowed_mentions=NO_MENTIONS)
                 if replacement.id<=standard_id:
                     raise ValueError("Replacement application ordering mismatch")
-                await verify_public_artwork(channel,replacement.id,"application",artwork,matches)
+                await verify_plain_application(channel,replacement.id,matches)
                 def switch_binding():
                     with self.store.transaction() as db:
                         changed=db.execute("UPDATE native_ticket_public_panels_v1 SET message_id=? "
@@ -1040,8 +1051,7 @@ class NativeTicketCog(commands.Cog):
             channel=await guild.fetch_channel(panel_channel("application"))
             if not isinstance(channel,discord.TextChannel):
                 raise ValueError("Join channel unavailable")
-            artwork=await asyncio.to_thread(panel_artwork,"application")
-            app_embed=public_panel_embed("application",guild,"attachment://"+PANEL_ARTWORK["application"][0],await self.live_branding())
+            app_embed=public_panel_embed("application",guild,config=await self.live_branding())
             expected=(
                 ("NOVUS | Leadership & Staff",set()),
                 ("NOVUS | The Standard",STANDARD_LEGACY_CONTROLS),
@@ -1086,7 +1096,7 @@ class NativeTicketCog(commands.Cog):
                             message=await channel.send(embed=sources[1].embeds[0].copy(),view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
                         else:
                             message=await channel.send(embed=app_embed,view=PanelView(self,"application"),
-                                file=panel_artwork_file("application",artwork),allowed_mentions=NO_MENTIONS)
+                                allowed_mentions=NO_MENTIONS)
                     if ids and message.id<=ids[-1]:
                         raise ValueError("Join batch order mismatch")
                     ids.append(message.id)
@@ -1094,7 +1104,7 @@ class NativeTicketCog(commands.Cog):
                 for i,mid in enumerate(ids):
                     if not matches(await channel.fetch_message(mid),i):
                         raise ValueError("New join post identity mismatch")
-                await verify_public_artwork(channel,ids[2],"application",artwork,lambda m:matches(m,2))
+                await verify_plain_application(channel,ids[2],lambda m:matches(m,2))
                 def activate():
                     with self.store.transaction() as db:
                         changed=db.execute("UPDATE native_ticket_public_panels_v1 SET message_id=? WHERE panel='application' AND channel_id=? AND message_id=?",
@@ -1408,7 +1418,7 @@ class NativeTicketCog(commands.Cog):
         for panel,channel in channels.items():
             artwork_url=None
             artwork_bytes=None
-            if panel in PANEL_ARTWORK:
+            if panel in PANEL_ARTWORK and panel!="application":
                 artwork_bytes=await asyncio.to_thread(panel_artwork,panel)
                 artwork_url="attachment://"+PANEL_ARTWORK[panel][0]
             result[panel]=(channel,public_panel_embed(panel,guild,artwork_url,config),artwork_bytes)
@@ -1456,7 +1466,7 @@ class NativeTicketCog(commands.Cog):
                         message=await channel.fetch_message(existing[1])
                         if not matches(message):
                             raise ValueError("Existing public panel identity mismatch")
-                        kwargs={"attachments":[panel_artwork_file(panel,artwork_bytes)]} if artwork_bytes else {}
+                        kwargs={"attachments":[panel_artwork_file(panel,artwork_bytes)]} if artwork_bytes else ({"attachments":[]} if panel=="application" else {})
                         await message.edit(embed=embed,view=view,allowed_mentions=NO_MENTIONS,**kwargs)
                     else:
                         found=[msg async for msg in channel.history(limit=100) if matches(msg)]
@@ -1464,7 +1474,7 @@ class NativeTicketCog(commands.Cog):
                             raise ValueError("Ambiguous public panel recovery")
                         if found:
                             message=found[0]
-                            kwargs={"attachments":[panel_artwork_file(panel,artwork_bytes)]} if artwork_bytes else {}
+                            kwargs={"attachments":[panel_artwork_file(panel,artwork_bytes)]} if artwork_bytes else ({"attachments":[]} if panel=="application" else {})
                             await message.edit(embed=embed,view=view,allowed_mentions=NO_MENTIONS,**kwargs)
                         else:
                             kwargs={"file":panel_artwork_file(panel,artwork_bytes)} if artwork_bytes else {}
@@ -1476,6 +1486,8 @@ class NativeTicketCog(commands.Cog):
                     verified=await channel.fetch_message(message.id)
                     if not matches(verified):
                         raise ValueError("Public panel verification failed")
+                    if panel=="application":
+                        await verify_plain_application(channel,message.id,matches)
                     if artwork_bytes:
                         await verify_public_artwork(channel,message.id,panel,artwork_bytes,matches)
                     self.bot.add_view(view,message_id=message.id)
