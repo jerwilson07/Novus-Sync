@@ -50,3 +50,50 @@ def snapshot_provider(bot,load,actor_id,account):
             if row["wom_id"] in eligible and row["rsn"]==name]
         return data
     return snapshot
+
+
+def attach_pilot(bot, app, env):
+    """Register only when explicitly enabled; caller owns app and command lifecycle."""
+    if env.get("DINK_PILOT_ENABLED")!="true":
+        return None
+    from discord import Object, app_commands
+    from dink_membership_server import make_registry_app
+    from dink_membership_protocol import PATH
+    from dink_enrollment_client import enrollment_client
+    from dink_enrollment_interaction import enroll
+    actor=env.get("DINK_PILOT_USER_ID","")
+    if not re.fullmatch(r"[0-9]{17,20}",actor):
+        raise ValueError("Exactly one pilot Discord user required")
+    actor=int(actor)
+    account=env.get("DINK_PILOT_RSN","")
+    if not re.fullmatch(r"[A-Za-z0-9 _-]{1,12}",account):
+        raise ValueError("Explicit pilot account required")
+    def key(name):
+        v=env.get(name,"")
+        if not re.fullmatch(r"[0-9a-fA-F]{64}",v):
+            raise ValueError("Missing pilot key: "+name)
+        return bytes.fromhex(v)
+    registry_key,enrollment_key=key("DINK_REGISTRY_KEY"),key("DINK_ENROLLMENT_KEY")
+    if registry_key==enrollment_key:
+        raise ValueError("Independent pilot keys required")
+    root=Path(env.get("NOVUS_DATA_DIR",""))
+    if not root.is_absolute():
+        raise ValueError("Existing persistent Sync data directory required")
+    path=root/"wom_multi.db"
+    if not path.is_file():
+        raise ValueError("Existing membership database required")
+    redeem=enrollment_client(env.get("DINK_RECEIVER_ORIGIN",""),enrollment_key)
+    load=evidence_loader(bot,path)
+    registry=make_registry_app(registry_key,snapshot_provider(bot,load,actor,account))
+    route=next(r for r in registry.router.routes() if r.method=="POST")
+    guild=Object(id=GUILD_ID)
+    if bot.tree.get_command("dinksetup",guild=guild) is not None:
+        raise ValueError("Dink pilot command already registered")
+    @app_commands.command(name="dinksetup",description="Private Novus Dink pilot setup")
+    @app_commands.describe(rotate="Explicitly replace a lost or exposed setup URL")
+    async def setup(interaction: __import__("discord").Interaction, rotate:bool=False):
+        await enroll(interaction,account=account,rotate=rotate,pilot_users={actor},
+            load_evidence=load,redeem=redeem,key=enrollment_key)
+    app.router.add_post(PATH,route.handler)
+    bot.tree.add_command(setup,guild=guild)
+    return guild
