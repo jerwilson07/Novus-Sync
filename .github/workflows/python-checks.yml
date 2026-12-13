@@ -3,7 +3,7 @@ name: Novus Role Sync code checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, feature/dink-feed]
 
 jobs:
   python:
@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Validate Python syntax
-        run: python -m compileall -q main.py common.py cogs tests
+        run: python -m compileall -q main.py common.py dink_feed_registry.py cogs tests
       - name: Install runtime dependencies for regression tests
         run: python -m pip install -r requirements.txt
       - name: Run regression tests
