@@ -118,7 +118,7 @@ RAID_ICONS = {
     "toa": "<:toa:1571026885293383803>",
 }
 SPECIAL_ICONS = {
-    "application": "📋",
+    "application": "📝",
     "pvm-diary": "<:paragon:1537938580008206357>",
     "raid-elder": "<:Raid_Elder:1558658764205326376>",
 }
