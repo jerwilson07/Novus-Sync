@@ -374,6 +374,33 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result,{"general":"unchanged"})
         msg.edit.assert_awaited_once()
 
+    async def test_diary_artwork_only_update_preserves_bound_message(self):
+        import asyncio
+        from types import SimpleNamespace as NS
+        from unittest.mock import AsyncMock, patch
+        from cogs import native_ticket_cog as c
+        cog=c.NativeTicketCog.__new__(c.NativeTicketCog)
+        cog.production=cog.public_enabled=True
+        cog.panel_lock=asyncio.Lock()
+        config=NS(revision=2,values={})
+        cog.live_branding=AsyncMock(return_value=config)
+        cog.public_panels={"pvm-diary":(panel_channel("pvm-diary"),123)}
+        guild=NS(id=GUILD_ID,me=NS(id=42),icon=None)
+        embed=c.public_panel_embed("pvm-diary",guild,"attachment://pvm-diary.png",config)
+        msg=NS(author=NS(id=42),webhook_id=None,embeds=[embed],
+               components=[NS(children=[NS(custom_id="novus:ticket:v1:pvm-diary")])],
+               edit=AsyncMock())
+        channel=NS(fetch_message=AsyncMock(return_value=msg),send=AsyncMock())
+        guild.fetch_channel=AsyncMock(return_value=channel)
+        with patch.object(c,"panel_artwork",return_value=b"new-art"), patch.object(c,"verify_public_artwork",new=AsyncMock(side_effect=[ValueError("old pixels"),msg,msg])) as verify:
+            self.assertEqual(await cog.refresh_bound_public_panels(guild,only="pvm-diary"),{"pvm-diary":"verified"})
+            self.assertEqual(await cog.refresh_bound_public_panels(guild,only="pvm-diary"),{"pvm-diary":"unchanged"})
+        self.assertEqual(verify.await_count,3)
+        msg.edit.assert_awaited_once()
+        self.assertNotIn("view",msg.edit.await_args.kwargs)
+        self.assertEqual(msg.edit.await_args.kwargs["attachments"][0].filename,"pvm-diary.png")
+        channel.send.assert_not_awaited()
+
     async def test_application_removes_only_large_art_and_preserves_button(self):
         import asyncio
         from types import SimpleNamespace as NS
