@@ -1151,13 +1151,17 @@ class WOMBot(
         if not self.guild_command_cleanup_done:
             for guild in self.guilds:
                 try:
-                    self.tree.clear_commands(
-                        guild=guild
-                    )
+                    # Keep the single explicitly registered private pilot command.
+                    # Everything else remains global to avoid duplicate entries.
+                    pilot = self.tree.get_command("dinksetup", guild=guild)
+                    self.tree.clear_commands(guild=guild)
+                    if pilot is not None:
+                        self.tree.add_command(pilot, guild=guild)
 
-                    synced = await self.tree.sync(
-                        guild=guild
-                    )
+                    synced = await self.tree.sync(guild=guild)
+                    if pilot is not None:
+                        logger.info("Dink private pilot retained after guild cleanup: %s",
+                                    any(c.name == "dinksetup" for c in synced))
 
                     logger.info(
                         "Cleared guild-specific slash commands from %s "
