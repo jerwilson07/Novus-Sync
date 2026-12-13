@@ -92,6 +92,7 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(application_membership_requirements(interaction.guild).removesuffix("\n\u200b"),format_membership_requirements(interaction.guild))
         self.assertIn("Infernal Cape or Dizana's Quiver",description)
         self.assertIn("Use `!trial`",description)
+        interaction.response.send_message.assert_not_awaited()
 
     async def test_requirement_icons_and_spacing(self):
         from native_ticket_policy import format_membership_requirements, RAID_ICONS
@@ -108,4 +109,3 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("**one**",lines[0])
         self.assertIn("<:infernal:1578239952813293618> or <:quiver:1578239642048798720>",lines[2])
         self.assertTrue(all(line.endswith(" ".join(RAID_ICONS[k] for k in ("cox","tob","toa","tfa"))) for line in lines[1:]))
-        interaction.response.send_message.assert_not_awaited()
