@@ -3145,7 +3145,7 @@ class ApplicationCog(commands.Cog):
         compact=any(f.name=="Trial Member Graduation" and any(x in f.value for x in ("**Raid Trial completed**","**KC requirement met**","**RPP benchmarks met**")) for f in private_eligibility(report).fields)
         view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel.id,report_id)),approved=approved,submitted=bool(form_submission(channel.id,report_id)),separate_prompt=bool(get_form_prompt(channel.id)),trial=bool(trial),graduation=(trial["approval_pathway"] if graduation_ready(trial) else (compact if approved else False)))
         self.add_native_delete_control(view)
-        await report.edit(view=view,allowed_mentions=discord.AllowedMentions.none())
+        await self.edit_preserving_gear(report,report.embeds,view=view)
         logger.info("Native ticket delete control attached channel=%s report=%s",channel.id,report_id)
 
     async def archive_native_ticket(self,interaction,report_id):
