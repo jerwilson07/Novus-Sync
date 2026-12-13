@@ -2,9 +2,7 @@
 import logging
 import discord
 
-GUILD_ID=1532817291048124466
-EVENTS_CHANNEL_ID=1541481139204784208
-EVENTS_ROLE_ID=1541481222113329192
+from novus_roles import GUILD_ID, EVENTS_CHANNEL_ID, EVENTS_ROLE_ID
 log=logging.getLogger(__name__)
 
 def event_announcement_mentions(guild,channel):
