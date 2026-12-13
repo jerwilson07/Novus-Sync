@@ -233,6 +233,21 @@ def private_eligibility(message):
         return compact_eligibility(discord.Embed.from_dict(json.loads(row[0])))
     return message.embeds[0].copy()
 
+def application_membership_requirements(guild):
+    """Keep eligibility wording shared; substitute the guild's reward icons."""
+    emojis = {
+        re.sub(r"[^a-z0-9]", "", emoji.name.lower()): str(emoji)
+        for emoji in (getattr(guild, "emojis", ()) or ())
+        if getattr(emoji, "available", True)
+    }
+    infernal = next((emojis[key] for key in ("infernalcape", "infernal", "infernocape", "inferno") if key in emojis), "Infernal Cape")
+    quiver = next((emojis[key] for key in ("dizanasquiver", "dizanaquiver", "quiver", "colosseumquiver") if key in emojis), "Dizana's Quiver")
+    return (MEMBERSHIP_REQUIREMENTS
+            .replace("Infernal Cape", infernal)
+            .replace("Dizana's Quiver", quiver)
+            .replace("\n•", "\n\n•") + "\n\u200b")
+
+
 def applicant_status_embed(eligibility, *, submitted=False, approved=False):
     # Allowlist only applicant identity and neutral status; never expose scores,
     # recommendations, vouches, staff assessments, or internal timestamps.
@@ -1343,9 +1358,9 @@ class ApplicationCog(commands.Cog):
             return card
         for i,field in enumerate(card.fields):
             if field.name=="Application Status":
-                card.set_field_at(i,name="Membership Requirements",value=MEMBERSHIP_REQUIREMENTS,inline=False)
+                card.set_field_at(i,name="Membership Requirements",value=application_membership_requirements(channel.guild),inline=False)
                 break
-        card.add_field(name="Trial Membership Pathways",value=MEMBERSHIP_TRIAL_PATHWAYS,inline=False)
+        card.add_field(name="Trial Membership Pathways",value=MEMBERSHIP_TRIAL_PATHWAYS.replace("\n•","\n\n•"),inline=False)
         card.description=(card.description or "")+"\n\n"+MEMBERSHIP_COMPLETE_PROMPT
         image=os.environ.get("NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL","")
         parsed=urlsplit(image)
