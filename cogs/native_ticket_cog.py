@@ -895,7 +895,7 @@ class NativeTicketCog(commands.Cog):
         """Update only verified open native application introductions, in place."""
         if not self.production or not guild or guild.id!=GUILD_ID:
             return
-        category=guild.get_channel(TYPES["application"].category_id)
+        category=guild.get_channel(TYPES["application"].category)
         if not isinstance(category,discord.CategoryChannel):
             return
         old_title="NOVUS | 📋 Membership Application"
