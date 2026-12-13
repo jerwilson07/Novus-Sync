@@ -529,11 +529,18 @@ class NativeTicketCog(commands.Cog):
         self.standard_message_id=None
         self.viewer_origin=None
         self.viewer_runner=None
+        self.dink_pilot_guild=None
     async def cog_load(self):
         if os.environ.get("NATIVE_TRANSCRIPT_VIEWER_ENABLED")=="true":
             origin=valid_origin(os.environ["NATIVE_TRANSCRIPT_ORIGIN"])
             app=create_app(origin,os.environ["NATIVE_TRANSCRIPT_CLIENT_ID"],
                 os.environ["NATIVE_TRANSCRIPT_CLIENT_SECRET"],self.viewer_authorize,self.viewer_archive)
+            if os.environ.get("DINK_PILOT_ENABLED")=="true":
+                try:
+                    from dink_pilot_sync import attach_pilot
+                    self.dink_pilot_guild=attach_pilot(self.bot,app,os.environ)
+                except Exception as exc:
+                    logger.warning("Dink pilot attachment withheld: %s",type(exc).__name__)
             runner=web.AppRunner(app,access_log=None)
             await runner.setup()
             try:
@@ -571,6 +578,8 @@ class NativeTicketCog(commands.Cog):
             view.stop()
         if self.viewer_runner:
             await self.viewer_runner.cleanup()
+        if self.dink_pilot_guild:
+            self.bot.tree.remove_command("dinksetup",guild=self.dink_pilot_guild)
     def is_pilot_request(self,interaction,kind,message_id):
         return (type(message_id) is int and message_id>0 and kind in PILOT_KINDS and interaction.guild_id==GUILD_ID
                 and interaction.user.id==self.owner_id
