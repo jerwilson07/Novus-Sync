@@ -1,6 +1,7 @@
 """Staged authenticated read-only registry route; not connected to live startup."""
 import asyncio
 import time
+from collections import OrderedDict
 from aiohttp import web
 from dink_membership_protocol import PATH,MAX_REQUEST,MAX_RESPONSE,encode,verify,sign,request_fields
 
@@ -8,6 +9,8 @@ def make_registry_app(key,snapshot_provider):
     sign(key,b"request",b"")
     app=web.Application(client_max_size=MAX_REQUEST)
     lock=asyncio.Lock()
+    seen=OrderedDict()
+    max_nonces=4096
     async def serve(request):
         if request.content_length is None or not 0<request.content_length<=MAX_REQUEST:
             return web.Response(status=400)
@@ -22,6 +25,15 @@ def make_registry_app(key,snapshot_provider):
             return web.Response(status=503)
         try:
             async with lock:
+                # Use a monotonic clock for replay retention, independent of wall-clock changes.
+                stamp=time.monotonic()
+                while seen and stamp-next(iter(seen.values()))>65:
+                    seen.popitem(last=False)
+                if nonce in seen:
+                    return web.Response(status=409)
+                if len(seen)>=max_nonces:
+                    return web.Response(status=503)
+                seen[nonce]=stamp
                 snapshot=await asyncio.wait_for(snapshot_provider(),timeout=5)
                 now=int(time.time())
                 if (not isinstance(snapshot,dict) or snapshot.get("complete") is not True or
