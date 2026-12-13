@@ -5,8 +5,7 @@ from datetime import timedelta
 
 import discord
 
-GUILD_ID = 1532817291048124466
-GENERAL_CHAT_ID = 1532817292205883514
+from novus_roles import GUILD_ID, GENERAL_CHAT_ID
 CATCH_UP = timedelta(minutes=5)
 
 
