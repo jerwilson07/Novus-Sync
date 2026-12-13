@@ -73,7 +73,7 @@ def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
     for category, url in zip(("BOTW", "ROTW"), urls):
         metric = metrics[category]
         activity = metric.replace("_", " ").title().replace(" Of ", " of ")
-        icon = weekly_activity_icon(guild, metric)
+        icon = weekly_activity_icon(guild, metric) if category == "ROTW" else ""
         card.add_field(name="Boss of the Week" if category == "BOTW" else "Raid of the Week",
             value=f"{icon}[{activity}]({url})" + ("\n\u200b" if category == "BOTW" else ""),
             inline=False)
