@@ -44,9 +44,9 @@ class WinnerClaimsTests(unittest.TestCase):
         start = w.parse_time("2026-12-14T15:00:00Z")
         end = w.parse_time("2026-12-18T19:00:00Z")
         cg = Mock(name="cg")
-        cg.name = "cg"
+        cg.name = "corrupted_hunllef"
         cg.available = True
-        cg.__str__ = Mock(return_value="<:cg:123>")
+        cg.__str__ = Mock(return_value="<:corrupted_hunllef:1569906266984153088>")
         tob = Mock(name="tob")
         tob.name = "tob"
         tob.available = True
