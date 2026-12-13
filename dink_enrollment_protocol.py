@@ -45,3 +45,26 @@ def verify(key, raw, signature, *, actor_id, now=None):
             or not isinstance(data["nonce"], str) or not re.fullmatch("[a-f0-9]{64}", data["nonce"])):
         raise ValueError("Invalid or expired enrollment assertion")
     return data
+
+REDEEM_PATH = "/internal/dink/enroll/v1"
+
+def setup_response(key, proof, url):
+    if not isinstance(url, str) or len(url) > 512 or not url.startswith("https://"):
+        raise ValueError("Invalid setup response")
+    body = json.dumps({"nonce":proof["nonce"],"actor_id":proof["actor_id"],
+                       "webhook_url":url},sort_keys=True,separators=(",",":")).encode("ascii")
+    return body, hmac.new(_key(key), DOMAIN+b"response\0"+body,hashlib.sha256).hexdigest()
+
+def verify_setup_response(key, proof, body, signature):
+    if (not isinstance(body, bytes) or not 0<len(body)<=1024 or
+            not isinstance(signature,str) or not re.fullmatch("[a-f0-9]{64}",signature)):
+        raise ValueError("Invalid setup response")
+    expected=hmac.new(_key(key),DOMAIN+b"response\0"+body,hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected,signature):
+        raise ValueError("Invalid setup signature")
+    result=json.loads(body.decode("ascii"))
+    if (not isinstance(result,dict) or set(result)!={"nonce","actor_id","webhook_url"}
+            or result["nonce"]!=proof["nonce"] or result["actor_id"]!=proof["actor_id"]
+            or not isinstance(result["webhook_url"],str)):
+        raise ValueError("Mismatched setup response")
+    return {"webhook_url":result["webhook_url"]}
