@@ -181,21 +181,22 @@ _NOTICE_STAFF_IDS = frozenset((1532829195657285843, 1532830356875513906,
 
 def _brief_staff_command_notice(interaction, content):
     """Keep routine staff slash-command feedback unobtrusive."""
-    if (interaction.guild_id != _NOVUS_GUILD
-            or interaction.type != discord.InteractionType.application_command
+    if (getattr(interaction, "guild_id", None) != _NOVUS_GUILD
+            or getattr(interaction, "type", None) != discord.InteractionType.application_command
             or not isinstance(content, str) or not 0 < len(content) <= 300):
         return False
-    member = interaction.user
-    return (getattr(interaction.guild, "owner_id", None) == member.id
+    member = getattr(interaction, "user", None)
+    member_id = getattr(member, "id", None)
+    return member_id is not None and (getattr(getattr(interaction, "guild", None), "owner_id", None) == member_id
             or any(role.id in _NOTICE_STAFF_IDS for role in getattr(member, "roles", ())))
 
 
 async def try_notice_modal(interaction, content):
     """Use a modal for eligible initial responses; preserve normal delivery otherwise."""
     if (_brief_staff_command_notice(interaction, content)
-            or interaction.response.is_done()
-            or interaction.type not in (discord.InteractionType.application_command,
+            or getattr(interaction, "type", None) not in (discord.InteractionType.application_command,
                                         discord.InteractionType.component)
+            or interaction.response.is_done()
             or not hasattr(discord.ui, "TextDisplay")
             or not isinstance(content, str) or not 0 < len(content) <= 4000
             or re.search(r"https?://|attachment://", content)):
