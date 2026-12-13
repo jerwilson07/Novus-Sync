@@ -116,7 +116,17 @@ class EventSubscriptions(commands.Cog):
             return ((embed.title or "").strip().lstrip("🎉 ").strip()==TITLE
                     and "react below" in (embed.description or "").casefold()
                     and any(str(r.emoji)=="🎉" for r in msg.reactions))
-        cards=[msg async for msg in channel.history(limit=None) if existing_reaction_card(msg)]
+        # Native panel is the successor; continue granting defaults after MEE6 is retired.
+        from cogs.notification_roles_cog import is_native_panel
+        cards=[]
+        native=False
+        async for msg in channel.history(limit=None):
+            if existing_reaction_card(msg):
+                cards.append(msg)
+            if is_native_panel(msg,self.bot.user.id,"community"):
+                native=True
+        if native:
+            return True
         if len(cards)!=1:
             log.warning("Events rollout withheld: existing reaction card count=%s",len(cards))
             return False
