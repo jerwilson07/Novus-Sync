@@ -20,7 +20,7 @@ from cogs.ticket_access_cog import MEE6_ID, ticket_open_state, ticket_controls, 
 from cogs.ticket_introduction import metadata, slug, ticket_name
 from discord.ext import commands, tasks
 
-from native_ticket_policy import CYAN, MEMBERSHIP_REQUIREMENTS, MEMBERSHIP_TRIAL_PATHWAYS, MEMBERSHIP_COMPLETE_PROMPT, RAID_ICONS, MEMBERSHIP_REQUIREMENTS_INTRO
+from native_ticket_policy import CYAN, MEMBERSHIP_COMPLETE_PROMPT, format_membership_requirements, format_membership_trial_pathways
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress, rpp_complete
@@ -234,19 +234,7 @@ def private_eligibility(message):
     return message.embeds[0].copy()
 
 def application_membership_requirements(guild):
-    """Keep eligibility wording shared; substitute the guild's reward icons."""
-    emojis = {
-        re.sub(r"[^a-z0-9]", "", emoji.name.lower()): str(emoji)
-        for emoji in (getattr(guild, "emojis", ()) or ())
-        if getattr(emoji, "available", True)
-    }
-    infernal = next((emojis[key] for key in ("infernalcape", "infernal", "infernocape", "inferno") if key in emojis), "Infernal Cape")
-    quiver = next((emojis[key] for key in ("dizanasquiver", "dizanaquiver", "quiver", "colosseumquiver") if key in emojis), "Dizana's Quiver")
-    requirements = (MEMBERSHIP_REQUIREMENTS
-                    .replace("Infernal Cape", infernal)
-                    .replace("Dizana's Quiver", quiver))
-    raid_icons = " ".join(RAID_ICONS[k] for k in ("cox", "tob", "toa", "tfa"))
-    return MEMBERSHIP_REQUIREMENTS_INTRO + "\n\n" + "\n\n".join(f"{line} {raid_icons}" for line in requirements.splitlines()) + "\n\u200b"
+    return format_membership_requirements(guild) + "\n\u200b"
 
 
 def applicant_status_embed(eligibility, *, submitted=False, approved=False):
@@ -1361,7 +1349,7 @@ class ApplicationCog(commands.Cog):
             if field.name=="Application Status":
                 card.set_field_at(i,name="Membership Requirements",value=application_membership_requirements(channel.guild),inline=False)
                 break
-        card.add_field(name="Trial Membership Pathways",value=MEMBERSHIP_TRIAL_PATHWAYS.replace("\n•","\n\n•"),inline=False)
+        card.add_field(name="Trial Membership Pathways",value=format_membership_trial_pathways(),inline=False)
         card.description=(card.description or "")+"\n\n"+MEMBERSHIP_COMPLETE_PROMPT+"\n\u200b"
         image=os.environ.get("NATIVE_MEMBERSHIP_REQUIREMENTS_IMAGE_URL","")
         parsed=urlsplit(image)
