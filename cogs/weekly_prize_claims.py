@@ -17,14 +17,13 @@ from event_mentions import EVENTS_ROLE_ID, event_announcement_mentions
 from event_start_notices import notice_due, send_start_notice
 from discord.ext import commands, tasks
 from common import has_novus_member_role
-from novus_roles import STAFF_IDS, ROLE_IDS
+from novus_roles import STAFF_IDS, ROLE_IDS, GUILD_ID, EVENTS_CHANNEL_ID, NOVUS_ACCENT
 from cogs.trial_reminder_actions import private_ticket
 
 log = logging.getLogger(__name__)
-GUILD = 1532817291048124466
+GUILD = GUILD_ID
 GROUP = 25802
 CATEGORY = 1532957347507601419
-EVENTS_CHANNEL_ID = 1541481139204784208
 WOM_CHANNEL_ID = 1533333404286718043
 WOM_BOT_ID = 719720369241718837
 PLANNING_CHANNEL_ID = 1532825814679289996
@@ -79,7 +78,7 @@ def weekly_activity_text(guild, metric, url=None):
 
 
 def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
-    card = discord.Embed(title=WEEKLY_ANNOUNCEMENT_TITLE, color=0x00A8E1,
+    card = discord.Embed(title=WEEKLY_ANNOUNCEMENT_TITLE, color=NOVUS_ACCENT,
         description=f"**Start:** <t:{int(start.timestamp())}:F>\n"
                     f"**End:** <t:{int(finish.timestamp())}:F>\n"
                     f"[View Event](https://discord.com/events/{guild.id}/{event_id})")
@@ -248,7 +247,7 @@ def completed_pairs(rows, now):
 
 def public_winners_card(boss, raid, standings=None, number=None):
     title = "Weekly Winners" if number is None else f"Weekly Winners #{number}"
-    card = discord.Embed(title=title, color=0x00A8E1)
+    card = discord.Embed(title=title, color=NOVUS_ACCENT)
     for row, label in ((boss,"Boss of the Week"),(raid,"Raid of the Week")):
         # Escape untrusted WOM title text, while keeping the original competition link.
         activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
@@ -341,7 +340,7 @@ def next_competition_window(end):
 
 def combined_selection_card(rows, selections, guild=None, created=None, event_id=None):
     """Mirror public weekly competition styling while retaining staff handoff details."""
-    card = discord.Embed(title=WEEKLY_PLANNING_TITLE, color=0x00A8E1)
+    card = discord.Embed(title=WEEKLY_PLANNING_TITLE, color=NOVUS_ACCENT)
     start, finish = next_competition_window(parse_time(rows[0]["end_at"]))
     destination = (f"[View Event](https://discord.com/events/{guild.id}/{event_id})"
                    if event_id else f"[Open Novus on WOM](https://wiseoldman.net/groups/{GROUP})")
@@ -1049,7 +1048,7 @@ class WeeklyPrizeClaims(commands.Cog):
                         continue
                     if not reserve_followup(cid,action):
                         continue
-                    card = discord.Embed(title=f"Next {row['kind']} | Reminder",color=0x00A8E1,
+                    card = discord.Embed(title=f"Next {row['kind']} | Reminder",color=NOVUS_ACCENT,
                         description=f"Choose next week's activity by <t:{int(selection_deadline(parse_time(row['end_at'])).timestamp())}:f>.")
                     view = discord.ui.View(timeout=None)
                     view.add_item(SelectButton(row["kind"],cid))
@@ -1061,7 +1060,7 @@ class WeeklyPrizeClaims(commands.Cog):
                         continue
                     reason = ("Selection delivery needs review." if selected is not None
                               else "No confirmed selection. Staff may choose.")
-                    card = discord.Embed(title=f"Next {row['kind']} | Staff Selection",color=0x00A8E1,
+                    card = discord.Embed(title=f"Next {row['kind']} | Staff Selection",color=NOVUS_ACCENT,
                         description=f"<@{row['discord_id']}> · {reason}")
                     card.url = f"{BASE}{cid}"
                     await channel.send(embed=card,allowed_mentions=discord.AllowedMentions.none())
