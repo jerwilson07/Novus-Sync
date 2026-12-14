@@ -25,13 +25,13 @@ class PolicyTests(unittest.TestCase):
             self.assertFalse(participant_actor_allowed(kind,staff=False,owner=False,public=True,add=True))
             self.assertFalse(participant_actor_allowed(kind,staff=False,owner=True,public=False,add=True))
             self.assertTrue(participant_actor_allowed(kind,staff=True,owner=False,public=True,add=False))
-            self.assertIn("Only staff can remove",ticket_access_note(kind))
+            self.assertNotIn("Only staff can remove",ticket_access_note(kind))
             self.assertIn("previous messages",ticket_access_note(kind))
         for kind in ("report","application","staff","raid-elder","pvm-diary","winnings"):
             self.assertFalse(participant_actor_allowed(kind,staff=False,owner=True,public=True,add=True))
         self.assertTrue(participant_actor_allowed("report",staff=True,owner=False,public=True,add=True))
         self.assertFalse(participant_actor_allowed("application",staff=True,owner=False,public=True,add=True))
-        self.assertIn("Only staff can remove",PANEL_TEXT["general"][1])
+        self.assertNotIn("Only staff can remove",PANEL_TEXT["general"][1])
 
     def test_options_and_branding(self):
         self.assertEqual(GENERAL_OPTIONS, ("report","support","suggestions","feedback","staff"))
