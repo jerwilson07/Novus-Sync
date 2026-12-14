@@ -375,8 +375,27 @@ class StandardInfoView(discord.ui.View):
         filename=None
         if kind=="requirements":
             text=format_membership_requirements(guild)
+            equipment=(
+                "**Main Account Equipment**\n"
+                "• **Armour (1/2):** Full Oathplate or Torva Armour\n"
+                "• **Special Attack (2/4):** Dragon Claws, Zaryte Crossbow, Voidwaker, Burning Claws\n"
+                "• **Defence Reduction (2/4):** Elder Maul, Tonalztics of Ralos, Dragon Warhammer + Avernic Defender, Bandos Godsword\n"
+                "• **Mega-Rares (1/4):** Twisted Bow, Scythe of Vitur, Tumeken's Shadow, Obligator\n"
+                "• **Ranged (1/2):** Toxic Blowpipe or Ascension Crossbows\n"
+                "• **Untradeables:** Full Elite Void with all three helmets\n"
+                "• **Jewellery:** Necklace of Anguish, Amulet of Torture, Tormented Bracelet, Ultor Ring\n"
+                "• **Unlocks:** Rigour, Augury, Double Death Charge\n\n"
+                "**Ironman Equipment**\n"
+                "• **Armour (1/3):** Full Torva, Bandos or Blood Moon Armour\n"
+                "• **Special Attack (1/4):** Dragon Claws, Zaryte Crossbow, Voidwaker, Burning Claws\n"
+                "• **Defence Reduction (1/4):** Elder Maul, Tonalztics of Ralos, Dragon Warhammer, Bandos Godsword\n"
+                "• **Magic (1/4):** Trident of the Swamp, Sanguinesti Staff, Eye of Ayak, Zorya's Tome\n"
+                "• **Ranged (1/2):** Toxic Blowpipe or Ascension Crossbows\n"
+                "• **Untradeables:** Full Elite Void with all three helmets, Imbued Mage Arena II Cape\n"
+                "• **Jewellery:** Necklace of Anguish, Amulet of Torture, Tormented Bracelet, Lightbearer"
+            )
             embed=discord.Embed(title="NOVUS | Membership Requirements",color=CYAN,
-                description=text+"\n\n**Trial Membership Pathways**\n"+format_membership_trial_pathways()+
+                description=text+"\n\n"+equipment+"\n\n**Trial Membership Pathways**\n"+format_membership_trial_pathways()+
                 "\n\nUse `!trial` for more information.")
             filename="reqs.png"
         elif kind=="trials":
