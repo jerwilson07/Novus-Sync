@@ -34,3 +34,34 @@ class RankEvidenceTests(unittest.TestCase):
         members[10]=member("clan friend","member")
         with self.assertRaises(ValueError):
             build_rank_evidence(snapshot,guild,{"memberships":[]},tasks,Obj())
+
+
+    def test_trial_timing_uses_verified_episode_not_late_observation(self):
+        from ranking_rank_evidence import trial_evidence
+        import sqlite3
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE trial_analytics_episodes(episode_id INTEGER,guild_id INTEGER,discord_id INTEGER,wom_id INTEGER,started_at TEXT,entry_source TEXT,ended_at TEXT);
+        CREATE TABLE trial_kc_start_dates(episode_id INTEGER,started_at TEXT);
+        CREATE TABLE trial_kc_pathways(episode_id INTEGER,pathway TEXT);""")
+        db.execute("INSERT INTO trial_analytics_episodes VALUES (1,?,20,3,'2026-11-14T15:00:00+00:00','late',NULL)",(GUILD_ID,))
+        db.execute("INSERT INTO trial_kc_pathways VALUES (1,'raidtrial')")
+        now=datetime(2026,12,14,16,tzinfo=timezone.utc)
+        self.assertEqual(trial_evidence(db.cursor(),20,3,now),(None,"raid_trial"))
+        db.execute("INSERT INTO trial_kc_start_dates VALUES (1,'2026-11-14T15:00:00+00:00')")
+        self.assertEqual(trial_evidence(db.cursor(),20,3,now),(1,"raid_trial"))
+        self.assertEqual(trial_evidence(db.cursor(),20,99,now),(None,None))
+
+    def test_ca_requires_current_day_tracked_matching_primary(self):
+        from ranking_rank_evidence import ca_evidence
+        import sqlite3
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE runeprofile_snapshots(wom_id INTEGER,rsn TEXT,tier TEXT,points INTEGER,checked_at TEXT,status TEXT)")
+        db.execute("INSERT INTO runeprofile_snapshots VALUES(1,'Main','Master',1800,'2026-12-14T14:00:00+00:00','tracked')")
+        now=datetime(2026,12,14,15,tzinfo=timezone.utc)
+        self.assertEqual(ca_evidence(db.cursor(),1,"main",now),"master")
+        self.assertIsNone(ca_evidence(db.cursor(),1,"Different",now))
+        self.assertIsNone(ca_evidence(db.cursor(),2,"Main",now))
+        db.execute("UPDATE runeprofile_snapshots SET checked_at='2026-12-13T14:00:00+00:00'")
+        self.assertIsNone(ca_evidence(db.cursor(),1,"main",now))
