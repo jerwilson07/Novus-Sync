@@ -55,3 +55,19 @@ class CleanupInventoryTests(unittest.IsolatedAsyncioTestCase):
         with patch("discord.channel._guild_channel_factory",return_value=(None,None)):
             with self.assertRaisesRegex(ValueError,"targeted cleanup scope"):
                 await cleanup_inventory(guild)
+
+
+class NeutralOverwriteTests(unittest.TestCase):
+    def test_empty_default_only_is_removed(self):
+        from cogs.council_server_cleanup_cog import remove_neutral_default
+        original={1:(0,0),2:(1024,0),3:(0,2048),4:(0,0)}
+        self.assertEqual(remove_neutral_default(original,1),{2:(1024,0),3:(0,2048),4:(0,0)})
+        self.assertIn(1,original)
+    def test_explicit_default_grant_or_deny_is_protected(self):
+        from cogs.council_server_cleanup_cog import remove_neutral_default
+        for bits in [(1024,0),(0,2048)]:
+            with self.assertRaises(ValueError):
+                remove_neutral_default({1:bits},1)
+    def test_already_removed_is_idempotent(self):
+        from cogs.council_server_cleanup_cog import remove_neutral_default
+        self.assertEqual(remove_neutral_default({2:(1024,0)},1),{2:(1024,0)})

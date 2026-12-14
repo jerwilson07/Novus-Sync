@@ -11,6 +11,15 @@ log=logging.getLogger("WOMBot")
 GUILD=1532817291048124466
 SYNC=1544463223535833148
 VERSION="server-permissions-20261214-v1"
+NEUTRAL_VERSION="activity-neutral-overwrites-20261214-v1"
+ACTIVITY_HUB=1532824486578229409
+ACTIVITY_CHILDREN={
+    1532827868155871342:"drops",
+    1533333404286718043:"wise-old-guy",
+    1532828125048733777:"create-lfg",
+    1569146922843897955:"active-groups",
+}
+NEUTRAL_TARGETS={ACTIVITY_HUB,1532827868155871342,1533333404286718043}
 REASON="Council-approved permission and category cleanup (December 14, 2026)"
 CATEGORIES={
     1532957347507601419:("General-tickets","GENERAL TICKETS",False),
@@ -47,7 +56,7 @@ async def cleanup_inventory(guild):
         factory,_=_guild_channel_factory(item["type"])
         if factory is None:
             parent=int(item.get("parent_id") or 0)
-            if ident in CATEGORIES or ident in READ_ONLY or parent in CATEGORIES:
+            if ident in CATEGORIES or ident in READ_ONLY or parent in CATEGORIES or ident in NEUTRAL_TARGETS or parent==ACTIVITY_HUB:
                 raise ValueError("Unsupported channel type in targeted cleanup scope")
             log.info("Council cleanup skipping unrelated unsupported channel type=%s",item["type"])
             continue
@@ -57,6 +66,14 @@ async def cleanup_inventory(guild):
 def overwrite_snapshot(channel):
     return {target.id:tuple(p.value for p in overwrite.pair())
             for target,overwrite in channel.overwrites.items()}
+
+def remove_neutral_default(snapshot,guild_id):
+    result=dict(snapshot)
+    if guild_id in result:
+        if result[guild_id]!=(0,0):
+            raise ValueError("Refuse to remove a nonempty default overwrite")
+        del result[guild_id]
+    return result
 
 def private_category_overwrites(guild,staff):
     return {guild.default_role:discord.PermissionOverwrite(view_channel=False,read_message_history=False,send_messages=False),
@@ -75,14 +92,14 @@ def readonly_overwrites(channel,guild):
     overwrites[guild.default_role]=default
     return overwrites
 
-def done():
+def done(version=VERSION):
     with closing(sqlite3.connect("wom_multi.db",timeout=30)) as conn,conn:
         conn.execute("CREATE TABLE IF NOT EXISTS council_server_cleanup (version TEXT PRIMARY KEY)")
-        return conn.execute("SELECT 1 FROM council_server_cleanup WHERE version=?",(VERSION,)).fetchone() is not None
+        return conn.execute("SELECT 1 FROM council_server_cleanup WHERE version=?",(version,)).fetchone() is not None
 
-def finish():
+def finish(version=VERSION):
     with closing(sqlite3.connect("wom_multi.db",timeout=30)) as conn,conn:
-        conn.execute("INSERT OR IGNORE INTO council_server_cleanup VALUES (?)",(VERSION,))
+        conn.execute("INSERT OR IGNORE INTO council_server_cleanup VALUES (?)",(version,))
 
 class CouncilServerCleanup(commands.Cog):
     def __init__(self,bot):
@@ -92,15 +109,53 @@ class CouncilServerCleanup(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self):
         async with self.lock:
-            if not self.bot.user or self.bot.user.id!=SYNC or await asyncio.to_thread(done):
+            if not self.bot.user or self.bot.user.id!=SYNC:
                 return
             guild=self.bot.get_guild(GUILD)
             if not guild or not guild.me or not guild.me.guild_permissions.administrator:
                 return
             try:
-                await self.apply(guild)
+                if not await asyncio.to_thread(done):
+                    await self.apply(guild)
+                if not await asyncio.to_thread(done,NEUTRAL_VERSION):
+                    await self.clean_activity_neutral_overwrites(guild)
             except Exception:
                 log.exception("Council server cleanup withheld or incomplete; no completion receipt")
+
+    async def clean_activity_neutral_overwrites(self,guild):
+        channels=await cleanup_inventory(guild)
+        category=channels.get(ACTIVITY_HUB)
+        if not isinstance(category,discord.CategoryChannel) or category.name!="ACTIVITY HUB":
+            raise ValueError("Activity Hub identity mismatch")
+        if {c.id for c in channels.values() if getattr(c,"category_id",None)==ACTIVITY_HUB}!=set(ACTIVITY_CHILDREN):
+            raise ValueError("Activity Hub children changed; skip cosmetic cleanup")
+        for cid,suffix in ACTIVITY_CHILDREN.items():
+            child=channels[cid]
+            if not isinstance(child,discord.TextChannel) or not child.name.endswith(suffix):
+                raise ValueError("Activity Hub child identity mismatch")
+        snapshots={cid:overwrite_snapshot(channels[cid]) for cid in (ACTIVITY_HUB,*ACTIVITY_CHILDREN)}
+        expected={cid:remove_neutral_default(snapshot,guild.id) if cid in NEUTRAL_TARGETS else snapshot
+                  for cid,snapshot in snapshots.items()}
+        # These two channels are intentionally read-only, unlike the category.
+        for cid in set(ACTIVITY_CHILDREN)-NEUTRAL_TARGETS:
+            if snapshots[cid]==snapshots[ACTIVITY_HUB]:
+                raise ValueError("Unexpected synchronized read-only channel")
+        # Delete only the zero-bit @everyone override. Category sync may already
+        # propagate the change to drops and WOM, so fetch before each edit.
+        for cid in (ACTIVITY_HUB,1532827868155871342,1533333404286718043):
+            fresh=await guild.fetch_channel(cid)
+            current=overwrite_snapshot(fresh)
+            if current==expected[cid]:
+                continue
+            if current!=snapshots[cid]:
+                raise ValueError("Concurrent permission change; stop cleanup")
+            await fresh.set_permissions(guild.default_role,overwrite=None,reason=REASON)
+        for cid,wanted in expected.items():
+            fresh=await guild.fetch_channel(cid)
+            if overwrite_snapshot(fresh)!=wanted:
+                raise ValueError("Activity Hub neutral overwrite readback mismatch")
+        await asyncio.to_thread(finish,NEUTRAL_VERSION)
+        log.info("Activity Hub neutral override cleanup verified targets=3 channels_checked=5 nonzero_overrides_preserved=True")
 
     async def apply(self,guild):
         channels=await cleanup_inventory(guild)
