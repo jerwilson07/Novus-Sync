@@ -7,6 +7,7 @@ from cogs.application_cog import ApplicationCog, active_trial_card, applicant_st
 class NativeTrialStatusTests(unittest.TestCase):
     def test_trial_readback_uses_channel_aware_renderer(self):
         cog=object.__new__(ApplicationCog)
+        cog.bot=SimpleNamespace(user=SimpleNamespace(display_avatar=SimpleNamespace(url="https://example.com/bot.png")))
         native=SimpleNamespace(topic="novus-native-ticket:application",guild=SimpleNamespace(icon=None))
         legacy=SimpleNamespace(topic=None,guild=SimpleNamespace(icon=None))
         staff=discord.Embed(title="Private",description="**Applicant:** <@123>")
