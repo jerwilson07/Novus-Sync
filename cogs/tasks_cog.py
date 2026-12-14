@@ -1346,7 +1346,7 @@ class TasksCog(commands.Cog):
                                             "**Think you’d be a good fit? Apply now in "
                                             "<#1533481323883401216>.**"
                                         ),
-                                        color=0xE79A2D
+                                        color=0xD2AA7A
                                     )
                                     embed.set_footer(
                                         text="Novus Sync - Announcement"
@@ -1433,7 +1433,7 @@ class TasksCog(commands.Cog):
                                             "added to the leaderboard.\n\n"
                                             f"Check out {board_ref} and start submitting your PBs."
                                         ),
-                                        color=0xEAC17B
+                                        color=0xD2AA7A
                                     )
                                     embed.set_footer(
                                         text="Novus Sync - Personal Bests"
@@ -6403,7 +6403,7 @@ class TasksCog(commands.Cog):
         if log_channel:
             embed = discord.Embed(
                 title=("Daily Audit (Incomplete)" if failed_members else "Daily Audit") if scheduled_day else f"Sync Complete for {guild.name}",
-                color=discord.Color.blue(),
+                color=discord.Color(0x00A8E1),
                 timestamp=datetime.datetime.now()
             )
 
