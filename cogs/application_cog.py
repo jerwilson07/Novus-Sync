@@ -1,5 +1,6 @@
 """Novus applicant KC screening and staff gear review, separate from approval and tenure."""
 import asyncio
+import copy
 import os
 import datetime
 from zoneinfo import ZoneInfo
@@ -1682,7 +1683,7 @@ class ApplicationCog(commands.Cog):
         approval = final_approval(channel.id, report_id)
         if not approval or public_report(card):
             return card
-        card = card.copy()
+        card = discord.Embed.from_dict(copy.deepcopy(card.to_dict()))
         reviewer_id, pathway = approval
         for i, field in enumerate(card.fields):
             if field.name != "Application Status":
