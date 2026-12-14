@@ -12,7 +12,7 @@ from novus_roles import GUILD_ID
 from ranking_registry import GROUP_ID
 
 MAX_ROWS=1000
-RETENTION_SECONDS=366*86400
+MAX_LOG_BYTES=256*1024*1024
 
 def positive(value):
     return type(value) is int and 0<value<=2**63-1
@@ -71,12 +71,12 @@ def record_observation(db_path,snapshot,*,now):
         if latest is not None and at<latest:
             raise ValueError("Out-of-order eligibility observation")
         # Limit capture cadence; never write a synthetic observation for a gap.
-        if latest is not None and at-latest<60:
+        if latest is not None and at-latest<900:
             return "throttled"
+        used=db.execute("SELECT COALESCE(SUM(length(record_json)),0) FROM cp_membership_observations").fetchone()[0]
+        if used+len(raw)>MAX_LOG_BYTES:
+            raise ValueError("Observation capacity reached; staff retention review required")
         db.execute("INSERT INTO cp_membership_observations VALUES (?,?,?)",(at,digest,raw))
-        # Observations support reconciliation; retain a bounded window.
-        # Committed award evidence must be retained separately before expiry.
-        db.execute("DELETE FROM cp_membership_observations WHERE observed_at<?",(now-RETENTION_SECONDS,))
         return "recorded"
 
 def exact_observation(db_path,at):
