@@ -102,9 +102,10 @@ class EventStartTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("The Corrupted Gauntlet",content)
                 self.assertIn("Theatre of Blood",content)
                 self.assertIn(event.url,content)
-                self.assertTrue(content.startswith("**NOVUS | Weekly Competitions Are Live!**\n"))
+                self.assertTrue(content.startswith("## NOVUS | Weekly Competitions Are Live!\n\n"))
                 self.assertIn("\n**BOTW:** ",content)
                 self.assertIn("\n**ROTW:** ",content)
+                self.assertIn("*Good luck, everyone!*",content)
 
 
     async def test_refresh_existing_verified_notice_without_reposting(self):
@@ -154,5 +155,5 @@ class EventStartTests(unittest.IsolatedAsyncioTestCase):
                 send.assert_not_awaited()
                 channel.fetch_message.assert_awaited_once_with(100)
                 message.edit.assert_awaited_once()
-                self.assertIn("**NOVUS | Weekly Competitions Are Live!**",message.edit.await_args.kwargs["content"])
+                self.assertIn("## NOVUS | Weekly Competitions Are Live!",message.edit.await_args.kwargs["content"])
                 self.assertEqual(message.edit.await_args.kwargs["allowed_mentions"].to_dict(),{"parse":[]})
