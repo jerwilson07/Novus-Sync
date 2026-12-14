@@ -33,6 +33,27 @@ EVENT_ROLES={
 }
 STAFF={1532830960062693396:"Moderator",1533587986204069908:"Trial Moderator"}
 
+async def cleanup_inventory(guild):
+    """Read fresh channels without failing on unrelated newer Discord types."""
+    from discord.channel import _guild_channel_factory
+    raw=await guild._state.http.get_all_guild_channels(guild.id)
+    channels={}
+    seen=set()
+    for item in raw:
+        ident=int(item["id"])
+        if ident in seen:
+            raise ValueError("Duplicate channel in cleanup inventory")
+        seen.add(ident)
+        factory,_=_guild_channel_factory(item["type"])
+        if factory is None:
+            parent=int(item.get("parent_id") or 0)
+            if ident in CATEGORIES or ident in READ_ONLY or parent in CATEGORIES:
+                raise ValueError("Unsupported channel type in targeted cleanup scope")
+            log.info("Council cleanup skipping unrelated unsupported channel type=%s",item["type"])
+            continue
+        channels[ident]=factory(guild=guild,state=guild._state,data=item)
+    return channels
+
 def overwrite_snapshot(channel):
     return {target.id:tuple(p.value for p in overwrite.pair())
             for target,overwrite in channel.overwrites.items()}
@@ -82,7 +103,7 @@ class CouncilServerCleanup(commands.Cog):
                 log.exception("Council server cleanup withheld or incomplete; no completion receipt")
 
     async def apply(self,guild):
-        channels={c.id:c for c in await guild.fetch_channels()}
+        channels=await cleanup_inventory(guild)
         roles={r.id:r for r in await guild.fetch_roles()}
         staff=[]
         for rid,name in STAFF.items():
@@ -96,21 +117,21 @@ class CouncilServerCleanup(commands.Cog):
         for cid,(old,new,make_private) in CATEGORIES.items():
             ch=channels.get(cid)
             if not isinstance(ch,discord.CategoryChannel) or ch.guild.id!=GUILD or ch.name not in (old,new):
-                raise ValueError("Category identity mismatch")
+                raise ValueError(f"Category identity mismatch: {cid}")
             children=[c for c in channels.values() if getattr(c,"category_id",None)==cid]
             snapshots={c.id:overwrite_snapshot(c) for c in children}
             before=overwrite_snapshot(ch)
             if make_private:
                 if before not in ({},desired_snapshot):
-                    raise ValueError("Ticket category permissions changed since export")
+                    raise ValueError(f"Ticket category permissions changed since export: {cid}")
                 if before!=desired_snapshot and any(v==before for v in snapshots.values()):
-                    raise ValueError("Ticket category has synchronized children; preserve existing access")
+                    raise ValueError(f"Ticket category has synchronized children; preserve existing access: {cid}")
             category_jobs.append((ch,new,make_private,before,snapshots))
         read_jobs=[]
         for cid,suffix in READ_ONLY.items():
             ch=channels.get(cid)
             if not isinstance(ch,discord.TextChannel) or ch.guild.id!=GUILD or not ch.name.endswith(suffix):
-                raise ValueError("Read-only channel identity mismatch")
+                raise ValueError(f"Read-only channel identity mismatch: {cid}")
             read_jobs.append((ch,readonly_overwrites(ch,guild)))
         role_jobs=[]
         for rid,(name,old_bits) in EVENT_ROLES.items():
@@ -119,7 +140,7 @@ class CouncilServerCleanup(commands.Cog):
             desired.create_events=False
             if (not role or role.name!=name or role.managed or role>=guild.me.top_role
                     or role.permissions.value not in (old_bits,desired.value)):
-                raise ValueError("Event role identity or permission mismatch")
+                raise ValueError(f"Event role identity or permission mismatch: {rid}")
             role_jobs.append((role,desired))
         # All identities and existing ticket permissions are checked before mutations.
         for ch,new,make_private,before,snapshots in category_jobs:

@@ -36,3 +36,22 @@ class ServerCleanupTests(unittest.TestCase):
         self.assertFalse(overwrites[everyone].view_channel)
         self.assertTrue(overwrites[staff].view_channel)
         self.assertTrue(overwrites[staff].send_messages)
+
+
+class CleanupInventoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unrelated_unsupported_type_is_skipped(self):
+        from unittest.mock import AsyncMock, patch
+        from cogs.council_server_cleanup_cog import cleanup_inventory
+        raw=[{"id":"1","type":20,"parent_id":None},{"id":"2","type":0}]
+        guild=SimpleNamespace(id=123,_state=SimpleNamespace(http=SimpleNamespace(get_all_guild_channels=AsyncMock(return_value=raw))))
+        factory=MagicMock()
+        with patch("discord.channel._guild_channel_factory",side_effect=[(None,None),(factory,None)]):
+            self.assertEqual(await cleanup_inventory(guild),{2:factory.return_value})
+    async def test_unsupported_child_blocks_cleanup(self):
+        from unittest.mock import AsyncMock, patch
+        from cogs.council_server_cleanup_cog import cleanup_inventory,CATEGORIES
+        raw=[{"id":"1","type":20,"parent_id":str(next(iter(CATEGORIES)))}]
+        guild=SimpleNamespace(id=123,_state=SimpleNamespace(http=SimpleNamespace(get_all_guild_channels=AsyncMock(return_value=raw))))
+        with patch("discord.channel._guild_channel_factory",return_value=(None,None)):
+            with self.assertRaisesRegex(ValueError,"targeted cleanup scope"):
+                await cleanup_inventory(guild)
