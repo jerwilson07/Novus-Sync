@@ -166,6 +166,14 @@ class RankingRegistryCog(commands.Cog):
                             raise ValueError("Wrong configured WOM group")
                         snapshot=build_contributions_snapshot(group,primary,alts,guild,external_trial_profiles=external)
                         snapshot["rank_evidence"]=build_rank_evidence(snapshot,guild,group,tasks,db.cursor())
+                    if os.environ.get("CP_PRESTIGE_KC_ENABLED")=="true":
+                        from ranking_prestige_loader import PrestigeEvidenceLoader
+                        if not hasattr(self,"prestige_loader"):
+                            self.prestige_loader=PrestigeEvidenceLoader(self.bot.http_session)
+                        try:
+                            await asyncio.wait_for(self.prestige_loader.enrich(snapshot),timeout=12)
+                        except asyncio.TimeoutError:
+                            pass
                     if os.environ.get("CP_TRIAL_COMPLETION_ENABLED")=="true":
                         app=self.bot.get_cog("ApplicationCog")
                         if app is not None:
