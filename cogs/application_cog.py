@@ -3549,7 +3549,8 @@ class ApplicationCog(commands.Cog):
                                 continue
                             card=private_eligibility(report)
                             desired=active_trial_card(card,trial)
-                            public=applicant_status_embed(desired,submitted=True)
+                            # Compare the same channel-aware renderer used by edit_application_report.
+                            public=self.applicant_card(channel,desired,submitted=True)
                             if public_report(report.embeds[0]) and public_status_key(report.embeds[0])!=public_status_key(public):
                                 await self.edit_application_report(report,desired)
                                 confirmed=await channel.fetch_message(report_id)
