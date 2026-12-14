@@ -109,7 +109,7 @@ class VerifyCog(commands.Cog):
             reviewed = already and not was_trial
             embed = discord.Embed(
                 title="Membership Reviewed" if reviewed else f"{check()} Membership Approved",
-                color=discord.Color.blurple() if reviewed else discord.Color.green(),
+                color=discord.Color(0x00A8E1) if reviewed else discord.Color.green(),
                 timestamp=datetime.datetime.now(datetime.timezone.utc),
             )
             status = "Existing member • No promotion required" if reviewed else (f"{check()} Trial Member → Member" if was_trial else f"{check()} Member access granted")
