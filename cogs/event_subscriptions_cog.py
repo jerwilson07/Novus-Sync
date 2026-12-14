@@ -9,7 +9,8 @@ from event_mentions import EVENTS_ROLE_ID
 
 log=logging.getLogger(__name__)
 DB="wom_multi.db"
-ASSIGN_CHANNEL=1532961221698129990
+ASSIGN_CHANNEL=1532961221698129990  # legacy recovery only
+LFG_CHANNEL=1532828125048733777
 ELIGIBLE={ROLE_IDS["member"],ROLE_IDS["trial member"]}
 TITLE="Event Notifications"
 REDUNDANT_PANEL_ID=1581206202497368095
@@ -93,10 +94,19 @@ class EventSubscriptions(commands.Cog):
             except Exception:
                 log.exception("Events default join failed member=%s",member.id)
     async def ensure_panel(self,guild):
-        """Use the existing reaction-role card, never create a competing panel."""
-        channel=await guild.fetch_channel(ASSIGN_CHANNEL)
-        if not isinstance(channel,discord.TextChannel) or channel.id!=ASSIGN_CHANNEL or channel.guild.id!=GUILD_ID:
-            raise ValueError("Assign Roles destination mismatch")
+        """Verify notification access in the new destination or during legacy migration."""
+        for channel_id in (LFG_CHANNEL,ASSIGN_CHANNEL,LFG_CHANNEL):
+            try:
+                if await self.ensure_panel_in(guild,channel_id):
+                    return True
+            except discord.NotFound:
+                continue
+        return False
+
+    async def ensure_panel_in(self,guild,channel_id):
+        channel=await guild.fetch_channel(channel_id)
+        if not isinstance(channel,discord.TextChannel) or channel.id!=channel_id or channel.guild.id!=GUILD_ID:
+            return False
         perms=channel.permissions_for(guild.me)
         if not all(getattr(perms,key,False) for key in ("view_channel","read_message_history")):
             return False
@@ -106,7 +116,7 @@ class EventSubscriptions(commands.Cog):
                 return False
             effective=channel.permissions_for(role)
             if not all(getattr(effective,key,False) for key in ("view_channel","read_message_history")):
-                log.warning("Events rollout withheld: Assign Roles inaccessible to role=%s",rid)
+                log.warning("Events rollout withheld: notification channel inaccessible channel=%s role=%s",channel_id,rid)
                 return False
         def existing_reaction_card(msg):
             if (not msg.author.bot or len(msg.embeds)!=1 or getattr(msg,"components",None)
@@ -127,6 +137,8 @@ class EventSubscriptions(commands.Cog):
                 native=True
         if native:
             return True
+        if channel_id!=ASSIGN_CHANNEL:
+            return False
         if len(cards)!=1:
             log.warning("Events rollout withheld: existing reaction card count=%s",len(cards))
             return False

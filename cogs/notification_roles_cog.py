@@ -8,8 +8,11 @@ from novus_roles import GUILD_ID, ROLE_IDS, STAFF_IDS
 from cogs import event_subscriptions_cog as defaults
 
 log = logging.getLogger(__name__)
-CHANNEL = 1532961221698129990
+LEGACY_CHANNEL = 1532961221698129990
 LFG = 1532828125048733777
+CHANNEL = LFG
+LFG_POLICY_MESSAGE = 1577131968452100147
+LFG_POLICY_COPY = "**All PvM is split by default.**\n\nFFA requires unanimous agreement before the activity begins, including Ironmen.\n\nThe requesting player must retain proof of agreement."
 EVENTS = 1541481139204784208
 CYAN = 0x00A8E1
 ACCESS = frozenset({ROLE_IDS[n] for n in ("verified","clan friend","member","trial member")} | STAFF_IDS)
@@ -95,7 +98,7 @@ class PrivateSelect(discord.ui.Select):
                          max_values=len(options),options=options)
 
     async def callback(self,i):
-        if i.user.id != self.member_id or i.guild_id != GUILD_ID or i.channel_id != CHANNEL:
+        if i.user.id != self.member_id or i.guild_id != GUILD_ID or i.channel_id != self.cog.active_channel:
             return await i.response.send_message("This selection is not available to you.",ephemeral=True)
         await i.response.defer(ephemeral=True,thinking=True)
         try:
@@ -147,8 +150,8 @@ class PublicView(discord.ui.View):
         self.add_item(button)
 
     async def open(self,i):
-        if i.guild_id != GUILD_ID or i.channel_id != CHANNEL:
-            return await i.response.send_message("Use the Assign Roles channel.",ephemeral=True)
+        if i.guild_id != GUILD_ID or i.channel_id != self.cog.active_channel:
+            return await i.response.send_message("Use <#1532828125048733777> to manage notifications.",ephemeral=True)
         try:
             fresh=await i.guild.fetch_member(i.user.id)
             if not allowed(fresh):
@@ -265,12 +268,12 @@ class NotificationPanel(discord.ui.LayoutView):
             raise ValueError("Notification panel exceeds Discord component limit")
 
     def valid(self,i):
-        return (i.guild_id==GUILD_ID and i.channel_id==CHANNEL and
+        return (i.guild_id==GUILD_ID and i.channel_id==self.cog.active_channel and
                 (self.member_id is None or i.user.id==self.member_id))
 
     async def open(self,i):
         if not self.valid(i):
-            return await i.response.send_message("Use the Assign Roles channel.",ephemeral=True)
+            return await i.response.send_message("Use <#1532828125048733777> to manage notifications.",ephemeral=True)
         await i.response.defer(ephemeral=True,thinking=True)
         try:
             member=await i.guild.fetch_member(i.user.id)
@@ -306,6 +309,7 @@ class NotificationRoles(commands.Cog):
         self.bot=bot
         self.lock=asyncio.Lock()
         self.publish_lock=asyncio.Lock()
+        self.active_channel=LEGACY_CHANNEL
         self.views=[]
     async def cog_load(self):
         # Legacy buttons remain functional until their verified replacement is posted.
@@ -319,7 +323,7 @@ class NotificationRoles(commands.Cog):
             view.stop()
 
     async def change_roles(self,i,target):
-        if i.guild_id!=GUILD_ID or i.channel_id!=CHANNEL:
+        if i.guild_id!=GUILD_ID or i.channel_id!=self.active_channel:
             raise ValueError("Wrong destination")
         if target not in ("enable","disable") and target not in ALL_IDS:
             raise ValueError("Unknown role")
@@ -354,9 +358,8 @@ class NotificationRoles(commands.Cog):
                     if target in ALL_IDS else "All notification roles "+("enabled." if selected else "disabled."))
                 return confirmed,message
 
-    async def publish(self,guild):
-        channel=await guild.fetch_channel(CHANNEL)
-        if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID or channel.id!=CHANNEL:
+    async def publish_in(self,guild,channel,*,after=0):
+        if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID or channel.id not in (CHANNEL,LEGACY_CHANNEL):
             raise ValueError("Notification panel destination mismatch")
         all_roles(guild)
         perms=channel.permissions_for(guild.me)
@@ -370,8 +373,8 @@ class NotificationRoles(commands.Cog):
                 found.append(msg)
             elif any(is_native_panel(msg,self.bot.user.id,key) for key in GROUPS):
                 legacy.append(msg)
-        if len(found)>1:
-            raise ValueError("Duplicate unified panels; staff review required")
+        if len(found)>1 or (found and found[0].id<=after):
+            raise ValueError("Duplicate or out-of-order unified panels; staff review required")
         if not self._unified_registered:
             view=NotificationPanel(self,guild)
             self.bot.add_view(view)
@@ -393,9 +396,10 @@ class NotificationRoles(commands.Cog):
         else:
             sent=await channel.send(view=view,silent=True,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(sent.id)
-            if not is_unified_panel(confirmed,self.bot.user.id):
+            if (not is_unified_panel(confirmed,self.bot.user.id) or confirmed.id<=after
+                    or button_layout(confirmed.components)!=button_layout(view.children)):
                 raise ValueError("Unified panel readback failed; existing panels retained")
-        log.info("Unified Novus notification panel verified channel=%s message=%s",CHANNEL,confirmed.id)
+        log.info("Unified Novus notification panel verified channel=%s message=%s",channel.id,confirmed.id)
         for old in legacy:
             try:
                 latest=await channel.fetch_message(old.id)
@@ -404,6 +408,86 @@ class NotificationRoles(commands.Cog):
             except discord.NotFound:
                 continue
         log.info("Unified notification panel migration complete; old native panels=%s",len(legacy))
+        return confirmed
+
+    async def publish(self,guild):
+        """Move the verified unified panel after Raider's policy; preserve preferences and old access until readback."""
+        source=None
+        try:
+            source=await guild.fetch_channel(LEGACY_CHANNEL)
+        except discord.NotFound:
+            pass
+        if source is not None and (not isinstance(source,discord.TextChannel) or source.guild.id!=GUILD_ID):
+            raise ValueError("Legacy notification channel identity mismatch")
+        try:
+            channel=await guild.fetch_channel(CHANNEL)
+            if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID:
+                raise ValueError("Create LFG destination mismatch")
+            policy=await channel.fetch_message(LFG_POLICY_MESSAGE)
+            if (not policy.author.bot or policy.author.id==self.bot.user.id or policy.webhook_id
+                    or len(policy.embeds)!=1 or policy.components
+                    or policy.embeds[0].title!="NOVUS | Split Policy"
+                    or policy.embeds[0].description!=LFG_POLICY_COPY):
+                raise ValueError("Revised split policy not verified")
+            lfg=[]
+            async for msg in channel.history(limit=100):
+                if (msg.id<policy.id and msg.author.id==policy.author.id and not msg.webhook_id
+                        and len(msg.embeds)==1 and msg.embeds[0].title=="NOVUS | Looking for Group"
+                        and set(nested_ids(msg.components))=={"create_raid","create_boss"}):
+                    lfg.append(msg)
+            if len(lfg)!=1:
+                raise ValueError("Create LFG panel order unavailable")
+            def can_read(ch,member):
+                p=ch.permissions_for(member)
+                return p.view_channel and p.read_message_history
+            for rid in ACCESS:
+                role=guild.get_role(rid)
+                if role is None:
+                    raise ValueError("Notification access role missing")
+                if source is not None and can_read(source,role) and not can_read(channel,role):
+                    raise ValueError("Create LFG would restrict an existing notification access role")
+            if source is not None:
+                if not guild.chunked:
+                    await guild.chunk()
+                if not guild.chunked:
+                    raise ValueError("Member access verification unavailable")
+                if any(allowed(m) and can_read(source,m) and not can_read(channel,m) for m in guild.members):
+                    raise ValueError("Create LFG would restrict existing notification access")
+            for rid in defaults.ELIGIBLE:
+                if not can_read(channel,guild.get_role(rid)):
+                    raise ValueError("Full or trial member access unavailable")
+            old=[]
+            if source is not None:
+                async for msg in source.history(limit=None):
+                    if is_unified_panel(msg,self.bot.user.id) or any(is_native_panel(msg,self.bot.user.id,k) for k in GROUPS):
+                        old.append(msg)
+            if sum(is_unified_panel(m,self.bot.user.id) for m in old)>1:
+                raise ValueError("Ambiguous legacy unified panel")
+            confirmed=await self.publish_in(guild,channel,after=policy.id)
+            if any(m.pinned for m in old) and not confirmed.pinned:
+                await confirmed.pin(reason="Preserve notification panel pin after LFG consolidation")
+                confirmed=await channel.fetch_message(confirmed.id)
+                if not confirmed.pinned or not is_unified_panel(confirmed,self.bot.user.id):
+                    raise ValueError("Notification pin readback failed")
+            self.active_channel=CHANNEL
+            log.info("Create LFG notification migration verified channel=%s policy=%s message=%s",CHANNEL,policy.id,confirmed.id)
+            for old_message in old:
+                try:
+                    latest=await source.fetch_message(old_message.id)
+                    if is_unified_panel(latest,self.bot.user.id) or any(is_native_panel(latest,self.bot.user.id,k) for k in GROUPS):
+                        await latest.delete()
+                except discord.NotFound:
+                    continue
+                except discord.HTTPException:
+                    log.warning("Legacy notification cleanup incomplete message=%s",old_message.id,exc_info=True)
+        except Exception:
+            log.exception("Create LFG notification migration withheld")
+            if self.active_channel!=CHANNEL and source is not None:
+                await self.publish_in(guild,source)
+            return
+        events=self.bot.get_cog("EventSubscriptions")
+        if events and not events.ready and not events.running:
+            await events.on_ready()
 
     @commands.Cog.listener()
     async def on_ready(self):

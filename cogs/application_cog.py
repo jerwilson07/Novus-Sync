@@ -511,9 +511,9 @@ WELCOME_TEXT = """## Welcome to Novus!
 
 **🌍 Home World:** 346
 
-**Looking for PvM?** Select pings in {assign_roles} or find teammates in {create_lfg}.
+**Looking for PvM?** Find teammates and manage notifications in {create_lfg}.
 
-**{raid_elder}Raid Academy:** Learn raids and improve your mechanics in {raid_academy}.
+**{raid_elder}Raid Academy:** Learn raids and improve your mechanics in {support_hub}.
 
 **{paragon}PvM Diary:** Use `/diary` to track your PvM rank progress.
 
@@ -549,11 +549,11 @@ def is_recorded_graduation(channel_id,report_id,applicant_id,pathway):
 
 def welcome_text(guild,*,trial=False):
     channel_names = (
-        "assign-roles", "create-lfg", "raid-academy", "join-novus",
+        "create-lfg", "join-novus",
         "support-hub", "pb-leaderboard", "tob-guide", "toa-guide", "tfa-guide",
     )
     tokens = {}
-    channel_ids = {"raid-academy": 1558346492144656465, "join-novus": 1537889319220551753, "support-hub": 1533481323883401216, "tob-guide": 1545859377586511964, "toa-guide": 1548732915196764261, "tfa-guide": 1562300923823263764, "assign-roles": 1532961221698129990, "create-lfg": 1532828125048733777, "pb-leaderboard": 1568280192936443934}
+    channel_ids = {"join-novus": 1537889319220551753, "support-hub": 1533481323883401216, "tob-guide": 1545859377586511964, "toa-guide": 1548732915196764261, "tfa-guide": 1562300923823263764, "create-lfg": 1532828125048733777, "pb-leaderboard": 1568280192936443934}
     for name in channel_names:
         tokens[name.replace("-", "_")] = f"<#{channel_ids[name]}>"
     emoji_aliases = {
