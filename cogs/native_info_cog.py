@@ -83,11 +83,14 @@ def build_embed(name):
         e.description += "\n\n-# Use `!trial` for additional information."
         return e
     if name == "trial":
-        e = discord.Embed(title="NOVUS | Trial Membership Pathways", color=COLOR,
-            description="Applicants may satisfy entry requirements by completing **one** of the following pathways:")
+        sections = []
         for title, duration, action in PATHWAYS:
-            e.add_field(name=title, value=f"**Duration:** {duration}\n{action}", inline=False)
-        return e
+            action = action.replace("Novus-selected KC requirements and Combat Achievements", "**Novus-selected KC requirements and Combat Achievements**").replace("3 unique member vouches", "**3 unique member vouches**")
+            sections.append(f"**{title}**\n-# Duration: {duration}\n{action}")
+        return discord.Embed(color=COLOR, description=
+            "## NOVUS | Trial Membership Pathways\n"
+            "Applicants may satisfy entry requirements by completing **one** of the following pathways:\n\n"
+            + "\n\n".join(sections))
     if name == "ranks":
         e = discord.Embed(title="NOVUS | Clan Ranks", color=COLOR)
         for title, entries in RANK_SECTIONS:
