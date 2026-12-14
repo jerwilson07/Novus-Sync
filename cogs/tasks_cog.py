@@ -65,6 +65,10 @@ def promotion_entry_label(entry):
             f"{promotion_rank_label(member.guild, entry['target_rank'])}")
 
 
+def upcoming_promotion_label(entry):
+    return f"{promotion_entry_label(entry)} on <t:{int(entry['eligible_at'].timestamp())}:D> ({entry['days_until']}d)"
+
+
 def render_promotion_names(value, guild):
     # The raw staff report is retained for internal acknowledgement logic.
     # Cap labels at the original mention length to preserve embed limits.
@@ -5222,8 +5226,7 @@ class TasksCog(commands.Cog):
             sections.append(
                 "**Upcoming In-Game Promotions**\n"
                 + "\n".join(
-                    f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                    + f"{entry['current_rank']} → {entry['target_rank']}"
+                    upcoming_promotion_label(entry)
                     for entry in upcoming_promotions
                 )
             )
@@ -5434,9 +5437,7 @@ class TasksCog(commands.Cog):
                     "**Coming Up (Next 7 Days)**\n"
                     + "\n".join(
                         (
-                            f"{promotion_entry_label(entry)} on "
-                            f"<t:{int(entry['eligible_at'].timestamp())}:D> "
-                            f"({entry['days_until']}d)"
+                            upcoming_promotion_label(entry)
                         )
                         for entry
                         in upcoming
@@ -6214,9 +6215,10 @@ class TasksCog(commands.Cog):
                 c,
                 guild,
                 group_data,
-                upcoming_days=0
+                upcoming_days=1
             )
         )
+        upcoming_promotions = promotion_audit["upcoming"]
         due_today_promotions = (
             promotion_audit[
                 "due_today"
@@ -6491,6 +6493,18 @@ class TasksCog(commands.Cog):
                     )[:1024],
                     inline=False
                 )
+
+            if upcoming_promotions:
+                rows = [upcoming_promotion_label(entry) for entry in upcoming_promotions]
+                visible = []
+                for row in rows:
+                    if len("\n".join(visible + [row])) > 980:
+                        break
+                    visible.append(row)
+                if len(visible) < len(rows):
+                    visible.append(f"… {len(rows)-len(visible)} more; use `/promotions`.")
+                embed.add_field(name=f"Upcoming In-Game Promotions ({len(rows)})",
+                                value="\n".join(visible), inline=False)
 
             if reset_rank_updates:
                 embed.add_field(
