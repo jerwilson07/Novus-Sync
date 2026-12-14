@@ -22,3 +22,8 @@ def asset_for(name):
         path = ROOT / path
     return path if path.is_file() else None
 
+
+def novus_icon_url(guild):
+    """Use the actual clan icon, never a bot avatar, with approved artwork fallback."""
+    icon = getattr(guild, "icon", None)
+    return getattr(icon, "url", None) or ARTWORK_URLS["icon"]

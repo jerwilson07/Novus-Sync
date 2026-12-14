@@ -7,6 +7,7 @@ import unicodedata
 from contextlib import closing
 
 import discord
+from novus_artwork import novus_icon_url
 from discord.ext import commands, tasks
 
 from cogs.ticket_access_cog import GUILD_ID, reminder_db
@@ -180,7 +181,7 @@ class TicketIntroductionCog(commands.Cog):
                 legacy_title = f"NOVUS | {title}"
                 embed = discord.Embed(title=expected_title, color=color, description=description)
                 embed.add_field(name="Next Step",value="Reply in this ticket. Staff will review your response.",inline=False)
-                embed.set_thumbnail(url=(channel.guild.icon or self.bot.user.display_avatar).url)
+                embed.set_thumbnail(url=novus_icon_url(channel.guild))
                 embed.set_footer(text=FOOTER)
                 def owned_intro(message):
                     return (message.author.id == self.bot.user.id

@@ -97,3 +97,27 @@ class FinalStaffPanelTests(unittest.IsolatedAsyncioTestCase):
         from cogs.application_cog import ApplicationView
         view=ApplicationView(SimpleNamespace(), "Test", verified=True, approved=True, submitted=True, private_report_id=123)
         self.assertEqual(view.children, [])
+
+
+class ApplicationBrandingTests(unittest.TestCase):
+    def test_native_and_legacy_review_cards_use_clan_icon_and_compact_status(self):
+        import discord
+        from cogs.application_cog import ApplicationCog
+        from novus_artwork import ARTWORK_URLS, novus_icon_url
+        cog = SimpleNamespace(uses_native_ticket_marker=ApplicationCog.uses_native_ticket_marker)
+        guild = SimpleNamespace(icon=SimpleNamespace(url="https://example.com/novus.png"))
+        source = discord.Embed(description="**Applicant:** <@123>")
+        for topic in ("novus-native-ticket:application", "legacy"):
+            with self.subTest(topic=topic):
+                channel = SimpleNamespace(topic=topic, guild=guild)
+                card = ApplicationCog.applicant_card(cog, channel, source, submitted=True)
+                self.assertEqual(card.thumbnail.url, guild.icon.url)
+                self.assertEqual(len(card.description.splitlines()), 2)
+                self.assertNotIn("\n\n", card.description)
+                self.assertIn("Ready for review", card.description)
+                self.assertFalse(card.fields)
+                approved = ApplicationCog.applicant_card(cog, channel, source, approved=True)
+                self.assertIn("Application approved", approved.fields[0].value)
+                self.assertEqual(approved.thumbnail.url, guild.icon.url)
+        self.assertEqual(novus_icon_url(SimpleNamespace(icon=None)), ARTWORK_URLS["icon"])
+        self.assertEqual(novus_icon_url(None), ARTWORK_URLS["icon"])

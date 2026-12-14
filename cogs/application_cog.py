@@ -24,7 +24,7 @@ from discord.ext import commands, tasks
 from native_ticket_policy import CYAN, MEMBERSHIP_COMPLETE_PROMPT, format_membership_requirements, format_membership_trial_pathways
 from novus_emojis import EMOJIS
 from novus_brand_palette import CHAMPAGNE
-from novus_artwork import ARTWORK_URLS
+from novus_artwork import novus_icon_url
 from novus_channels import TRANSCRIPT_CHANNEL, WELCOME_CHANNELS, AREA51_CHANNEL
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
@@ -1369,11 +1369,9 @@ class ApplicationCog(commands.Cog):
 
     def applicant_card(self,channel,eligibility,*,submitted=False,approved=False):
         card=applicant_status_embed(eligibility,submitted=submitted,approved=approved)
-        if not self.uses_native_ticket_marker(channel):
-            return card
-        card.color=discord.Color(CYAN)
-        guild_icon = getattr(channel.guild, "icon", None)
-        card.set_thumbnail(url=guild_icon.url if guild_icon else ARTWORK_URLS["icon"])
+        card.set_thumbnail(url=novus_icon_url(getattr(channel, "guild", None)))
+        if self.uses_native_ticket_marker(channel):
+            card.color=discord.Color(CYAN)
         if submitted or approved:
             # Keep the meaningful approved/trial state, but remove the redundant
             # neutral submitted status; staff eligibility stays private and intact.
@@ -1383,6 +1381,8 @@ class ApplicationCog(commands.Cog):
                     if f.name=="Application Status" and f.value=="Thanks! Your application is ready for staff review.":
                         card.remove_field(i)
                         card.description="\n".join(filter(None, [(card.description or "").rstrip(), f"{check()} **Ready for review**"]))
+            return card
+        if not self.uses_native_ticket_marker(channel):
             return card
         if not any(f.name=="Application Status" and f.value==APPLICATION_PENDING_TEXT for f in card.fields):
             return card
@@ -1700,7 +1700,7 @@ class ApplicationCog(commands.Cog):
             lines.append(f"**Pathway:** {PATHWAYS[pathway]}")
             card.set_field_at(i, name=field.name, value="\n".join(lines), inline=False)
             break
-        card.set_thumbnail(url=self.bot.user.display_avatar.url)
+        card.set_thumbnail(url=novus_icon_url(getattr(channel, "guild", None)))
         if channel.id != TEST_CHANNEL:
             card.color = discord.Color.green()
         return card
@@ -1740,12 +1740,12 @@ class ApplicationCog(commands.Cog):
             trial = await self.trial_context(channel, applicant_id) if not approved else None
             if public_report(card):
                 payload, note = await self.get_payload(rsn, applicant_id, update=False)
-                card = report_embed(rsn,payload,channel.id==TEST_CHANNEL,note,reviewer,trial=trial,logo_url=(channel.guild.icon.url if self.uses_native_ticket_marker(channel) and channel.guild.icon else self.bot.user.display_avatar.url),applicant_id=applicant_id)
+                card = report_embed(rsn,payload,channel.id==TEST_CHANNEL,note,reviewer,trial=trial,logo_url=novus_icon_url(channel.guild),applicant_id=applicant_id)
                 store_private_eligibility(channel.id, report_id, card)
             card=active_trial_card(card,trial)
             if self.uses_native_ticket_marker(channel):
                 card=card.copy()
-                card.set_thumbnail(url=self.bot.user.display_avatar.url)
+                card.set_thumbnail(url=novus_icon_url(getattr(channel, "guild", None)))
             if approved:
                 card=self.final_staff_card(card, channel, report_id)
                 await interaction.followup.send(embed=card,ephemeral=True,wait=True,allowed_mentions=discord.AllowedMentions.none())
@@ -1800,7 +1800,7 @@ class ApplicationCog(commands.Cog):
             embed.add_field(name="Vouch Progress", value=f"**{len(rows)}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
             add_vouch_feedback(embed, rows)
             embed.set_footer(text="Novus Sync - Trial Vouches")
-            embed.set_thumbnail(url=self.bot.user.display_avatar.url)
+            embed.set_thumbnail(url=novus_icon_url(channel.guild))
             if legacy:
                 embed.add_field(name="Staff review", value="Existing vouch records may predate tracking. Confirm these apply to the current trial.", inline=False)
             if not private_graduation_channel(await self.bot.fetch_channel(channel.id),member):
@@ -2161,7 +2161,7 @@ class ApplicationCog(commands.Cog):
         prompt = await self.ensure_form_prompt(channel, submitted)
         # The old report stays intact until the replacement and database migration succeed.
         eligibility = private_eligibility(old)
-        replacement = await channel.send(embed=applicant_status_embed(eligibility,submitted=submitted), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=submitted, separate_prompt=True), allowed_mentions=discord.AllowedMentions.none())
+        replacement = await channel.send(embed=self.applicant_card(channel,eligibility,submitted=submitted), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=submitted, separate_prompt=True), allowed_mentions=discord.AllowedMentions.none())
         store_private_eligibility(channel.id,replacement.id,eligibility)
         try:
             with closing(db()) as conn, conn:
@@ -2229,7 +2229,7 @@ class ApplicationCog(commands.Cog):
                 except Exception:
                     logger.exception("Applicant CA research baseline could not be saved; application continues")
             trial = await self.trial_context(channel, applicant_id)
-            eligibility = report_embed(rsn, payload, test, note, trial=trial, logo_url=(channel.guild.icon.url if self.uses_native_ticket_marker(channel) and channel.guild.icon else self.bot.user.display_avatar.url), applicant_id=applicant_id)
+            eligibility = report_embed(rsn, payload, test, note, trial=trial, logo_url=novus_icon_url(channel.guild), applicant_id=applicant_id)
             message = await channel.send(embed=self.applicant_card(channel,eligibility), view=ApplicationView(self, rsn, separate_prompt=False, trial=trial is not None, graduation=trial.get("approval_pathway") if graduation_ready(trial) else False), allowed_mentions=discord.AllowedMentions.none())
             store_private_eligibility(channel.id,message.id,eligibility)
             save_report(channel.id, applicant_id, rsn, message.id)
@@ -2299,7 +2299,7 @@ class ApplicationCog(commands.Cog):
                         payload, note = await self.get_payload(rsn, applicant_id, update=False)
                         if payload or report_has_no_raid_data(message):
                             reviewer = gear_reviewer(channel.id, message.id)
-                            await self.edit_application_report(message, report_embed(rsn, payload, True, note, reviewer, logo_url=self.bot.user.display_avatar.url, applicant_id=applicant_id), content=form_content(channel.id, message.id), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, message.id)), separate_prompt=bool(get_form_prompt(channel.id))))
+                            await self.edit_application_report(message, report_embed(rsn, payload, True, note, reviewer, logo_url=novus_icon_url(channel.guild), applicant_id=applicant_id), content=form_content(channel.id, message.id), view=ApplicationView(self, rsn, verified=bool(reviewer), submitted=bool(form_submission(channel.id, message.id)), separate_prompt=bool(get_form_prompt(channel.id))))
                             logger.info("Restyled existing application test report channel=%s message=%s", channel.id, message.id)
                 else:
                     await self.publish(channel)
@@ -2533,7 +2533,7 @@ class ApplicationCog(commands.Cog):
                 return
             embed=discord.Embed(title="✦ Novus RPP • Your Progress",
                 description="**Selected Pathway:** Raid Prep Program",color=discord.Color(0x00A8E1))
-            embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
+            embed.set_thumbnail(url=novus_icon_url(interaction.guild))
             values={}
             raw=None
             parsed=None
@@ -2650,8 +2650,7 @@ class ApplicationCog(commands.Cog):
                 rsn = row[1]
                 escape = discord.utils.escape_markdown
                 response = discord.Embed(title=DETAILS_TITLE, color=discord.Color(0x00A8E1))
-                logo = self.bot.user.display_avatar
-                response.set_thumbnail(url=logo.url)
+                response.set_thumbnail(url=novus_icon_url(channel.guild))
                 response.add_field(name="Account Type", value=account_type, inline=False)
                 response.add_field(name="Membership Pathway", value=APPLICATION_OPTIONS[pathway], inline=False)
                 response.add_field(name="How They Found Us", value=escape(referral), inline=False)
@@ -2799,7 +2798,7 @@ class ApplicationCog(commands.Cog):
             description="\n\n".join([member.mention,f"**Pathway:** {PATHWAY_NAMES[pathway]}",f"**Approved by:** <@{staff}>",f"**Deadline:** <t:{int(deadline.timestamp())}:D>"])
             stamp=requested_at.replace(microsecond=0)
             card=discord.Embed(title=title,description=description,color=discord.Color.green(),timestamp=stamp)
-            card.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
+            card.set_thumbnail(url=novus_icon_url(guild))
             sent=None
             async for old in target.history(limit=None,after=requested_at-datetime.timedelta(seconds=1)):
                 if old.author.id!=self.bot.user.id or len(old.embeds)!=1:
@@ -3220,7 +3219,7 @@ class ApplicationCog(commands.Cog):
         embed.set_field_at(index,name="Application Status",value=status,inline=False)
         if not test:
             embed.color = discord.Color.green()
-        embed.set_thumbnail(url=self.bot.user.display_avatar.url)
+        embed.set_thumbnail(url=novus_icon_url(channel.guild))
         await self.edit_application_report(report, embed, content=None, view=ApplicationView(self, rsn, verified=True, approved=True, graduation=compact))
         await self.refresh_final_staff_panels(channel, report_id, embed)
         await self.reconcile_details_status(channel, report_id)
@@ -3588,10 +3587,17 @@ class ApplicationCog(commands.Cog):
                                             value=field.value.replace("200+ total raid KC", "200+ KC").replace("100+ raid KC + Infernal Cape", "100+ KC + Infernal Cape")
                                             if value!=field.value:
                                                 detail.set_field_at(i,name=field.name,value=value,inline=field.inline)
-                            elif len(cards)>1 or final_approval(cid,rid):
-                                for card in cards[:2]:
+                            else:
+                                # Keep legacy cards and evidence intact; only restyle the neutral review line and thumbnails.
+                                cards[0].set_thumbnail(url=novus_icon_url(channel.guild))
+                                for i in reversed(range(len(cards[0].fields))):
+                                    field=cards[0].fields[i]
+                                    if field.name=="Application Status" and field.value=="Thanks! Your application is ready for staff review.":
+                                        cards[0].remove_field(i)
+                                        cards[0].description="\n".join(filter(None, [(cards[0].description or "").rstrip(), f"{check()} **Ready for review**"]))
+                                for card in cards[1:2]:
                                     if card.thumbnail.url:
-                                        card.set_thumbnail(url=self.bot.user.display_avatar.url)
+                                        card.set_thumbnail(url=novus_icon_url(channel.guild))
                             if [e.to_dict() for e in cards]!=[e.to_dict() for e in report.embeds]:
                                 await self.edit_preserving_gear(report,cards)
                             if final_approval(cid,rid) and (cid,rid) not in self.welcome_layout_checked:
@@ -3606,7 +3612,7 @@ class ApplicationCog(commands.Cog):
                         if native_review_ticket(channel):
                             self.add_native_delete_control(view)
                         # Preserve every existing attachment and submitted details card.
-                        await self.edit_preserving_gear(report,[applicant_status_embed(full,submitted=submitted,approved=approved),*report.embeds[1:]],view=view)
+                        await self.edit_preserving_gear(report,[self.applicant_card(channel,full,submitted=submitted,approved=approved),*report.embeds[1:]],view=view)
                         logger.info("Application eligibility made staff-private channel=%s report=%s",cid,rid)
                 except discord.NotFound:
                     continue
@@ -3671,7 +3677,7 @@ class ApplicationCog(commands.Cog):
                     report=await channel.fetch_message(report_id)
                     if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:continue
                     graduated_reports.add((channel_id,report_id))
-                    desired=report_embed(rsn,None,trial=trial,logo_url=self.bot.user.display_avatar.url,applicant_id=applicant_id)
+                    desired=report_embed(rsn,None,trial=trial,logo_url=novus_icon_url(channel.guild),applicant_id=applicant_id)
                     view=ApplicationView(self,rsn,trial=True,graduation=trial["approval_pathway"])
                     if private_eligibility(report).to_dict()!=desired.to_dict() or application_button_layout([r.to_dict() for r in report.components])!=application_button_layout(view.to_components()):
                         await self.edit_application_report(report,desired,content=None,view=view)
@@ -4095,7 +4101,7 @@ class ApplicationCog(commands.Cog):
         trial = await self.trial_context(channel, applicant_id, fresh=True)
         graduation = trial["approval_pathway"] if graduation_ready(trial) else False
         submitted = bool(form_submission(channel.id, report_id))
-        eligibility = report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=self.bot.user.display_avatar.url, applicant_id=applicant_id)
+        eligibility = report_embed(rsn, payload, channel.id == TEST_CHANNEL, note, reviewer, trial=trial, logo_url=novus_icon_url(channel.guild), applicant_id=applicant_id)
         view = ApplicationView(self, rsn, verified=bool(reviewer), submitted=submitted, separate_prompt=bool(get_form_prompt(channel.id)), trial=trial is not None, graduation=graduation)
         await self.edit_application_report(message, eligibility, content=None if graduation else form_content(channel.id, report_id), view=view)
         # Keep the original message ID, application answers, gear review and approval history.

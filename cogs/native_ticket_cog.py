@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import discord
+from novus_artwork import novus_icon_url
 from discord.ext import commands
 from discord import app_commands
 import aiohttp
@@ -219,8 +220,8 @@ def public_panel_embed(panel,guild,artwork_url=None,config=None):
         embed.colour=discord.Colour(int(config.values[key][1:],16))
     symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
     embed.title="NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
-    if guild.icon and panel not in SUPPORT_PANEL_ORDER:
-        embed.set_thumbnail(url=guild.icon.url)
+    if panel not in SUPPORT_PANEL_ORDER:
+        embed.set_thumbnail(url=novus_icon_url(guild))
     if panel in PUBLIC_ARTWORK_ENV:
         url=artwork_url or os.environ.get(PUBLIC_ARTWORK_ENV[panel],"")
         parsed=urlsplit(url)
@@ -2207,8 +2208,7 @@ class NativeTicketCog(commands.Cog):
         embed.add_field(name="Created by",value=f"<@{record.owner_id}> · <t:{int(fresh.created_at.timestamp())}:R>",inline=False)
         embed.add_field(name="Closed by",value=f"<@{actor.id}> · <t:{int(discord.utils.utcnow().timestamp())}:R>",inline=False)
         embed.add_field(name="Participants",value="\n".join(listed) or "No participant messages",inline=False)
-        if guild.icon:
-            embed.set_thumbnail(url=guild.icon.url)
+        embed.set_thumbnail(url=novus_icon_url(guild))
         receipt=await destination.send(embed=embed,file=discord.File(io.BytesIO(data),filename=filename),
             view=ArchiveView(self,record.number,reopen=record.kind in REOPEN_KINDS),allowed_mentions=NO_MENTIONS)
         destination=await self.private_archive_channel(guild)
