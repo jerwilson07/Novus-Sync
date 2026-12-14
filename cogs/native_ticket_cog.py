@@ -1287,35 +1287,8 @@ class NativeTicketCog(commands.Cog):
             if (not isinstance(channel,discord.TextChannel) or
                     channel.id!=1532827531487477800 or channel.guild.id!=GUILD_ID):
                 raise ValueError("Rules channel identity mismatch")
-            title=branded_title("NOVUS | Community Rules")
-            description=(
-                "**1. Respect Everyone**\n"
-                "No harassment, discrimination, personal attacks, stalking or intimidation.\n\n"
-                "**2. No Racism or Hate Speech**\n"
-                "Racism, slurs and hate speech may result in immediate removal or a permanent ban.\n\n"
-                "**3. Leave Your Ego at the Door**\n"
-                "Confidence is welcome. No elitism, gatekeeping or belittling others.\n\n"
-                "**4. No Drama**\n"
-                "Keep personal disputes and unnecessary conflict out of Novus.\n\n"
-                "**5. Keep It Constructive**\n"
-                "Feedback is encouraged. No flaming, raging or excessive blaming.\n\n"
-                "**6. No Scamming or Luring**\n"
-                "Scamming, luring or intentionally deceiving members will result in **immediate removal**.\n\n"
-                "**7. Split Drops by Default**\n"
-                "All PvM is split unless everyone agrees to FFA beforehand, including Ironmen.\n"
-                "-# The player requesting FFA must retain proof of unanimous agreement.\n\n"
-                "**8. Use Appropriate Channels**\n"
-                "Keep conversations, LFG and media in designated channels.\n\n"
-                "**9. Respect Voice Channels**\n"
-                "Avoid excessive noise, talking over others and disruptive behavior.\n\n"
-                "**10. No Spam or Advertising**\n"
-                "No spam, excessive pings or unapproved advertising.\n\n"
-                "**11. Play Fair**\n"
-                "Do not engage in or promote botting, RWT, cheating or other violations of Jagex's rules.\n\n"
-                "**12. Have Fun**\n"
-                "Help maintain a welcoming, skilled and enjoyable PvM community.\n\n"
-                "-# Staff reserve the right to address behavior that negatively impacts the community, even if not explicitly listed above."
-            )
+            title=branded_title("NOVUS | Code of Conduct")
+            description="Novus is a PvM-first, social-second clan built on high-quality gameplay, continuous improvement and mutual respect. We value skill, accountability and teamwork without ego or unnecessary drama.\n\n**Our Culture**\nLeave your ego at the door. Confidence and friendly banter are welcome; elitism, gatekeeping, belittling others and unnecessary drama are not. Accept constructive feedback, own your mistakes and respect your teammates' time.\n\n**Game Integrity**\nFollow Jagex's rules. Botting, RWT, cheating and promoting prohibited activities are not tolerated. Scamming, luring or intentionally deceiving members will result in **immediate removal**.\n\n**PvM & Splits**\nAll PvM is split by default. FFA requires unanimous agreement before the activity begins, including Ironmen. The requesting player must retain proof of agreement.\nArrive prepared, bring appropriate gear and play to the best of your ability. No intentional griefing, flaming, raging or excessive blaming.\n\n**Respect & Communication**\nNo harassment, discrimination, personal attacks, stalking or intimidation. Racism, slurs and hate speech may result in immediate removal or a permanent ban. Keep personal disputes and divisive political discussions out of Novus.\n\n**Discord & Voice Channels**\nUse designated channels for conversations, LFG and media. No spam, excessive pings or unapproved advertising. Respect others in voice chat; minimize background noise, talking over others and disruptions during PvM.\n\n**Item Loans**\nLoans are at the lender's own risk. Full-value collateral and supporting evidence are strongly encouraged.\n\n**Membership & Tenure**\nDepartures and returns are subject to our established membership and tenure policies. Reinstatement is at staff discretion.\n\n**Disciplinary Process**\nWarnings, temporary restrictions or removal may be issued based on the severity and recurrence of misconduct. Staff reserve the right to address behavior that negatively impacts the community, even if not explicitly listed above.\n\n**Earn your achievements. Respect your teammates. Enjoy the game.**"
             embed=discord.Embed(title=title,description=description,color=CYAN)
             def receipt():
                 with self.store.transaction() as db:
@@ -1338,7 +1311,7 @@ class NativeTicketCog(commands.Cog):
                         raise ValueError("Rules refresh readback mismatch")
                     logger.info("Native community rules refreshed channel=%s message=%s",channel.id,message.id)
                 return
-            existing=[m async for m in channel.history(limit=100) if matches(m)]
+            existing=[m async for m in channel.history(limit=None) if matches(m)]
             if len(existing)>1:
                 raise ValueError("Ambiguous native rules posts")
             if existing:
