@@ -279,7 +279,7 @@ class RuneProfileCog(commands.Cog):
 • KC eligibility is included in the trial progress report; full membership still requires staff approval.
 
 **Raids Prep Program**
-• WOM tracks required KC and RuneProfile tracks the eight specified CAs.
+• WOM tracks required KC and RuneProfile tracks the eleven specified CAs.
 • Final raid stage: 5 CoX, 5 ToB and 10 Expert ToA KC. Clan teams, deathless completions and VC are encouraged, not mandatory.
 • Other boss objectives and staff review remain in place.
 
