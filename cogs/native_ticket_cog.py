@@ -357,7 +357,7 @@ class RequestModal(discord.ui.Modal):
 STANDARD_TITLES = frozenset(("NOVUS | The Standard", "✦ NOVUS | The Standard"))
 STANDARD_INTRO = ("Novus is a **PvM-first, social-second clan** built on high-quality gameplay, continuous improvement and mutual respect. We value skill, accountability and teamwork without ego or unnecessary drama.\n\n"
     "Leave your ego at the door, respect your teammates and always strive to improve.\n\n"
-    "Explore our standards and membership pathways below.")
+    "Explore our standards and membership pathways below.\n\n🌍 **Home World:** 346")
 ROSTER_TITLES = frozenset(("NOVUS | Leadership & Staff", "✦ NOVUS | Leadership & Staff"))
 STANDARD_LEGACY_CONTROLS = {"novus:standard:v1:"+k for k in ("requirements","trials","ranks","diary")}
 STANDARD_SELECT_ID = "novus:standard:v2:navigate"
