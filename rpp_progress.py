@@ -6,7 +6,10 @@ RPP_CA = (
     (651, "Dancing Queen", "The Mad Angel"),
     (652, "Smite Fight", "The Mad Angel"),
     (648, "Perfect Mad Angel", "The Mad Angel"),
+    (501, "Tentacular", "The Whisperer"),
     (500, "Perfect Whisperer", "The Whisperer"),
+    (510, "Serpentine Solo", "The Leviathan"),
+    (509, "Perfect Leviathan", "The Leviathan"),
     (102, "Perfect Corrupted Hunllef", "Corrupted Hunllef"),
     (106, "Wolf Puncher II", "Corrupted Hunllef"),
     (606, "Fire Fighter", "Yama"),
@@ -25,6 +28,19 @@ RPP_KC = (
 )
 MANUAL_PROOF = ()
 
+# Shared display mapping; do not infer completed new tasks from older totals.
+def ca_boss_name(monster):
+    name=monster.removeprefix("The ")
+    return "Corrupted Gauntlet" if name=="Corrupted Hunllef" else name
+
+
+def ca_boss_counts():
+    counts={}
+    for _,_,monster in RPP_CA:
+        name=ca_boss_name(monster)
+        counts[name]=counts.get(name,0)+1
+    return counts
+
 def ca_progress(payload):
     rows = payload.get("data",[]) if isinstance(payload,dict) else []
     if not isinstance(rows,list):
@@ -34,7 +50,7 @@ def ca_progress(payload):
         matches=[r for r in rows if isinstance(r,dict) and r.get("index")==index]
         task=matches[0] if len(matches)==1 else {}
         valid=(str(task.get("name","")).casefold()==name.casefold()
-            and str(task.get("monster","")).casefold()==monster.casefold())
+            and str(task.get("monster","")).strip().casefold().removeprefix("the ")==monster.casefold().removeprefix("the "))
         state="unverified"
         if valid and task.get("exempt") is False and type(task.get("completed")) is bool:
             state="complete" if task["completed"] else "incomplete"
