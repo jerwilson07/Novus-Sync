@@ -213,6 +213,7 @@ class CompactReviewLayoutTests(unittest.IsolatedAsyncioTestCase):
     async def test_example_layout(self):
         from cogs.rwt_monitoring_cog import example_payload
         embed,view = example_payload()
-        self.assertEqual([f.name for f in embed.fields],["Message","Reason","Detection score","Status"])
-        self.assertIn("\nJump to message",embed.fields[0].value)
+        self.assertEqual([f.name for f in embed.fields],["Member","Message","Reason","Detection score","Status"])
+        self.assertEqual(embed.fields[0].value,"Example member")
+        self.assertIn("\nJump to message",embed.fields[1].value)
         self.assertTrue(all(b.disabled for b in view.children))

@@ -137,8 +137,7 @@ def private_staff_channel(guild):
 def embed_for(row, example=False):
     status = DECISIONS.get(row["status"], "Pending staff review")
     embed = discord.Embed(title=TITLE, color=0xF0B232)
-    if not example:
-        embed.add_field(name="Member",value=f'<@{row["author_id"]}>',inline=False)
+    embed.add_field(name="Member",value="Example member" if example else f'<@{row["author_id"]}>',inline=False)
     # Escape formatting and mentions; original text is retained in SQLite.
     body = discord.utils.escape_mentions(discord.utils.escape_markdown(row["content"]))
     link = "Jump to message (shown on real alerts)" if example else (
