@@ -935,7 +935,7 @@ class WeeklyPrizeClaims(commands.Cog):
         if parse_time(rows[1]["end_at"]) != end:
             raise ValueError("Competition end times differ")
         start, finish = next_competition_window(end)
-        if not selection_deadline(end)+dt.timedelta(hours=1) <= now < min(finish, start+dt.timedelta(days=1)):
+        if not selection_deadline(end) <= now < min(finish, start+dt.timedelta(days=1)):
             return
         reconcile_only = now >= start
         ids = (created["BOTW"],created["ROTW"])
@@ -1043,7 +1043,13 @@ class WeeklyPrizeClaims(commands.Cog):
             if not reserve("post"):
                 log.warning("Combined weekly announcement reserved but missing boss=%s raid=%s; staff review",*ids)
                 return
-            sent=await channel.send(embed=card,**event_announcement_mentions(guild,channel))
+            announcement = event_announcement_mentions(guild,channel)
+            # The native event link in the message lets members open the upcoming
+            # event and mark Interested before Monday, without another ping/post.
+            event_url = f"https://discord.com/events/{guild.id}/{event.id}"
+            announcement["content"] = "\n".join(filter(None, (
+                announcement["content"], f"Mark **Interested** before Monday's launch: {event_url}")))
+            sent=await channel.send(embed=card,**announcement)
             message=await channel.fetch_message(sent.id)
             verify_post(message,event.id)
         record("post",message.id)
@@ -1136,6 +1142,14 @@ class WeeklyPrizeClaims(commands.Cog):
                     await message.edit(content=content,embed=card,allowed_mentions=discord.AllowedMentions.none())
                 finish_selection_handoff(boss_id,raid_id,message.id)
                 log.info("Combined weekly selection handoff delivered boss=%s raid=%s message=%s",boss_id,raid_id,message.id)
+                # If both choices are already final at the cutoff, publish during
+                # this scan instead of waiting for another 15-minute interval.
+                if selection_deadline(end) <= now < start and all(selection_confirmed(s) for s in selections):
+                    created = await self.ensure_next_wom(rows,selections,now)
+                    event_id = await self.publish_next_week(guild,rows,selections,created,now)
+                    if event_id:
+                        verified_card = combined_selection_card(rows,selections,guild,created,event_id)
+                        await message.edit(content="Upcoming WOM competitions verified.",embed=verified_card,allowed_mentions=discord.AllowedMentions.none())
             except Exception:
                 log.exception("Combined weekly selection handoff requires review boss=%s raid=%s",boss_id,raid_id)
 
