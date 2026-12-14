@@ -6953,17 +6953,16 @@ class TasksCog(commands.Cog):
         await self.bot.wait_until_ready()
 
         for guild in self.bot.guilds:
-            conn = sqlite3.connect("wom_multi.db")
             try:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT group_id FROM guild_configs WHERE guild_id = ?",
-                    (guild.id,)
-                )
-                row = cursor.fetchone()
-                group_id = row[0] if row else None
-            finally:
-                conn.close()
+                with closing(sqlite3.connect("wom_multi.db")) as conn:
+                    row = conn.execute(
+                        "SELECT group_id FROM guild_configs WHERE guild_id = ?",
+                        (guild.id,)
+                    ).fetchone()
+                    group_id = row[0] if row else None
+            except sqlite3.Error:
+                logger.exception("Tenure history configuration unavailable; will retry guild=%s", guild.id)
+                continue
 
             if not group_id:
                 continue
@@ -6976,20 +6975,13 @@ class TasksCog(commands.Cog):
                 )
                 continue
 
-            conn = sqlite3.connect("wom_multi.db")
             try:
-                cursor = conn.cursor()
-                await self.prepare_tenure_history(
-                    cursor, guild, group_data
-                )
-                conn.commit()
+                with closing(sqlite3.connect("wom_multi.db")) as conn, conn:
+                    await self.prepare_tenure_history(conn.cursor(), guild, group_data)
             except Exception:
-                conn.rollback()
                 logger.exception(
-                    "Historical tenure refresh failed for guild %s", guild.id
+                    "Historical tenure refresh failed for guild %s; will retry", guild.id
                 )
-            finally:
-                conn.close()
 
             # Space API requests when multiple guilds use this bot.
             await asyncio.sleep(3)
@@ -7260,10 +7252,14 @@ class TasksCog(commands.Cog):
         if local.hour < 12:
             return
         day = local.date().isoformat()
-        with closing(sqlite3.connect("wom_multi.db")) as conn:
-            configs = conn.execute("""SELECT guild_id, group_id, log_channel_id,
-                nickname_enforcement, dm_notifications_on FROM guild_configs
-                WHERE group_id IS NOT NULL""").fetchall()
+        try:
+            with closing(sqlite3.connect("wom_multi.db")) as conn:
+                configs = conn.execute("""SELECT guild_id, group_id, log_channel_id,
+                    nickname_enforcement, dm_notifications_on FROM guild_configs
+                    WHERE group_id IS NOT NULL""").fetchall()
+        except sqlite3.Error:
+            logger.exception("Daily staff sync configuration unavailable; will retry day=%s", day)
+            return
         for guild_id, group_id, log_channel_id, nickname_enforcement, dm_notifications_on in configs:
             guild = self.bot.get_guild(guild_id)
             if not guild:
