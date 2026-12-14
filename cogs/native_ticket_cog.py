@@ -881,6 +881,7 @@ class NativeTicketCog(commands.Cog):
     async def refresh_bound_public_panels(self,guild,only=None):
         """Update existing bound messages, never create or ping."""
         results={}
+        changes_report=[]
         if not self.production or not self.public_enabled or not guild or guild.id!=GUILD_ID:
             return results
         async with self.panel_lock:
@@ -950,10 +951,20 @@ class NativeTicketCog(commands.Cog):
                     if artwork is not None:
                         await verify_public_artwork(channel,message_id,panel,artwork,matches)
                     results[panel]="verified"
+                    changes_report.append((panel,channel_id,message_id))
                     logger.info("Native bound panel refreshed panel=%s message=%s revision=%s",panel,message_id,config.revision)
                 except Exception:
                     results[panel]="not verified"
                     logger.exception("Native bound panel refresh withheld panel=%s",panel)
+        if changes_report:
+            try:
+                staff=await guild.fetch_channel(MOD_CHAT_ID)
+                if isinstance(staff,discord.TextChannel) and staff.guild.id==GUILD_ID and not staff.permissions_for(guild.default_role).view_channel:
+                    lines=[f"<#{channel_id}> · **{panel.replace(chr(45),chr(32)).title()}** updated · [View message](https://discord.com/channels/{GUILD_ID}/{channel_id}/{message_id})" for panel,channel_id,message_id in changes_report]
+                    await staff.send(embed=discord.Embed(title="✦ NOVUS | Public Panel Updates",description="\n".join(lines),colour=0xD2AA7A),allowed_mentions=NO_MENTIONS)
+                    logger.info("Sync public panel change report sent count=%s",len(lines))
+            except discord.HTTPException:
+                logger.exception("Sync public panel change report unavailable")
         return results
 
     async def refresh_application_header_icons(self,guild):
