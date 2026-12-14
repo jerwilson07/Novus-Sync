@@ -84,6 +84,8 @@ class VerifyView(discord.ui.View):
 
 
 PANEL_TEXT = None
+WELCOME_BANNER_URL = "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets/Novus_Animated_Banner.webp"
+WELCOME_REFRESH_SOURCE = 1580797167009009757
 
 
 class VerifyCog(commands.Cog):
@@ -355,9 +357,7 @@ class VerifyCog(commands.Cog):
                and (len(titles)==3 or titles[3] in ("NOVUS | Server Invite","Share our server with your friends!")))
         if not ready:
             from cogs.native_ticket_cog import fetch_embedded_artwork
-            import hashlib
-            # Exact legacy message IDs confirmed by production inventory. The
-            # uploaded original GIF is byte-identical to the Apex repository asset.
+            # Exact legacy message IDs confirmed by production inventory.
             originals=[]
             for mid,title in ((1580796993549246478,""),(1580796996929851514,"NOVUS | Welcome"),
                               (1580796999110758411,"NOVUS | RSN Verification")):
@@ -370,12 +370,8 @@ class VerifyCog(commands.Cog):
                     raise ValueError("Legacy welcome source title mismatch")
                 originals.append(e.copy())
             banner,welcome,verify=originals
-            data=await fetch_embedded_artwork(
-                "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets/novus_pb_banner.gif",2*1024*1024)
-            if (len(data)!=1361057 or hashlib.sha256(data).hexdigest()!="c40c76852a01ae100de9e375b32df29158da90333542a024dcbc701a6105bb6c"):
-                raise ValueError("Original uploaded Novus banner hash mismatch")
-            files=[discord.File(io.BytesIO(data),filename="novus-animated-banner.gif")]
-            banner.set_image(url="attachment://novus-animated-banner.gif")
+            files=[]
+            banner.set_image(url=WELCOME_BANNER_URL)
             url=str(verify.image.url or "")
             parsed=urlsplit(url)
             if (parsed.scheme!="https" or parsed.netloc not in ("cdn-longterm.mee6.xyz","cdn.discordapp.com","media.discordapp.net")
@@ -425,16 +421,16 @@ class VerifyCog(commands.Cog):
                       or fresh.embeds[2].description!=verify_text
                       or fresh.embeds[3].title!=invite_title
                       or fresh.embeds[3].description!=invite_text)
-        if copy_changed or exposed:
+        if copy_changed or exposed or fresh.embeds[0].image.url!=WELCOME_BANNER_URL:
             # Discord resolves attachment:// references to CDN URLs on fetch.
             # Re-serializing these URLs leaves the files exposed as a gallery.
             # Restore both attachment references and upload their original bytes
             # together with the final embed in one atomic edit.
             from cogs.native_ticket_cog import fetch_embedded_artwork
-            import hashlib
             embeds=[e.copy() for e in fresh.embeds[:3]]
+            embeds[0].set_image(url=WELCOME_BANNER_URL)
             files=[]
-            for index,expected in ((0,artwork_names[0]),(2,artwork_names[1])):
+            for index,expected in ((2,artwork_names[1]),):
                 e=embeds[index]
                 urls=[str(e.image.url or ""),str(e.image.proxy_url or "")]
                 urls.extend(str(a.url) for a in exposed if a.filename==expected or
@@ -451,22 +447,17 @@ class VerifyCog(commands.Cog):
                 if not source:
                     raise ValueError("Welcome artwork repair source unavailable")
                 data=await fetch_embedded_artwork(source,8*1024*1024)
-                if index==0:
-                    if hashlib.sha256(data).hexdigest()!="c40c76852a01ae100de9e375b32df29158da90333542a024dcbc701a6105bb6c":
-                        raise ValueError("Welcome banner repair hash mismatch")
-                    filename=expected
+                if data[:6] in (b"GIF87a",b"GIF89a"):
+                    ext="gif"
+                elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    ext="png"
+                elif data.startswith(b"\xff\xd8\xff"):
+                    ext="jpg"
+                elif data.startswith(b"RIFF") and data[8:12]==b"WEBP":
+                    ext="webp"
                 else:
-                    if data[:6] in (b"GIF87a",b"GIF89a"):
-                        ext="gif"
-                    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
-                        ext="png"
-                    elif data.startswith(b"\xff\xd8\xff"):
-                        ext="jpg"
-                    elif data.startswith(b"RIFF") and data[8:12]==b"WEBP":
-                        ext="webp"
-                    else:
-                        raise ValueError("Unsupported RSN artwork repair format")
-                    filename=expected+ext
+                    raise ValueError("Unsupported RSN artwork repair format")
+                filename=expected+ext
                 e.set_image(url="attachment://"+filename)
                 files.append(discord.File(io.BytesIO(data),filename=filename))
             embeds[1].title=welcome_title
@@ -483,7 +474,7 @@ class VerifyCog(commands.Cog):
                 or fresh.embeds[1].description!=welcome_text
                 or fresh.embeds[2].title!=verify_title
                 or fresh.embeds[2].description!=verify_text
-                or not fresh.embeds[0].image.url or not fresh.embeds[2].image.url
+                or fresh.embeds[0].image.url!=WELCOME_BANNER_URL or not fresh.embeds[2].image.url
                 or fresh.embeds[3].title!=invite_title
                 or fresh.embeds[3].description!=invite_text
                 or len(fresh.components)!=1 or len(fresh.components[0].children)!=1):
@@ -502,6 +493,63 @@ class VerifyCog(commands.Cog):
             await invites[0].delete()
         logger.info("Native welcome compact panel verified panel=%s shareable_invite=ready obsolete_invite_removed=%s",
                     message.id,bool(invites))
+
+    async def repost_verified_welcome(self,channel,message,conn):
+        """One-time cosmetic replacement, with the same verification controls and original RSN bytes."""
+        if message.id!=WELCOME_REFRESH_SOURCE:
+            return
+        from cogs.native_ticket_cog import fetch_embedded_artwork
+        old=await channel.fetch_message(message.id)
+        def identity(m):
+            return (m.author.id==self.bot.user.id and not m.webhook_id and len(m.embeds)==4
+                    and m.embeds[0].image.url==WELCOME_BANNER_URL
+                    and m.embeds[1].title=="Welcome to Novus!"
+                    and (m.embeds[2].title or "").endswith("RSN Verification")
+                    and m.embeds[3].title=="Share our server with your friends!"
+                    and {getattr(c,"custom_id",None) for row in m.components for c in row.children}=={"novus:verify:rsn:v1"})
+        if not identity(old):
+            raise ValueError("Welcome refresh source identity mismatch")
+        candidates=[m async for m in channel.history(limit=100,after=discord.Object(id=old.id)) if identity(m)]
+        if len(candidates)>1:
+            raise ValueError("Ambiguous welcome refresh recovery")
+        original=old.embeds[2].image.url
+        parsed=urlsplit(str(original))
+        if (parsed.scheme!="https" or parsed.netloc not in ("cdn.discordapp.com","media.discordapp.net")
+                or not re.fullmatch(r"/attachments/"+str(channel.id)+r"/[0-9]+/novus-rsn-verification\.(png|gif|jpg|webp)",parsed.path)):
+            raise ValueError("Welcome verification artwork identity mismatch")
+        data=await fetch_embedded_artwork(str(original),8*1024*1024)
+        filename=parsed.path.rsplit("/",1)[-1]
+        embeds=[e.copy() for e in old.embeds]
+        embeds[2].set_image(url="attachment://"+filename)
+        fresh=candidates[0] if candidates else await channel.send(embeds=embeds,
+            file=discord.File(io.BytesIO(data),filename=filename),view=VerifyView(self),
+            allowed_mentions=discord.AllowedMentions.none(),silent=True)
+        fresh=await channel.fetch_message(fresh.id)
+        if (not identity(fresh) or fresh.edited_at is not None or fresh.id<=old.id
+                or [(e.title,e.description,e.colour) for e in fresh.embeds]!=[(e.title,e.description,e.colour) for e in old.embeds]):
+            raise ValueError("Welcome replacement content mismatch")
+        url=urlsplit(str(fresh.embeds[2].image.url))
+        if (url.scheme!="https" or url.netloc not in ("cdn.discordapp.com","media.discordapp.net")
+                or not re.fullmatch(r"/attachments/"+str(channel.id)+r"/[0-9]+/"+re.escape(filename),url.path)
+                or await fetch_embedded_artwork(str(fresh.embeds[2].image.url),8*1024*1024)!=data):
+            raise ValueError("Welcome replacement artwork readback mismatch")
+        if old.pinned and not fresh.pinned:
+            await fresh.pin(reason="Preserve verification panel pin")
+            if not (await channel.fetch_message(fresh.id)).pinned:
+                raise ValueError("Welcome replacement pin mismatch")
+        count=conn.execute("UPDATE verification_panels SET message_id=? WHERE guild_id=? AND channel_id=? AND message_id=?",
+            (fresh.id,channel.guild.id,channel.id,old.id)).rowcount
+        if count!=1:
+            raise ValueError("Welcome panel binding changed concurrently")
+        conn.commit()
+        self.panel_message_id=fresh.id
+        await old.delete()
+        try:
+            await channel.fetch_message(old.id)
+        except discord.NotFound:
+            logger.info("Native welcome cosmetic repost verified message=%s",fresh.id)
+        else:
+            raise ValueError("Welcome source deletion unverified")
 
     async def ensure_panel(self, force=False):
         # Reuse the same panel across restarts; never delete existing welcome embeds.
@@ -588,6 +636,7 @@ class VerifyCog(commands.Cog):
                 logger.info("Novus verification panel ready: %s/%s", channel.id, message.id)
                 try:
                     await self.migrate_welcome_panel(channel,message)
+                    await self.repost_verified_welcome(channel,message,conn)
                 except Exception:
                     logger.exception("Native welcome migration withheld; existing verification remains available")
             except Exception:
