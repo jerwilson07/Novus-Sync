@@ -18,6 +18,21 @@ class MobileReportNamesTests(unittest.TestCase):
         self.assertEqual(shown.fields[0].value, embed.fields[0].value)
         self.assertIn("<@123456789012345678>", embed.fields[0].value)
 
+    def test_in_game_names_highlighted_idempotently(self):
+        from cogs.tasks_cog import remove_exempt_tenure_rows
+        guild = Mock()
+        embed = discord.Embed(title="Daily Audit")
+        embed.add_field(name="In-Game Promotions Due Today (2)", value="- Binaii: Squire → Duellist\n- `its rinn`: Duellist → Inquisitor")
+        embed.add_field(name="Member Role Without Tenure (1)", value="- <@299996847194505217> (no active linked RSN)")
+        original = embed.fields[0].value
+        shown = remove_exempt_tenure_rows(mobile_staff_promotion_embed(embed, guild))
+        self.assertEqual(embed.fields[0].value, original)
+        self.assertEqual(len(embed.fields), 2)
+        self.assertNotEqual(embed.to_dict(), shown.to_dict())
+        self.assertEqual(shown.fields[0].value, "- `Binaii`: Squire → Duellist\n- `its rinn`: Duellist → Inquisitor")
+        self.assertEqual(len(shown.fields), 1)
+        self.assertEqual(mobile_staff_promotion_embed(shown, guild).to_dict(), shown.to_dict())
+
     def test_leaderboard_uses_nickname_and_fallback(self):
         guild = Mock()
         guild.get_member.side_effect = lambda member_id: (

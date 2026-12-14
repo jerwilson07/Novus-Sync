@@ -16,7 +16,8 @@ from discord.ext import commands, tasks
 
 from novus_roles import ROLE_IDS, TRIAL_HUB_ID, MOD_CHAT_ID, canonical_role_names
 from common import WOM_API_KEY, sanitize_rsn, find_primary_wom_membership
-from rpp_progress import RPP_KC, rpp_progress
+from rpp_progress import (RPP_KC, rpp_progress, RPP_ALL_CA_KEY, RPP_REVIEW_KEY,
+                          current_completion_notice_keys)
 from novus_logging import check, notice, STATUS_X, STATUS_WARNING
 from cogs.application_cog import GUILD, CATEGORY, TEST_CHANNEL, RAIDS, EXTRAS, APPLICATION_OPTIONS, DETAILS_TITLES, extract, primary_name, is_staff, trial_vouch_records, applicant_ca_context
 from cogs.vouches_cog import is_trial, get_vouches
@@ -187,7 +188,7 @@ class TrialKCEligibilityCog(commands.Cog):
             all_kc=all(t["status"]=="baseline_met" for t in progress["kc"])
             all_ca=progress["ca_completed"]==progress["ca_total"]
             embed=discord.Embed(title="✦ Novus RPP • Your Progress",description=description,
-                color=discord.Color.green() if all_kc and all_ca else discord.Color.blurple(),timestamp=dt.datetime.now(dt.timezone.utc))
+                color=discord.Color.green() if all_kc and all_ca else discord.Color(0x00A8E1),timestamp=dt.datetime.now(dt.timezone.utc))
             from cogs.runeprofile_cog import parse_tasks
             add_rpp_display_fields(embed,values,progress,parse_tasks(task_data),show_ca_total=False)
             embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
@@ -607,7 +608,7 @@ class TrialKCEligibilityCog(commands.Cog):
             return
         did=owner[0]
         hub=guild.get_channel(HUB)
-        if not isinstance(hub,discord.TextChannel) or hub.name!="trial-member-hub":
+        if not isinstance(hub,discord.TextChannel) or hub.id!=HUB or hub.guild.id!=GUILD:
             return
         deadline=dt.datetime.fromisoformat(done[5])
         msg=await hub.fetch_message(hub_notice[0])
@@ -705,7 +706,7 @@ class TrialKCEligibilityCog(commands.Cog):
         if not hub_notice:
             progress_cog=self.bot.get_cog("TrialProgressCog")
             hub=guild.get_channel(HUB)
-            if progress_cog and isinstance(hub,discord.TextChannel) and hub.name=="trial-member-hub":
+            if progress_cog and isinstance(hub,discord.TextChannel) and hub.id==HUB and hub.guild.id==GUILD:
                 mark_dirty()
                 if await progress_cog.publish(force=True):
                     content=rpp_pathway_notice(member.id,deadline)
@@ -890,7 +891,7 @@ class TrialKCEligibilityCog(commands.Cog):
         if not guild or not rp or not guild.me:
             return
         hub = guild.get_channel(HUB)
-        if not isinstance(hub,discord.TextChannel) or hub.name != "trial-member-hub":
+        if not isinstance(hub,discord.TextChannel) or hub.id!=HUB or hub.guild.id!=GUILD:
             return
         perms = hub.permissions_for(guild.me)
         if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
@@ -919,7 +920,7 @@ class TrialKCEligibilityCog(commands.Cog):
                     footer=msg.embeds[0].footer.text or ""
                     if not footer.startswith(prefix):
                         continue
-                    keys=footer[len(prefix):].split(",")
+                    keys=current_completion_notice_keys(footer[len(prefix):].split(","),msg.embeds[0].description)
                     with closing(db()) as conn,conn:
                         conn.executemany("INSERT OR IGNORE INTO trial_rpp_notices VALUES (?,?,?)",[(eid,k,msg.id) for k in keys if k])
                     seen.update(keys)
@@ -935,9 +936,9 @@ class TrialKCEligibilityCog(commands.Cog):
                 all_ca=len(completed)==progress["ca_total"]
                 all_kc=all(t["status"]=="baseline_met" for t in progress["kc"])
                 if all_ca:
-                    milestones.append(("allca","All required Combat Achievements complete"))
+                    milestones.append((RPP_ALL_CA_KEY,"All required Combat Achievements complete"))
                 if all_ca and all_kc:
-                    milestones.append(("review","Automated CA and KC benchmarks met"))
+                    milestones.append((RPP_REVIEW_KEY,"Automated CA and KC benchmarks met"))
                 new=[(k,n) for k,n in milestones if k not in seen]
                 if new and os.getenv("NOVUS_RUNEPROFILE_NOTICES_ENABLED","").lower()=="true":
                     live=await guild.fetch_member(member.id)
@@ -950,9 +951,9 @@ class TrialKCEligibilityCog(commands.Cog):
                     lines=[f"{check()} {name}" for _,name in new]
                     if deadline:
                         lines.append(f"Trial deadline: <t:{int(deadline.timestamp())}:D>")
-                    lines.append("Complete the remaining KC and CA requirements.\n"+RPP_GUIDANCE)
+                    lines.append(("All automated benchmarks met. Staff review is required." if all_ca and all_kc else "Complete the remaining KC and CA requirements.")+"\n"+RPP_GUIDANCE)
                     title="✦ Novus RPP • Progress Update"
-                    if any(k=="review" for k,_ in new):
+                    if any(k==RPP_REVIEW_KEY for k,_ in new):
                         title="✦ Novus RPP • Ready for Staff Review"
                     embed=discord.Embed(title=title,description=f"{live.mention} • **{len(completed)}/{progress['ca_total']} required CAs**\n\n"+"\n".join(lines),color=discord.Color.green())
                     embed.set_footer(text=prefix+",".join(k for k,_ in new))
@@ -1054,7 +1055,7 @@ class TrialKCEligibilityCog(commands.Cog):
         if not guild:
             return
         channel = guild.get_channel(HUB)
-        if not isinstance(channel,discord.TextChannel) or channel.name != "trial-member-hub" or guild.me is None:
+        if not isinstance(channel,discord.TextChannel) or channel.id!=HUB or channel.guild.id!=GUILD or guild.me is None:
             return
         permissions = channel.permissions_for(guild.me)
         if not (permissions.view_channel and permissions.send_messages and permissions.embed_links and permissions.read_message_history):
@@ -1096,7 +1097,7 @@ class TrialKCEligibilityCog(commands.Cog):
         if getattr(self,"_staff_schedule_revised",False):
             return
         channel=guild.get_channel(1532835276567613531)
-        if not isinstance(channel,discord.TextChannel) or channel.name!="mod-chat" or not guild.me:
+        if not isinstance(channel,discord.TextChannel) or channel.id!=1532835276567613531 or channel.guild.id!=GUILD or not guild.me:
             return
         if channel.permissions_for(guild.default_role).view_channel:
             return

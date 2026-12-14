@@ -37,7 +37,7 @@ def connect():
 
 def private_parent(guild):
     ch=guild.get_channel(PARENT)
-    if not isinstance(ch,discord.TextChannel) or ch.name.casefold()!="council-chat" or ch.permissions_for(guild.default_role).view_channel:
+    if not isinstance(ch,discord.TextChannel) or ch.id!=PARENT or ch.permissions_for(guild.default_role).view_channel:
         return None
     for role in guild.roles:
         if role.id not in COUNCIL and not role.is_bot_managed() and not role.permissions.administrator and ch.permissions_for(role).view_channel:

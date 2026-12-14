@@ -40,7 +40,7 @@ class DiaryCouncilNotice(commands.Cog):
                     return
             guild=self.bot.get_guild(GUILD)
             channel=guild.get_channel(CHANNEL) if guild else None
-            if not isinstance(channel,discord.TextChannel) or channel.name.casefold()!="council-chat" or channel.permissions_for(guild.default_role).view_channel:
+            if not isinstance(channel,discord.TextChannel) or channel.id!=CHANNEL or channel.permissions_for(guild.default_role).view_channel:
                 logger.warning("Diary council notice skipped: invalid channel")
                 return
             for role in guild.roles:

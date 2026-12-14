@@ -24,16 +24,16 @@ NAMING_CATEGORIES = frozenset((MISC, LEARN, *CATEGORY_SUFFIXES))
 FOOTER = "Novus Sync - Ticket Introduction"
 LEGACY_FOOTER = "Novus Sync | Ticket Introduction"
 INTROS = {
-    "become staff": ("staff", "Staff Application", 0x5865F2,
+    "become staff": ("staff", "Staff Application", 0x00A8E1,
         "Interested in helping lead Novus? Tell us a little about yourself.\n\n"
         "• Which staff role are you interested in?\n"
         "• Why do you want to join the team?\n"
         "• What experience or strengths would you bring?"),
-    "suggestions": ("suggestions", "Suggestions", 0x5865F2,
+    "suggestions": ("suggestions", "Suggestions", 0x00A8E1,
         "Help us improve Novus.\n\n"
         "• What would you like to change or add?\n"
         "• How would it benefit Novus?"),
-    "support": ("support", "Support", 0x55C9E9,
+    "support": ("support", "Support", 0x00A8E1,
         "Let us know what you need help with.\n\n"
         "• What issue are you experiencing?\n"
         "• Include relevant details or screenshots.\n"
@@ -44,7 +44,7 @@ INTROS = {
         "• What would you like to contribute?\n"
         "• Is it for a specific event or purpose?\n\n"
         "-# Wait for staff guidance before contributing."),
-    "report": ("report", "Report", 0xDA373C,
+    "report": ("report", "Report", 0xFF626A,
         "Please provide the following for staff review:\n\n"
         "• Who was involved?\n"
         "• What happened and when?\n"

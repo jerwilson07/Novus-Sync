@@ -10,6 +10,9 @@ from discord import app_commands
 from novus_logging import RailwayFormatter, report_interaction_error, start_logged_task
 
 
+import discord
+from novus_logging import NovusNoticeModal, notice
+
 class LoggingTests(unittest.IsolatedAsyncioTestCase):
     def test_structured_log_preserves_traceback_and_redacts(self):
         try:
@@ -29,6 +32,13 @@ class LoggingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("https://example.test/proof?[redacted]", data["message"])
         self.assertNotIn("secret-example", line)
         self.assertNotIn("signature=hidden", line)
+
+    def test_wom_verification_credential_is_redacted(self):
+        row = logging.LogRecord("novus.test", logging.ERROR, __file__, 1,
+                                "Request failed: synthetic-wom-verification-code", (), None)
+        with patch.dict(os.environ, {"WOM_GROUP_VERIFICATION_CODE": "synthetic-wom-verification-code"}):
+            message = json.loads(RailwayFormatter("test").format(row))["message"]
+        self.assertEqual(message, "Request failed: [redacted]")
 
     def test_interaction_context_and_expected_denial(self):
         i = SimpleNamespace(id=1, guild_id=2, channel_id=3)
@@ -89,3 +99,94 @@ class InteractionRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CanonicalStatusTests(unittest.TestCase):
+    def test_shared_novus_status_symbols(self):
+        from novus_logging import check, replace_status_marks, STATUS_X, STATUS_WARNING, STATUS_INCOMPLETE, STATUS_PENDING
+        self.assertEqual(check(), "<a:neoncheck:1575270636455076010>")
+        self.assertEqual(STATUS_X, "❌")
+        self.assertEqual(STATUS_WARNING, "🟡")
+        self.assertEqual(STATUS_INCOMPLETE, "✖️")
+        self.assertEqual(STATUS_PENDING, "⏳")
+        canonical = "<a:neoncheck:1575270636455076010> ✖️ 🟡"
+        self.assertEqual(replace_status_marks("✅ ✖️ :warning:"), canonical)
+        self.assertEqual(replace_status_marks(canonical), canonical)
+        self.assertEqual(replace_status_marks("✖️ ❌ ⚠️ :hourglass_flowing_sand:"), "✖️ ❌ 🟡 ⏳")
+
+
+class HistoricalComponentBrandingTests(unittest.TestCase):
+    def test_preserves_component_ids_and_evidence(self):
+        from novus_logging import status_history_parts,check
+        original={"content":"","embeds":[],"components":[{"type":17,"components":[
+            {"type":10,"content":"✅ Complete ✖️ Closed"},
+            {"type":1,"components":[{"type":2,"style":2,"custom_id":"legacy✅","label":"Open","emoji":{"id":None,"name":"✅"}},{"type":2,"style":5,"url":"https://example.invalid/✅","label":"Proof"}]},
+            {"type":12,"items":[{"media":{"url":"attachment://proof.png"}}]}
+        ]}]}
+        revised=status_history_parts(original)
+        children=revised["components"][0]["components"]
+        self.assertEqual(children[0]["content"],check()+" Complete ✖️ Closed")
+        self.assertEqual(children[1]["components"][0]["custom_id"],"legacy✅")
+        self.assertEqual(children[1]["components"][0]["emoji"]["id"],"1575270636455076010")
+        self.assertEqual(children[1]["components"][1],original["components"][0]["components"][1]["components"][1])
+        self.assertEqual(children[2],original["components"][0]["components"][2])
+        self.assertEqual(status_history_parts(revised),revised)
+        self.assertEqual(original["components"][0]["components"][0]["content"],"✅ Complete ✖️ Closed")
+
+
+class NoticeDeliveryTests(unittest.IsolatedAsyncioTestCase):
+    def interaction(self, kind, *, is_staff=False):
+        roles = [SimpleNamespace(id=1532830356875513906)] if is_staff else []
+        return SimpleNamespace(
+            guild_id=1532817291048124466,
+            guild=SimpleNamespace(owner_id=99),
+            type=kind,
+            user=SimpleNamespace(id=7, roles=roles),
+            response=SimpleNamespace(
+                is_done=lambda: False,
+                send_message=AsyncMock(),
+                send_modal=AsyncMock(),
+            ),
+        )
+
+    def assert_notice_modal(self, interaction, text):
+        interaction.response.send_modal.assert_awaited_once()
+        modal = interaction.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, NovusNoticeModal)
+        self.assertEqual(modal.children[0].content, text)
+        interaction.response.send_message.assert_not_awaited()
+
+    async def test_member_slash_command_uses_notice_modal(self):
+        interaction = self.interaction(discord.InteractionType.application_command)
+        await notice(interaction, False, "Group details saved.", ephemeral=True)
+        self.assert_notice_modal(interaction, "Group details saved.")
+
+    async def test_brief_staff_slash_command_uses_temporary_private_message(self):
+        interaction = self.interaction(discord.InteractionType.application_command, is_staff=True)
+        await notice(interaction, False, "Group details saved.", ephemeral=True)
+        interaction.response.send_modal.assert_not_awaited()
+        interaction.response.send_message.assert_awaited_once_with(
+            "Group details saved.", ephemeral=True, delete_after=10
+        )
+
+    async def test_detailed_staff_slash_command_uses_notice_modal(self):
+        interaction = self.interaction(discord.InteractionType.application_command, is_staff=True)
+        text = "Group details saved. " + "Details. " * 34
+        self.assertGreater(len(text), 300)
+        await notice(interaction, False, text, ephemeral=True)
+        self.assert_notice_modal(interaction, text)
+
+    async def test_brief_staff_component_uses_notice_modal(self):
+        interaction = self.interaction(discord.InteractionType.component, is_staff=True)
+        await notice(interaction, False, "Group details saved.", ephemeral=True)
+        self.assert_notice_modal(interaction, "Group details saved.")
+
+    async def test_modal_submission_falls_back_to_temporary_private_message(self):
+        interaction = self.interaction(discord.InteractionType.modal_submit)
+        await notice(interaction, False, "Enter a valid world.", ephemeral=True)
+        interaction.response.send_modal.assert_not_awaited()
+        interaction.response.send_message.assert_awaited_once_with(
+            "Enter a valid world.", ephemeral=True, delete_after=10
+        )
+
+

@@ -39,3 +39,11 @@ class TrialMidpointTests(unittest.TestCase):
             card=trial_notice_embed("week",pathway,end,"Remaining requirements")
             self.assertIn("Final Week",card.title)
             self.assertIn("Progress",{f.name for f in card.fields})
+
+    def test_rpp_reminder_reads_canonical_and_historical_cross(self):
+        from cogs.trial_lifecycle_cog import personalized_instruction
+        from novus_logging import STATUS_X
+        for mark in (STATUS_X, "✖️"):
+            text, ready = personalized_instruction("rpp", f"**2/5 required CAs**\n{mark} CoX: 2/10 KC", False, False)
+            self.assertIn("CoX: 8 more KC to minimum", text)
+            self.assertFalse(ready)

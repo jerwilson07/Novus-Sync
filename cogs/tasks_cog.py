@@ -1,4 +1,5 @@
 import discord
+from copy import deepcopy
 from novus_logging import start_logged_task, check, notice, alert_staff
 from discord import app_commands
 from discord.ext import tasks, commands
@@ -44,6 +45,35 @@ def report_member_label(guild, member_id):
     return discord.utils.escape_mentions(discord.utils.escape_markdown(" ".join(name.split())))
 
 
+def promotion_rank_label(guild, rank):
+    name = str(rank).strip()
+    key = name.casefold()
+    emoji = next((e for e in guild.emojis if e.name.casefold() == key and e.available), None)
+    label = name.upper() if key in {"ca", "gm"} else name.title()
+    return f"{emoji} {label}" if emoji else label
+
+
+def promotion_entry_label(entry):
+    member = entry["member"]
+    name = " ".join(member.display_name.split()) or f"Member …{str(member.id)[-6:]}"
+    rsn = str(entry["rsn"])
+    if rsn.casefold() != member.display_name.strip().casefold():
+        name += f" ({rsn})"
+    name = inline_audit_name(name)
+    return (f"- {name}: "
+            f"{promotion_rank_label(member.guild, entry['current_rank'])} → "
+            f"{promotion_rank_label(member.guild, entry['target_rank'])}")
+
+
+def upcoming_promotion_label(entry):
+    # The countdown is based on the eligibility calendar date, not the join hour.
+    # A midnight UTC timestamp may display the preceding date in Discord.
+    day = entry["eligible_at"].date()
+    date_label = f"{day.strftime('%B')} {day.day}, {day.year}"
+    remaining = entry["days_until"]
+    return f"{promotion_entry_label(entry)} on {date_label} ({'Today' if remaining == 0 else f'{remaining}d'})"
+
+
 def render_promotion_names(value, guild):
     # The raw staff report is retained for internal acknowledgement logic.
     # Cap labels at the original mention length to preserve embed limits.
@@ -56,9 +86,119 @@ def render_promotion_names(value, guild):
     return re.sub(r"<@!?(\d+)>", label, value)
 
 
+def inline_audit_name(name):
+    # Keep a literal label in a single inline code span, not an actual mention.
+    return "`" + str(name).replace("`", "'").replace("\n", " ").strip() + "`"
+
+
+AUTO_TENURE_HEADING = "Automatic Discord Tenure Promotions"
+AUTO_CA_HEADING = "Automatic Discord CA Promotions"
+AUTO_PROMOTION_HEADINGS = (AUTO_TENURE_HEADING, AUTO_CA_HEADING)
+_AUTO_EMOJI = r"<a?:[A-Za-z0-9_]+:\d+>\s*"
+_AUTO_RANK = r"(none|squire|duellist|inquisitor|expert|knight|paladin)"
+_AUTO_TENURE_ROW = re.compile(
+    r"^(?P<prefix>[-•] .+?: )(?:" + _AUTO_EMOJI + r")?`?" + _AUTO_RANK +
+    r"`?\s*→\s*(?:" + _AUTO_EMOJI + r")?`?" + _AUTO_RANK + r"`?$", re.I)
+_AUTO_CA_ROW = re.compile(
+    r"^(?P<status>\S+) (?P<mention><@!?\d+>) → (?:" + _AUTO_EMOJI +
+    r")?\*\*(?P<tier>Master|Grandmaster) CA\*\* \((?P<state>awarded|Discord pending)\)$", re.I)
+
+
+def raw_automatic_promotion_line(heading, line):
+    """Restore the stable report format before retry merging/award acknowledgement."""
+    if heading.startswith(AUTO_TENURE_HEADING):
+        match = _AUTO_TENURE_ROW.fullmatch(line)
+        if match:
+            return f"{match['prefix']}`{match[2].lower()}` → `{match[3].lower()}`"
+    elif heading.startswith(AUTO_CA_HEADING):
+        match = _AUTO_CA_ROW.fullmatch(line)
+        if match:
+            status = check() if match["state"].lower() == "awarded" else "⚠️"
+            return f"{status} {match['mention']} → **{match['tier'].title()} CA** ({match['state']})"
+    return line
+
+
+def automatic_promotion_line(heading, line, guild):
+    if heading.startswith(AUTO_TENURE_HEADING):
+        match = _AUTO_TENURE_ROW.fullmatch(line)
+        if match:
+            return (f"{match['prefix']}{promotion_rank_label(guild, match[2])} → "
+                    f"{promotion_rank_label(guild, match[3])}")
+    elif heading.startswith(AUTO_CA_HEADING):
+        match = _AUTO_CA_ROW.fullmatch(line)
+        if match:
+            tier = match["tier"].title()
+            emoji = next((e for e in guild.emojis if e.name.casefold() == tier.casefold()
+                          and e.available), None)
+            rank_icon = f"{emoji} " if emoji else ""
+            status = check() if match["state"].lower() == "awarded" else "🟡"
+            return f"{status} {match['mention']} → {rank_icon}**{tier} CA** ({match['state']})"
+    return line
+
+
+def manual_tenure_promotion_line(line, guild):
+    formatted = automatic_promotion_line(AUTO_TENURE_HEADING, line, guild)
+    match = re.match(r"^([-•] )<@!?(\d+)>: ", formatted)
+    if not match:
+        return formatted
+    member_id = int(match.group(2))
+    member = guild.get_member(member_id)
+    name = getattr(member, "display_name", None) or f"Member …{str(member_id)[-6:]}"
+    return match.group(1) + inline_audit_name(" ".join(name.split())) + ": " + formatted[match.end():]
+
+
 def mobile_staff_promotion_embed(embed, guild):
-    # Keep clickable Discord mentions. The send/edit call disables notifications.
-    return embed.copy()
+    # Embed.copy() can share mutable fields; isolate the original for edit detection.
+    result = discord.Embed.from_dict(deepcopy(embed.to_dict()))
+    for i, field in enumerate(result.fields):
+        if field.name.startswith(AUTO_PROMOTION_HEADINGS):
+            value = "\n".join(automatic_promotion_line(field.name, line, guild)
+                              for line in field.value.splitlines())
+            if len(value) <= 1024 and len(result) - len(field.value) + len(value) <= 6000:
+                result.set_field_at(i, name=field.name, value=value, inline=field.inline)
+            continue
+        if not field.name.startswith(("In-Game Promotions Due Today", "Overdue In-Game Promotions")):
+            continue
+        lines = []
+        for line in field.value.splitlines():
+            match = re.match(r"^([-•] )(.+?)(: .+)$", line)
+            if match and not match.group(2).startswith("`"):
+                name = re.sub(r"\\([_*~|\\])", r"\1", match.group(2))
+                mention = re.fullmatch(r"<@!?(\d+)>", name)
+                if mention:
+                    name = report_member_label(guild, mention.group(1))
+                line = match.group(1) + inline_audit_name(name) + match.group(3)
+            lines.append(line)
+        value = "\n".join(lines)
+        if len(value) <= 1024:
+            result.set_field_at(i, name=field.name, value=value, inline=field.inline)
+    return result
+
+
+NOVUS_TENURE_REPORT_EXEMPT_IDS = frozenset({299996847194505217})  # Siq: intentional access-only exception
+
+
+def remove_exempt_tenure_rows(embed):
+    result = discord.Embed.from_dict(deepcopy(embed.to_dict()))
+    for i in reversed(range(len(result.fields))):
+        field = result.fields[i]
+        if not field.name.startswith(("Member Role Without Tenure (", "Linked Members With No Active RSN (")):
+            continue
+        lines = field.value.splitlines()
+        retained = [line for line in lines if not any(
+            re.match(r"^[-•] <@!?" + str(member_id) + r">", line)
+            for member_id in NOVUS_TENURE_REPORT_EXEMPT_IDS)]
+        if len(retained) == len(lines):
+            continue
+        if not retained:
+            result.remove_field(i)
+        else:
+            # Retain the original total minus the removed visible rows.
+            name = re.sub(r"\((\d+)\)$", lambda m: f"({max(0, int(m.group(1))-len(lines)+len(retained))})", field.name)
+            result.set_field_at(i, name=name, value="\n".join(retained), inline=field.inline)
+    if not result.fields:
+        result.add_field(name="No Action Needed", value="No actionable changes.", inline=False)
+    return result
 
 
 def is_daily_audit_embed(embed, day, *, complete=False):
@@ -548,7 +688,7 @@ async def notify_unresolved_nickname(cursor, guild, member, proposed):
         (guild.id, member.id, key),
     )
     cursor.connection.commit()  # Release writer before Discord I/O.
-    channels = [c for c in guild.text_channels if c.name == "welcome-and-verify"]
+    channels = [c for c in guild.text_channels if c.id == 1533538493714792539]
     channel = channels[0] if len(channels) == 1 else None
     link = channel.jump_url if channel else None
     if channel:
@@ -830,14 +970,16 @@ def member_ids_without_tenure(members, tenure_role_ids=(), role_changes=None):
     role_changes = role_changes or {}
     flagged = set()
     for member in members:
-        if getattr(member, "bot", False):
+        if getattr(member, "bot", False) or member.id in NOVUS_TENURE_REPORT_EXEMPT_IDS:
             continue
         roles = {role.id: role for role in member.roles}
         added, removed = role_changes.get(member.id, ((), ()))
         for role in removed:
             roles.pop(role.id, None)
         roles.update((role.id, role) for role in added)
-        if not any(role.name.strip().casefold() == "member" for role in roles.values()):
+        if any(role.id in (CANONICAL_ROLE_IDS["clan friend"], CANONICAL_ROLE_IDS["trial member"]) for role in roles.values()):
+            continue
+        if not any(role.id == CANONICAL_ROLE_IDS["member"] or role.name.strip().casefold() == "member" for role in roles.values()):
             continue
         if any(
             role.id in tenure_role_ids or role.name.strip().casefold() in NOVUS_TENURE_ROLES
@@ -941,6 +1083,8 @@ class TasksCog(commands.Cog):
         self.backup_database.start()
         self.update_stats.start()
         self.check_reminders.start()
+        self._scheduler_recovery_attempts = {}
+        self.scheduler_health_loop.start()
 
     def cog_unload(self):
         self.sync_roles_loop.cancel()
@@ -956,6 +1100,7 @@ class TasksCog(commands.Cog):
         self.backup_database.cancel()
         self.update_stats.cancel()
         self.check_reminders.cancel()
+        self.scheduler_health_loop.cancel()
         if self._nov11_catchup_task and not self._nov11_catchup_task.done():
             self._nov11_catchup_task.cancel()
         if self._one_time_case_sync_task and not self._one_time_case_sync_task.done():
@@ -1114,12 +1259,9 @@ class TasksCog(commands.Cog):
                     council_notice_sent = cursor.fetchone()
 
                     if not council_notice_sent:
-                        council_channel = discord.utils.get(
-                            guild.text_channels,
-                            name="council-chat"
-                        )
+                        council_channel = guild.get_channel(1532825723511767246)
 
-                        if council_channel is not None:
+                        if isinstance(council_channel, discord.TextChannel) and council_channel.guild.id == NOVUS_GUILD_ID and not council_channel.permissions_for(guild.default_role).view_channel:
                             bot_member = guild.get_member(
                                 self.bot.user.id
                             )
@@ -1180,12 +1322,9 @@ class TasksCog(commands.Cog):
                     moderator_recruitment_sent = cursor.fetchone()
 
                     if not moderator_recruitment_sent:
-                        general_channel = discord.utils.get(
-                            guild.text_channels,
-                            name="general-chat"
-                        )
+                        general_channel = guild.get_channel(1532817292205883514)
 
-                        if general_channel is not None:
+                        if isinstance(general_channel, discord.TextChannel) and general_channel.guild.id == NOVUS_GUILD_ID:
                             bot_member = guild.get_member(
                                 self.bot.user.id
                             )
@@ -1207,7 +1346,7 @@ class TasksCog(commands.Cog):
                                             "**Think you’d be a good fit? Apply now in "
                                             "<#1533481323883401216>.**"
                                         ),
-                                        color=0xE79A2D
+                                        color=0xD2AA7A
                                     )
                                     embed.set_footer(
                                         text="Novus Sync - Announcement"
@@ -1258,16 +1397,10 @@ class TasksCog(commands.Cog):
                     pb_board_notice_sent = cursor.fetchone()
 
                     if not pb_board_notice_sent:
-                        general_channel = discord.utils.get(
-                            guild.text_channels,
-                            name="general-chat"
-                        )
-                        pb_channel = discord.utils.get(
-                            guild.text_channels,
-                            name="pb-leaderboard"
-                        )
+                        general_channel = guild.get_channel(1532817292205883514)
+                        pb_channel = guild.get_channel(1568280192936443934)
 
-                        if general_channel is not None:
+                        if isinstance(general_channel, discord.TextChannel) and general_channel.guild.id == NOVUS_GUILD_ID:
                             bot_member = guild.get_member(
                                 self.bot.user.id
                             )
@@ -1300,7 +1433,7 @@ class TasksCog(commands.Cog):
                                             "added to the leaderboard.\n\n"
                                             f"Check out {board_ref} and start submitting your PBs."
                                         ),
-                                        color=0xEAC17B
+                                        color=0xD2AA7A
                                     )
                                     embed.set_footer(
                                         text="Novus Sync - Personal Bests"
@@ -1382,7 +1515,7 @@ class TasksCog(commands.Cog):
 
         channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
         role = guild.get_role(MODERATOR_ROLE_ID)
-        if channel is None or channel.name != "mod-chat" or role is None or guild.me is None:
+        if channel is None or channel.id != NOVUS_MOD_CHAT_CHANNEL_ID or role is None or guild.me is None:
             logger.warning("Novus weekly schedule note: verified channel or Moderator role unavailable")
             return
         permissions = channel.permissions_for(guild.me)
@@ -1522,9 +1655,21 @@ class TasksCog(commands.Cog):
                 if member is None:
                     counts["not_in_cache"] = counts.get("not_in_cache", 0) + 1
                     continue
+                alts = alts_by_member.get(discord_id, ())
+                spellings = {}
+                conn = sqlite3.connect("wom_multi.db")
+                try:
+                    for name, player_id in [(rsn, wom_id), *alts]:
+                        entry = find_primary_wom_membership(name, player_id, memberships)
+                        if entry is not None:
+                            player = entry["player"]
+                            spellings[player.get("id")] = resolve_rsn_spelling(
+                                conn.cursor(), guild.id, member.id, player, name, read_only=True)
+                finally:
+                    conn.close()
                 status = await self._sync_nickname_only(
                     member, council_role, rsn, wom_id, memberships,
-                    alts_by_member.get(discord_id, ()),
+                    alts, spellings=spellings,
                 )
                 counts[status] = counts.get(status, 0) + 1
                 if is_requested_member(member, rsn):
@@ -1676,9 +1821,7 @@ class TasksCog(commands.Cog):
             conn.close()
 
         if not council_sent and self._nov11_catchup_day():
-            council_channel = discord.utils.get(
-                guild.text_channels, name="council-chat"
-            )
+            council_channel = guild.get_channel(1532825723511767246)
             if council_channel is None:
                 logger.warning("Novus Council update: #council-chat not found")
             else:
@@ -1784,24 +1927,16 @@ class TasksCog(commands.Cog):
         )
 
         try:
-            async with self.bot.http_session.get(
-                url,
-                headers=build_wom_headers(),
-                timeout=30
-            ) as response:
-
-                if response.status != 200:
-                    logger.error(
-                        f"WOM API returned status "
-                        f"{response.status} for group {group_id}"
-                    )
-                    return None, response.status
-
-                data = await response.json()
-                if not has_verifiable_wom_roster(data,group_id):
-                    logger.warning("WOM roster validation failed group=%s; withholding sync",group_id)
-                    return None, 200
-                return data, 200
+            from wom_read_retry import get_json
+            status, data = await get_json(self.bot.http_session, url,
+                                          headers=build_wom_headers(), timeout=30)
+            if status != 200:
+                logger.error("WOM API returned status %s for group %s", status, group_id)
+                return None, status
+            if not has_verifiable_wom_roster(data,group_id):
+                logger.warning("WOM roster validation failed group=%s; withholding sync",group_id)
+                return None, 200
+            return data, 200
 
         except Exception as e:
             logger.error(
@@ -4605,9 +4740,7 @@ class TasksCog(commands.Cog):
                     "**Due Today**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']}"
+                            f"{promotion_entry_label(entry)}"
                         )
                         for entry
                         in due_today
@@ -4619,9 +4752,7 @@ class TasksCog(commands.Cog):
                     "**Overdue Promotions**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']} "
+                            f"{promotion_entry_label(entry)} "
                             f"({entry['overdue_days']}d overdue)"
                         )
                         for entry
@@ -4959,7 +5090,7 @@ class TasksCog(commands.Cog):
                 upcoming_days=1
             )
         )
-        upcoming_promotions = promotion_audit["upcoming"]
+        upcoming_promotions = promotion_audit.get("upcoming", [])
         due_today_promotions = (
             promotion_audit[
                 "due_today"
@@ -5079,7 +5210,7 @@ class TasksCog(commands.Cog):
         if automatic_promotions:
             sections.append(
                 "**Automatic Discord Tenure Promotions**\n"
-                + "\n".join(automatic_promotions)
+                + "\n".join(manual_tenure_promotion_line(line, guild) for line in automatic_promotions)
             )
 
         if due_today_promotions:
@@ -5087,9 +5218,7 @@ class TasksCog(commands.Cog):
                 "**In-Game Promotions Due Today**\n"
                 + "\n".join(
                     (
-                        f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                        f"{entry['current_rank']} → "
-                        f"{entry['target_rank']}"
+                        f"{promotion_entry_label(entry)}"
                     )
                     for entry
                     in due_today_promotions
@@ -5101,9 +5230,7 @@ class TasksCog(commands.Cog):
                 "**Overdue In-Game Promotions**\n"
                 + "\n".join(
                     (
-                        f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                        f"{entry['current_rank']} → "
-                        f"{entry['target_rank']} "
+                        f"{promotion_entry_label(entry)} "
                         f"({entry['overdue_days']}d overdue)"
                     )
                     for entry
@@ -5115,8 +5242,7 @@ class TasksCog(commands.Cog):
             sections.append(
                 "**Upcoming In-Game Promotions**\n"
                 + "\n".join(
-                    f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                    + f"{entry['current_rank']} → {entry['target_rank']}"
+                    upcoming_promotion_label(entry)
                     for entry in upcoming_promotions
                 )
             )
@@ -5302,9 +5428,7 @@ class TasksCog(commands.Cog):
                     "**Due Today**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']} today"
+                            f"{promotion_entry_label(entry)} today"
                         )
                         for entry
                         in due_today
@@ -5316,9 +5440,7 @@ class TasksCog(commands.Cog):
                     "**Overdue**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']} "
+                            f"{promotion_entry_label(entry)} "
                             f"({entry['overdue_days']}d overdue)"
                         )
                         for entry
@@ -5331,11 +5453,7 @@ class TasksCog(commands.Cog):
                     "**Coming Up (Next 7 Days)**\n"
                     + "\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']} on "
-                            f"{entry['eligible_at'].date()} "
-                            f"({entry['days_until']}d)"
+                            upcoming_promotion_label(entry)
                         )
                         for entry
                         in upcoming
@@ -5406,9 +5524,9 @@ class TasksCog(commands.Cog):
             rank=str((match or {}).get("role") or "").strip().casefold()
             has_member=any(r.id==CANONICAL_ROLE_IDS["member"] for r in member.roles)
             if has_member:
-                result["review"].append(f"⚠️ {member.mention}: Member and Trial Member both present. Confirm approval and reconcile roles.")
+                result["review"].append(f"🟡 {member.mention}: Member and Trial Member both present. Confirm approval and reconcile roles.")
             elif rank in NOVUS_TENURE_ROLES:
-                result["review"].append(f"⚠️ {member.mention}: WOM {rank.title()} • Discord Trial Member. Confirm completed application before /approve.")
+                result["review"].append(f"🟡 {member.mention}: WOM {rank.title()} • Discord Trial Member. Confirm completed application before /approve.")
         return result
 
     # ========================================================
@@ -6113,9 +6231,10 @@ class TasksCog(commands.Cog):
                 c,
                 guild,
                 group_data,
-                upcoming_days=0
+                upcoming_days=1
             )
         )
+        upcoming_promotions = promotion_audit.get("upcoming", [])
         due_today_promotions = (
             promotion_audit[
                 "due_today"
@@ -6136,9 +6255,10 @@ class TasksCog(commands.Cog):
                 "unlinked_full_wom_accounts"
             ]
         )
-        linked_members_without_active_rsn = link_audit["linked_members_without_active_rsn"]
+        linked_members_without_active_rsn = [line for line in link_audit["linked_members_without_active_rsn"]
+            if not any(re.match(r"^[-•] <@!?" + str(mid) + r">", line) for mid in NOVUS_TENURE_REPORT_EXEMPT_IDS)]
         known_missing_lines = set(linked_members_without_active_rsn)
-        for discord_id in sorted(missing_memberships):
+        for discord_id in sorted(missing_memberships - NOVUS_TENURE_REPORT_EXEMPT_IDS):
             line = f"- <@{discord_id}>: no linked RSN is currently active in Novus"
             if line not in known_missing_lines:
                 linked_members_without_active_rsn.append(line)
@@ -6283,7 +6403,7 @@ class TasksCog(commands.Cog):
         if log_channel:
             embed = discord.Embed(
                 title=("Daily Audit (Incomplete)" if failed_members else "Daily Audit") if scheduled_day else f"Sync Complete for {guild.name}",
-                color=discord.Color.blue(),
+                color=discord.Color(0x00A8E1),
                 timestamp=datetime.datetime.now()
             )
 
@@ -6365,9 +6485,7 @@ class TasksCog(commands.Cog):
                     ),
                     value="\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']}"
+                            f"{promotion_entry_label(entry)}"
                         )
                         for entry
                         in due_today_promotions
@@ -6383,9 +6501,7 @@ class TasksCog(commands.Cog):
                     ),
                     value="\n".join(
                         (
-                            f"- {entry['member'].mention} (`{entry['rsn']}`): "
-                            f"{entry['current_rank']} → "
-                            f"{entry['target_rank']} "
+                            f"{promotion_entry_label(entry)} "
                             f"({entry['overdue_days']}d overdue)"
                         )
                         for entry
@@ -6393,6 +6509,18 @@ class TasksCog(commands.Cog):
                     )[:1024],
                     inline=False
                 )
+
+            if upcoming_promotions:
+                rows = [upcoming_promotion_label(entry) for entry in upcoming_promotions]
+                visible = []
+                for row in rows:
+                    if len("\n".join(visible + [row])) > 980:
+                        break
+                    visible.append(row)
+                if len(visible) < len(rows):
+                    visible.append(f"… {len(rows)-len(visible)} more; use `/promotions`.")
+                embed.add_field(name=f"Upcoming In-Game Promotions ({len(rows)})",
+                                value="\n".join(visible), inline=False)
 
             if reset_rank_updates:
                 embed.add_field(
@@ -6556,9 +6684,14 @@ class TasksCog(commands.Cog):
                                 continue
                             index = next((i for i,f in enumerate(embed.fields) if f.name.startswith(prefix)), None)
                             if index is None:
-                                embed.add_field(name=field.name,value=field.value,inline=False)
+                                value = field.value
+                                if field.name.startswith(AUTO_PROMOTION_HEADINGS):
+                                    value = "\n".join(raw_automatic_promotion_line(field.name, line) for line in value.splitlines())
+                                embed.add_field(name=field.name,value=value,inline=False)
                             else:
                                 old_value, new_value = field.value, embed.fields[index].value
+                                if field.name.startswith(AUTO_PROMOTION_HEADINGS):
+                                    old_value = "\n".join(raw_automatic_promotion_line(field.name, line) for line in old_value.splitlines())
                                 # For legacy plain-name reports, deduplicate against the
                                 # corresponding new mention without stripping the mention itself.
                                 lines = list(dict.fromkeys(old_value.splitlines()+new_value.splitlines()))
@@ -6649,18 +6782,33 @@ class TasksCog(commands.Cog):
     # AUTOMATIC HISTORICAL TENURE BACKFILL
     # ========================================================
 
-    @tasks.loop(time=[datetime.time(hour=h, minute=0, tzinfo=ZoneInfo("America/New_York")) for h in (0, 12)])
+    @tasks.loop(time=[datetime.time(hour=h, minute=m, tzinfo=ZoneInfo("America/New_York"))
+                      for h in range(24) for m in (0, 15, 30, 45)])
     async def nickname_only_loop(self):
-        """Run at midnight and noon Eastern, including DST changes."""
+        """Run once per midnight/noon Eastern slot; recover missed runs on restart."""
         async with self._nickname_pass_lock:
             try:
-                await self.run_hourly_nickname_pass()
+                local = datetime.datetime.now(ZoneInfo("America/New_York"))
+                slot = f"{local.date().isoformat()}:{0 if local.hour < 12 else 12:02d}"
+                key = f"nickname_schedule_last_slot:{NOVUS_GUILD_ID}"
+                with closing(sqlite3.connect("wom_multi.db")) as conn:
+                    row = conn.execute("SELECT value FROM bot_stats WHERE key=?", (key,)).fetchone()
+                if row and row[0] == slot:
+                    return
+                outcomes = await self.run_hourly_nickname_pass()
+                if outcomes is None or any(outcomes.get(k, 0) for k in
+                        ("discord_error", "discord_denied", "nickname_permission_missing")):
+                    logger.warning("Novus nickname slot incomplete; retry scheduled slot=%s", slot)
+                    return
+                self._mark_one_time_delivery(key, slot)
+                logger.info("Novus nickname slot verified complete slot=%s", slot)
             except Exception:
-                logger.exception("Hourly Novus nickname-only pass failed")
+                logger.exception("Scheduled Novus nickname-only pass failed; retry scheduled")
 
     @nickname_only_loop.before_loop
     async def before_nickname_only_loop(self):
         await self.bot.wait_until_ready()
+        await self.nickname_only_loop()
 
     async def _run_requested_nickname_catchup(self):
         """Run until all eligible, verifiable nicknames pass a clean readback."""
@@ -6845,17 +6993,16 @@ class TasksCog(commands.Cog):
         await self.bot.wait_until_ready()
 
         for guild in self.bot.guilds:
-            conn = sqlite3.connect("wom_multi.db")
             try:
-                cursor = conn.cursor()
-                cursor.execute(
-                    "SELECT group_id FROM guild_configs WHERE guild_id = ?",
-                    (guild.id,)
-                )
-                row = cursor.fetchone()
-                group_id = row[0] if row else None
-            finally:
-                conn.close()
+                with closing(sqlite3.connect("wom_multi.db")) as conn:
+                    row = conn.execute(
+                        "SELECT group_id FROM guild_configs WHERE guild_id = ?",
+                        (guild.id,)
+                    ).fetchone()
+                    group_id = row[0] if row else None
+            except sqlite3.Error:
+                logger.exception("Tenure history configuration unavailable; will retry guild=%s", guild.id)
+                continue
 
             if not group_id:
                 continue
@@ -6868,20 +7015,13 @@ class TasksCog(commands.Cog):
                 )
                 continue
 
-            conn = sqlite3.connect("wom_multi.db")
             try:
-                cursor = conn.cursor()
-                await self.prepare_tenure_history(
-                    cursor, guild, group_data
-                )
-                conn.commit()
+                with closing(sqlite3.connect("wom_multi.db")) as conn, conn:
+                    await self.prepare_tenure_history(conn.cursor(), guild, group_data)
             except Exception:
-                conn.rollback()
                 logger.exception(
-                    "Historical tenure refresh failed for guild %s", guild.id
+                    "Historical tenure refresh failed for guild %s; will retry", guild.id
                 )
-            finally:
-                conn.close()
 
             # Space API requests when multiple guilds use this bot.
             await asyncio.sleep(3)
@@ -6905,7 +7045,7 @@ class TasksCog(commands.Cog):
                 (guild.id,),
             ).fetchall()
         channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
-        if not isinstance(channel, discord.TextChannel) or channel.name != "mod-chat":
+        if not isinstance(channel, discord.TextChannel) or channel.id != NOVUS_MOD_CHAT_CHANNEL_ID:
             return
         message = await channel.fetch_message(1577010550171373681)
         if (message.author.id != self.bot.user.id or len(message.embeds) != 1
@@ -7067,18 +7207,99 @@ class TasksCog(commands.Cog):
         self._mark_one_time_delivery(key, message.id)
         logger.info("Daily audit layout and promotion mentions revised and verified message=%s fields=%s", message.id, actual)
 
+    async def revise_current_audit_labels(self, guild, day, message_id):
+        """Edit the verified existing report only; never rerun roles or repost."""
+        if guild.id != NOVUS_GUILD_ID or not message_id:
+            return
+        key = f"daily_audit_name_boxes_v2:{guild.id}:{day}"
+        with closing(sqlite3.connect("wom_multi.db")) as conn:
+            if self._one_time_delivery_sent(conn.cursor(), key):
+                return
+        channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            return
+        message = await channel.fetch_message(int(message_id))
+        if message.author.id != self.bot.user.id or len(message.embeds) != 1 or not is_daily_audit_embed(message.embeds[0], day, complete=True):
+            return
+        original = message.embeds[0]
+        original_payload = deepcopy(original.to_dict())
+        revised = remove_exempt_tenure_rows(mobile_staff_promotion_embed(original, guild))
+        if len(revised) > 6000:
+            return
+        from discord.http import Route
+        expected = [(f.name, f.value) for f in revised.fields]
+        # Use the Discord API directly to bypass any message-edit renderer hooks.
+        if revised.to_dict() != original_payload:
+            saved = await self.bot.http.request(
+                Route("PATCH", "/channels/{channel_id}/messages/{message_id}", channel_id=channel.id, message_id=message.id),
+                json={"embeds": [revised.to_dict()], "allowed_mentions": {"parse": []}},
+            )
+            logger.info("Daily audit PATCH returned message=%s field_count=%s", saved.get("id"), len(saved.get("embeds", [{}])[0].get("fields", [])) if saved.get("embeds") else 0)
+        confirmed = await channel.fetch_message(message.id)
+        actual = [(f.name, f.value) for f in confirmed.embeds[0].fields] if len(confirmed.embeds) == 1 else []
+        if confirmed.author.id != self.bot.user.id or actual != expected:
+            logger.warning("Daily audit name box readback mismatch message=%s expected=%r actual=%r", message.id, expected, actual)
+            raise RuntimeError("Daily audit name box readback failed")
+        if day == "2026-12-12":
+            obsolete = "Please sync the Novus clan with Wise Old Man so the latest in-game ranks and join dates are available."
+            async for prior in channel.history(limit=100, before=message):
+                if prior.created_at.astimezone(ZoneInfo("America/New_York")).date().isoformat() != day:
+                    break
+                if prior.author.id == self.bot.user.id and prior.content.strip() == obsolete and not prior.embeds and not prior.attachments:
+                    await prior.delete()
+                    logger.info("Removed obsolete WOM reminder message=%s", prior.id)
+        self._mark_one_time_delivery(key, message.id)
+        logger.info("Daily audit inline name boxes and tenure exemptions verified message=%s", message.id)
+
+    async def revise_historical_rank_icons(self, guild):
+        if guild.id != NOVUS_GUILD_ID:
+            return
+        channel = guild.get_channel(NOVUS_MOD_CHAT_CHANNEL_ID)
+        if not isinstance(channel, discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            return
+        ranks = r"(squire|duellist|inquisitor|expert|knight|paladin|challenger|vanguard|paragon|master|grandmaster)"
+        pattern = re.compile(r"(?<![\w>])" + ranks + r"\s*→\s*" + ranks + r"(?!\w)", re.I)
+        async for message in channel.history(limit=500):
+            if message.author.id != self.bot.user.id or len(message.embeds) != 1:
+                continue
+            original = message.embeds[0]
+            if original.title != "Daily Audit":
+                continue
+            revised = original.copy()
+            for index, field in enumerate(original.fields):
+                if not field.name.startswith(("Automatic Discord Tenure Promotions", "In-Game Promotions Due Today", "Overdue In-Game Promotions", "Automatic Discord CA Promotions")):
+                    continue
+                value = pattern.sub(lambda m: promotion_rank_label(guild, m.group(1)) + " → " + promotion_rank_label(guild, m.group(2)), field.value)
+                if len(value) <= 1024:
+                    revised.set_field_at(index, name=field.name, value=value, inline=field.inline)
+            if revised.to_dict() != original.to_dict() and len(revised) <= 6000:
+                await message.edit(embed=revised, allowed_mentions=discord.AllowedMentions.none())
+                logger.info("Historical audit rank icons updated message=%s", message.id)
+
     @tasks.loop(minutes=15)
     async def sync_roles_loop(self):
         """Daily noon report, retried until confirmed; never duplicate a report."""
         await self.bot.wait_until_ready()
+        if not getattr(self, "_historical_rank_icons_done", False):
+            try:
+                guild = self.bot.get_guild(NOVUS_GUILD_ID)
+                if guild is not None:
+                    await self.revise_historical_rank_icons(guild)
+                    self._historical_rank_icons_done = True
+            except discord.HTTPException:
+                logger.exception("Historical audit rank icon revision deferred")
         local = datetime.datetime.now(ZoneInfo("America/New_York"))
         if local.hour < 12:
             return
         day = local.date().isoformat()
-        with closing(sqlite3.connect("wom_multi.db")) as conn:
-            configs = conn.execute("""SELECT guild_id, group_id, log_channel_id,
-                nickname_enforcement, dm_notifications_on FROM guild_configs
-                WHERE group_id IS NOT NULL""").fetchall()
+        try:
+            with closing(sqlite3.connect("wom_multi.db")) as conn:
+                configs = conn.execute("""SELECT guild_id, group_id, log_channel_id,
+                    nickname_enforcement, dm_notifications_on FROM guild_configs
+                    WHERE group_id IS NOT NULL""").fetchall()
+        except sqlite3.Error:
+            logger.exception("Daily staff sync configuration unavailable; will retry day=%s", day)
+            return
         for guild_id, group_id, log_channel_id, nickname_enforcement, dm_notifications_on in configs:
             guild = self.bot.get_guild(guild_id)
             if not guild:
@@ -7087,9 +7308,12 @@ class TasksCog(commands.Cog):
             msg_key = f"daily_sync_message:{guild_id}:{day}"
             try:
                 with closing(sqlite3.connect("wom_multi.db")) as conn:
-                    completed = self._one_time_delivery_sent(conn.cursor(), key)
+                    completed_row = conn.execute("SELECT value FROM bot_stats WHERE key=?", (key,)).fetchone()
+                    completed = completed_row[0] if completed_row else None
                     row = conn.execute("SELECT value FROM bot_stats WHERE key=?", (msg_key,)).fetchone()
                 if completed:
+                    if guild_id == NOVUS_GUILD_ID:
+                        await self.revise_current_audit_labels(guild, day, row[0] if row else completed)
                     if guild_id == NOVUS_GUILD_ID and day == "2026-12-05" and row:
                         await self._revise_dec5_daily_audit(guild, group_id, day, row[0])
                     if guild_id == NOVUS_GUILD_ID and day == "2026-11-30":
@@ -7325,9 +7549,14 @@ class TasksCog(commands.Cog):
             WHERE group_id IS NOT NULL
             AND reminder_interval_days > 0
             AND inactive_since IS NULL
-            """
+            AND guild_id != ?
+            """,
+            (NOVUS_GUILD_ID,)
         )
 
+        # last_change_timestamp measures Discord role changes, not WOM clan
+        # synchronization freshness. Novus uses its verified daily roster audit
+        # instead of this legacy inactivity reminder.
         guilds_to_check = c.fetchall()
 
         now = datetime.datetime.now()
@@ -7470,6 +7699,18 @@ class TasksCog(commands.Cog):
         except Exception:
             logger.exception("Failed to back up database")
 
+
+    @tasks.loop(minutes=15)
+    async def scheduler_health_loop(self):
+        await self.bot.wait_until_ready()
+        from novus_scheduler_health import check_schedulers
+        names = ("sync_roles_loop", "history_backfill_loop", "nickname_only_loop",
+                 "cleanup_inactive_guilds", "backup_database", "update_stats", "check_reminders")
+        states = check_schedulers(self, names, {"sync_roles_loop", "nickname_only_loop"},
+                                  self._scheduler_recovery_attempts)
+        if states != getattr(self, "_last_scheduler_health", None):
+            logger.info("Novus scheduler health states=%s", states)
+            self._last_scheduler_health = states
 
     @sync_roles_loop.error
     async def report_noon_sync_failure(self, error):

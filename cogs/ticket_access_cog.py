@@ -287,6 +287,14 @@ class TicketAccessCog(commands.Cog):
         guild = interaction.guild
         channel = interaction.channel
         actor = interaction.user
+        if (getattr(channel,"topic",None) or "").startswith("novus-native-ticket:"):
+            # Native participant mutations must use the durable report-only adapter.
+            adapter=self.bot.get_cog("NativeTicketCog")
+            if not adapter:
+                await interaction.response.send_message("Native ticket access is unavailable.",ephemeral=True)
+                return
+            await adapter.change_participant(interaction,member.id,add)
+            return
         if (guild is None or guild.id != GUILD_ID
                 or not isinstance(actor, discord.Member) or not is_staff(actor)):
             await interaction.response.send_message("Novus staff only.", ephemeral=True)

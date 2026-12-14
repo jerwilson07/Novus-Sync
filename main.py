@@ -1,6 +1,6 @@
 import aiohttp
 import discord
-from novus_logging import check, bind_novus_ui, start_check_migration, notice
+from novus_logging import check, bind_novus_ui, start_check_migration, notice, STATUS_X, STATUS_WARNING, STATUS_INCOMPLETE, STATUS_PENDING
 from discord.ext import commands
 import sqlite3
 import datetime
@@ -382,7 +382,7 @@ class VerificationReviewButton(discord.ui.DynamicItem[discord.ui.Button], templa
     async def callback(self, interaction):
         bot = interaction.client
         if not bot.verification_staff_allowed(interaction):
-            await notice(interaction, False, "Only Novus staff in #mod-chat can use this button.", ephemeral=True)
+            await notice(interaction, False, f"Only Novus staff in <#{bot.VERIFICATION_MOD_CHAT}> can use this button.", ephemeral=True)
             return
         # The explicitly labelled button is the staff member's confirmation.
         # Stale Remind buttons must not silently become direct-send controls.
@@ -401,7 +401,7 @@ class WOMBot(
     ):
         intents = discord.Intents.default()
         intents.members = True
-        intents.message_content = os.getenv("EXPORT_MESSAGE_CONTENT_ENABLED", "").lower() == "true"
+        intents.message_content = os.getenv("NOVUS_MESSAGE_CONTENT_ENABLED", os.getenv("EXPORT_MESSAGE_CONTENT_ENABLED", "")).lower() == "true"
 
         super().__init__(
             command_prefix="!",
@@ -651,7 +651,7 @@ class WOMBot(
     def apply_verification_button_status(button, status):
         styles = {
             "sent": ("Sent", discord.ButtonStyle.success),
-            "closed DMs": ("DMs Closed", discord.ButtonStyle.danger),
+            "closed DMs": ("DMs Closed", discord.ButtonStyle.secondary),
             "delivery unconfirmed": ("Unconfirmed", discord.ButtonStyle.secondary),
             "pending": ("Pending", discord.ButtonStyle.secondary),
             "verified": ("Verified", discord.ButtonStyle.success),
@@ -661,7 +661,15 @@ class WOMBot(
         }
         if status:
             button.label, button.style = styles.get(status, ("Attempted", discord.ButtonStyle.secondary))
-            button.emoji = discord.PartialEmoji.from_str(check()) if status in ("sent", "verified") else discord.PartialEmoji.from_str("✖️" if status == "closed DMs" else "⚠️") if status in ("closed DMs", "delivery unconfirmed", "prior record") else None
+            marks = {
+                "sent": check(), "verified": check(),
+                "closed DMs": STATUS_INCOMPLETE, "left": STATUS_INCOMPLETE,
+                "ineligible": STATUS_INCOMPLETE,
+                "delivery unconfirmed": STATUS_WARNING, "prior record": STATUS_WARNING,
+                "pending": STATUS_PENDING,
+            }
+            mark = marks.get(status)
+            button.emoji = discord.PartialEmoji.from_str(mark) if mark else None
             button.disabled = True
         else:
             button.emoji = None
@@ -919,7 +927,7 @@ class WOMBot(
     async def send_verification_reminder(self, interaction, member, requested, *, from_button=False):
         guild = interaction.guild
         if not self.verification_staff_allowed(interaction):
-            await notice(interaction, False, "This command is restricted to Novus staff in #mod-chat.", ephemeral=True)
+            await notice(interaction, False, f"This command is restricted to Novus staff in <#{self.VERIFICATION_MOD_CHAT}>.", ephemeral=True)
             return
         if not requested:
             await notice(interaction, False, "Only send when the guest has requested verification assistance.", ephemeral=True)
@@ -1008,190 +1016,21 @@ class WOMBot(
             "Bot is online and ready!"
         )
         start_check_migration(self)
-        # Provision the explicitly requested private winner test space only.
-        if not getattr(self, "_winner_test_space_started", False):
-            self._winner_test_space_started = True
-            async def provision_winner_test_space():
-                try:
-                    guild = self.get_guild(1532817291048124466)
-                    if guild is None or guild.me is None:
-                        raise RuntimeError("Novus guild unavailable")
-                    tester = await guild.fetch_member(534469721802670093)
-                    overwrites = {
-                        guild.default_role: discord.PermissionOverwrite(view_channel=False),
-                        guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True),
-                        tester: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True),
-                    }
-                    for role in guild.roles:
-                        if role.name in {"Founder", "Council"}:
-                            overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
-                    categories = [c for c in guild.categories if c.name == "Novus Testing"]
-                    if len(categories) > 1:
-                        raise RuntimeError("Ambiguous test category")
-                    category = categories[0] if categories else await guild.create_category("Novus Testing", overwrites=overwrites, reason="Authorized private winner workflow test")
-                    if category.overwrites != overwrites:
-                        await category.edit(overwrites=overwrites, reason="Restrict authorized winner test category to Council and Founder")
-                    channels = [c for c in category.text_channels if c.name == "winner-workflow-test"]
-                    if len(channels) > 1:
-                        raise RuntimeError("Ambiguous test channel")
-                    channel = channels[0] if channels else await guild.create_text_channel("winner-workflow-test", category=category, overwrites=overwrites, reason="Authorized private winner workflow test")
-                    if channel.overwrites != overwrites:
-                        await channel.edit(overwrites=overwrites, reason="Restrict authorized winner test channel to Council and Founder")
-                    logger.info("WINNER_TEST_SPACE_READY category=%s channel=%s", category.id, channel.id)
-                except Exception:
-                    logger.exception("Winner test space provisioning failed")
-            start_logged_task(provision_winner_test_space(), name="winner-test-space")
+        if not getattr(self, "_vecs_gm_event_started", False):
+            self._vecs_gm_event_started = True
+            from vecs_gm_event import publish
+            start_logged_task(publish(self, DB_PATH), name="vecs-grandmaster-event")
+        if not getattr(self, "_active_event_mentions_started", False):
+            self._active_event_mentions_started = True
+            from active_event_mentions import reconcile
+            start_logged_task(reconcile(self), name="active-event-mentions")
         if not getattr(self, "_verification_review_started", False):
             self._verification_review_started = True
             start_logged_task(self.initialize_verification_review(), name="verification-staff-review")
-        from onyx_strategy_demo import run_demo
-        start_logged_task(run_demo(self,"Sync"),name="onyx-strategy-demo")
 
         if not getattr(self,"_footer_standard_started",False):
             self._footer_standard_started=True
             start_logged_task(self.standardize_report_footers(),name="novus-report-footer-standard")
-
-        # One-time Novus announcements requested on 2026-11-08.
-        # Persistent bot_stats flags prevent reposting on later restarts.
-        try:
-            conn = sqlite3.connect(DB_PATH)
-            cursor = conn.cursor()
-
-            announcements = [
-                (
-                    "manual_general_mod_recruiting_20261108_1",
-                    1532817292205883514,
-                    None,
-                    (
-                        "## ✦ Novus Moderator Applications\n"
-                        "We're looking for members who want to help **foster engagement, "
-                        "welcome and recruit new members, and keep Novus active and involved**.\n\n"
-                        "If you'd like to take a more active role in the community, apply for "
-                        "**Moderator** by opening a ticket in <#1533481323883401216>.\n\n"
-                        "We're looking for people who are active, level-headed, approachable, "
-                        "and willing to consistently contribute to the clan."
-                    ),
-                ),
-                (
-                    "manual_general_pb_submissions_20261108_1",
-                    1532817292205883514,
-                    None,
-                    (
-                        "## ✦ Novus PB Submissions\n"
-                        "The Novus PB leaderboard is open for submissions in <#1568280192936443934>.\n\n"
-                        "**PB rules:**\n"
-                        "• Only PBs achieved **November 7, 2026 or later** are eligible.\n"
-                        "• The PB must have been achieved while you were a **Novus member**.\n"
-                        "• For group PBs, **every participant** must have been a Novus member "
-                        "on the date of the run.\n"
-                        "• Include the **PB date, completion time, activity, mode/team size, "
-                        "and all participants**.\n"
-                        "• Provide **dated proof** such as a screenshot, clip, or evidence URL. "
-                        "Staff will verify eligibility and proof before approval.\n\n"
-                        "Head to <#1568280192936443934> and use **Submit PB** to send your record for review."
-                    ),
-                ),
-                (
-                    "novus_trial_vouch_staff_20261123_v1",
-                    1532835276567613531,
-                    None,
-                    (
-                        "<@&1532830356875513906> <@&1532830960062693396> <@&1533587986204069908>\n"
-                        "## ✦ New Trial Member Vouch System\n"
-                        "Novus Sync now supports **/vouch** for prospective trial members who need "
-                        "references before their membership review.\n\n"
-                        "**How it works**\n"
-                        "• **Member+** can submit `/vouch`, selecting the **Trial Member** "
-                        "and adding optional comments about their PvM ability, teamwork, or mechanics.\n"
-                        "• The bot **automatically records the Discord member who submits the command**. "
-                        "Nobody selects a separate voucher.\n"
-                        "• Each member may vouch **once per trial member**; duplicate vouches are rejected. "
-                        "Trial members and non-clan members cannot submit vouches.\n"
-                        "• When a trial member earns **3 unique vouches**, Novus Sync automatically "
-                        "posts a staff alert in this channel showing all three references and comments.\n"
-                        "• Staff can review saved feedback anytime with "
-                        "**/vouches trial_member:@TrialMember**.\n\n"
-                        "**Three vouches trigger a staff review, not automatic approval.** "
-                        "Please verify the references and remaining membership requirements "
-                        "before making a decision."
-                    ),
-                ),
-                (
-                    "novus_trial_member_hub_vouch_20261123_v1",
-                    1544747251983843349,
-                    None,
-                    (
-                        "## ✦ Trial Member Vouches\n"
-                        "Trial members need **3 vouches from different Novus members** "
-                        "who have raided with them before staff can review them for full membership.\n\n"
-                        "**How to get vouched:** Raid with clan members and ask anyone "
-                        "who can genuinely speak to your PvM ability, mechanics, and teamwork "
-                        "to use `/vouch` and select your Discord account. "
-                        "They can include optional feedback. Each member can vouch once.\n\n"
-                        "Once you receive **3 unique vouches**, staff is automatically notified "
-                        "to review your trial and remaining requirements. "
-                        "**Three vouches do not guarantee approval.**\n\n"
-                        "Looking for a team? Head to <#1532828125048733777>!"
-                    ),
-                ),
-            ]
-
-            for key, channel_id, channel_name, message in announcements:
-                cursor.execute(
-                    "SELECT value FROM bot_stats WHERE key = ?",
-                    (key,)
-                )
-                if cursor.fetchone() is not None:
-                    continue
-
-                target_channel = None
-                if channel_id is not None:
-                    target_channel = self.get_channel(channel_id)
-                    if target_channel is None:
-                        try:
-                            target_channel = await self.fetch_channel(channel_id)
-                        except discord.HTTPException:
-                            target_channel = None
-                else:
-                    for guild in self.guilds:
-                        target_channel = discord.utils.get(
-                            guild.text_channels,
-                            name=channel_name
-                        )
-                        if target_channel:
-                            break
-
-                if target_channel is None:
-                    logger.warning(
-                        "One-time announcement %s was not sent: target channel not found.",
-                        key
-                    )
-                    continue
-
-                await target_channel.send(message)
-                cursor.execute(
-                    "INSERT OR REPLACE INTO bot_stats (key, value) VALUES (?, ?)",
-                    (
-                        key,
-                        datetime.datetime.now(
-                            datetime.timezone.utc
-                        ).isoformat()
-                    )
-                )
-                conn.commit()
-                logger.info(
-                    "Sent one-time announcement %s to #%s (%s).",
-                    key,
-                    target_channel.name,
-                    target_channel.id
-                )
-
-            conn.close()
-        except Exception:
-            logger.exception(
-                "Failed one-time Novus announcement post."
-            )
-
 
         # One-time concise formatting update to the existing pinned raid-trial guide.
         # Only edit the known bot-owned message; never post a duplicate.
@@ -1320,13 +1159,17 @@ class WOMBot(
         if not self.guild_command_cleanup_done:
             for guild in self.guilds:
                 try:
-                    self.tree.clear_commands(
-                        guild=guild
-                    )
+                    # Keep the single explicitly registered private pilot command.
+                    # Everything else remains global to avoid duplicate entries.
+                    pilot = self.tree.get_command("dinksetup", guild=guild)
+                    self.tree.clear_commands(guild=guild)
+                    if pilot is not None:
+                        self.tree.add_command(pilot, guild=guild)
 
-                    synced = await self.tree.sync(
-                        guild=guild
-                    )
+                    synced = await self.tree.sync(guild=guild)
+                    if pilot is not None:
+                        logger.info("Dink private pilot retained after guild cleanup: %s",
+                                    any(c.name == "dinksetup" for c in synced))
 
                     logger.info(
                         "Cleared guild-specific slash commands from %s "
@@ -1428,7 +1271,7 @@ class WOMBot(
 
                     except Exception as e:
                         print(
-                            f"✖️ Error: {e}"
+                            f"{STATUS_X} Error: {e}"
                         )
 
                 elif action in [
@@ -1467,26 +1310,19 @@ class WOMBot(
         self
     ):
         init_db()
+        try:
+            from novus_live_config import LiveConfig
+            snapshot,status=await asyncio.to_thread(
+                lambda: LiveConfig(DB_PATH).apply_deployment_manifest(
+                    os.path.join(PROJECT_ROOT,"sync_branding.json")))
+            logger.info("Sync deployment branding status=%s revision=%s",status,snapshot.revision)
+        except Exception:
+            logger.exception("Sync deployment branding rejected; retaining existing configuration")
         self.add_dynamic_items(VerificationReviewButton)
 
         self.http_session = (
             aiohttp.ClientSession()
         )
-
-        # Load api_cog first. In Novus Sync this cog is a
-        # lightweight placeholder because the original
-        # Flask/Gunicorn dashboard is disabled.
-        try:
-            await self.load_extension(
-                "cogs.api_cog"
-            )
-
-            logger.info(
-                "Loaded cog: api_cog"
-            )
-
-        except Exception:
-            logger.exception("Failed to load cog api_cog")
 
         for filename in os.listdir(
             COGS_DIR
@@ -1496,7 +1332,15 @@ class WOMBot(
                     ".py"
                 )
                 and filename != "__init__.py"
-                and filename != "api_cog.py"
+                # Do not load completed startup migrations or retired dashboard code if restored.
+                and filename not in {
+                    "api_cog.py", "approved_channel_migration.py",
+                    "council_server_cleanup_cog.py", "legacy_bingo_cleanup_cog.py",
+                    "neutral_role_cleanup_cog.py", "redundant_grant_cleanup_cog.py",
+                    "staff_scope_cleanup_cog.py",
+                }
+                # Historical harnesses are retired; do not load if accidentally restored.
+                and filename not in {"winner_test_claims.py", "winner_test_cog.py"}
                 # Imported by trial_progress_cog; not a standalone Discord cog.
                 and filename != "trial_reminder_actions.py"
             ):
@@ -1534,13 +1378,18 @@ class WOMBot(
             "vouches",
             "trialpathway",
             "rpp",
-            "exportchat",
             "serverexport",
             "ticket",
             "rsn",
             "approve",
             "verificationreminder",
+            "liveconfig",
         }
+        # Keep the public release command registered in production as well as
+        # pilot mode. Its own fresh staff/channel checks protect publication.
+        native_tickets = self.get_cog("NativeTicketCog")
+        if native_tickets is not None:
+            allowed_commands.add("native_ticket_publish")
         registered_commands = self.tree.get_commands()
         registered_names = {command.name for command in registered_commands}
         missing_commands = allowed_commands - registered_names
@@ -1553,6 +1402,9 @@ class WOMBot(
                 "were not loaded: %s", sorted(missing_commands)
             )
         else:
+            hidden_names = registered_names - allowed_commands
+            if hidden_names:
+                logger.info("Slash commands excluded by operational allowlist: %s", ", ".join(sorted(hidden_names)))
             for command in registered_commands:
                 if command.name not in allowed_commands:
                     # Local discord.py app_commands.Command instances
@@ -1561,14 +1413,33 @@ class WOMBot(
                     self.tree.remove_command(command.name)
 
             synced_commands = await self.tree.sync()
+            actual_names = {command.name for command in synced_commands}
+            if actual_names != allowed_commands:
+                logger.error("Discord command registration mismatch: missing=%s unexpected=%s", sorted(allowed_commands - actual_names), sorted(actual_names - allowed_commands))
+            else:
+                logger.info("Discord command registration verified: %s", ", ".join(sorted(actual_names)))
             for command in synced_commands:
-                if command.name in {"rsn", "approve"}:
+                if command.name in {"rsn", "approve", "native_ticket_publish"}:
                     logger.info("Novus command mention: </%s:%s>", command.name, command.id)
 
             logger.info(
                 "Registered Novus operational commands: %s",
                 ", ".join(sorted(allowed_commands))
             )
+
+        # The pilot is guild scoped. Never replace unrelated guild commands.
+        pilot_guild=getattr(native_tickets,"dink_pilot_guild",None)
+        if pilot_guild:
+            try:
+                existing=await self.tree.fetch_commands(guild=pilot_guild)
+                local=self.tree.get_commands(guild=pilot_guild)
+                if {c.name for c in existing}<={"dinksetup"} and {c.name for c in local}=={"dinksetup"}:
+                    await self.tree.sync(guild=pilot_guild)
+                    logger.info("Dink private pilot command registered")
+                else:
+                    logger.warning("Dink pilot guild command sync withheld: unrelated commands present")
+            except Exception as exc:
+                logger.warning("Dink pilot command sync withheld: %s",type(exc).__name__)
 
         # Start CLI loop only in an interactive terminal.
         if sys.stdin.isatty():

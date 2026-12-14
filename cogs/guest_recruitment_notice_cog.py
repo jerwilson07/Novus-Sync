@@ -32,7 +32,7 @@ def is_recruitment(message,bot_id):
 def recruitment_payload(guild,bot_user,verify_url,app_url,req_url):
     embed=discord.Embed(title=TITLE,
         description="Looking for a PvM clan or just here to hang out? You're welcome at Novus.",
-        color=discord.Color.blurple())
+        color=discord.Color(0x00A8E1))
     embed.set_thumbnail(url=(guild.icon or bot_user.display_avatar).url)
     embed.add_field(name="Getting Started",
         value="1. Verify your RuneScape account.\n2. Review our membership requirements.\n3. Apply for membership.",inline=False)
@@ -67,7 +67,7 @@ class GuestRecruitmentNotice(commands.Cog):
             if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID:
                 logger.error("Guest recruitment target is not the configured Novus text channel")
                 return
-            verify=[ch for ch in guild.text_channels if ch.name=="welcome-and-verify"]
+            verify=[ch for ch in guild.text_channels if ch.id==1533538493714792539]
             if len(verify)!=1:
                 logger.warning("Guest recruitment withheld: verification channel not unique")
                 return

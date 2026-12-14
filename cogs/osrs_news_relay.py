@@ -19,7 +19,7 @@ OSRS = 324132423636090880
 NEWS = 615203531028168704
 CHANGE = 1405134750821388479
 SOURCES = {NEWS, CHANGE}
-NOVUS_GOLD = 0xC7A45B
+NOVUS_GOLD = 0xD2AA7A
 TODAY = dt.date(2026, 12, 9)  # Explicit one-time backfill requested by owner.
 NY = ZoneInfo("America/New_York")
 HOLD = dt.timedelta(minutes=15)

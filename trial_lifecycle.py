@@ -21,9 +21,13 @@ def init():
             followup INTEGER, eligible INTEGER, decision TEXT, actor INTEGER,
             decided_at TEXT, new_deadline TEXT, decision_dm TEXT, staff_final INTEGER,
             PRIMARY KEY (episode_id,deadline))""")
+        if "conclusion_reason" not in {row[1] for row in c.execute("PRAGMA table_info(trial_lifecycle_events)")}:
+            c.execute("ALTER TABLE trial_lifecycle_events ADD COLUMN conclusion_reason TEXT")
         c.execute("""CREATE TABLE IF NOT EXISTS trial_report_refresh (
             id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, pending INTEGER NOT NULL)""")
         c.execute("INSERT OR IGNORE INTO trial_report_refresh VALUES (1,0,0)")
+        c.execute("""CREATE TABLE IF NOT EXISTS trial_conclusion_notices (
+            staff_message INTEGER PRIMARY KEY, notice_message INTEGER NOT NULL)""")
 
 def stamp(value):
     return value.astimezone(dt.timezone.utc).isoformat()
@@ -57,7 +61,7 @@ def ensure_event(episode_id, member_id, pathway, deadline):
 
 def patch(row, **values):
     allowed = {"reminder","expired_dm","staff_message","followup","eligible","decision","actor",
-               "decided_at","new_deadline","decision_dm","staff_final"}
+               "decided_at","new_deadline","decision_dm","staff_final","conclusion_reason"}
     if not values or not set(values) <= allowed:
         raise ValueError("Invalid lifecycle update")
     with closing(db()) as c,c:
@@ -99,3 +103,21 @@ def pending_refresh():
 def clear_refresh(version):
     with closing(db()) as c,c:
         c.execute("UPDATE trial_report_refresh SET pending=0 WHERE id=1 AND version=?",(version,))
+
+
+def conclusion_notice(message_id):
+    with closing(db()) as c:
+        row=c.execute("SELECT notice_message FROM trial_conclusion_notices WHERE staff_message=?",(message_id,)).fetchone()
+        return row[0] if row else None
+
+def record_conclusion_notice(message_id,notice_id):
+    with closing(db()) as c,c:
+        c.execute("INSERT OR IGNORE INTO trial_conclusion_notices VALUES (?,?)",(message_id,notice_id))
+
+def concluded_review(member_id,actor,deadline_start,deadline_end):
+    with closing(db()) as c:
+        rows=c.execute("""SELECT * FROM trial_lifecycle_events WHERE member_id=? AND actor=?
+            AND pathway='kc' AND decision='concluded' AND staff_message IS NOT NULL
+            AND deadline>=? AND deadline<?""",
+            (member_id,actor,stamp(deadline_start),stamp(deadline_end))).fetchall()
+    return rows[0] if len(rows)==1 else None

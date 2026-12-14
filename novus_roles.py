@@ -1,5 +1,9 @@
 """Canonical Novus Discord roles, confirmed by Council. Maxed is retired."""
 
+from novus_emojis import EMOJIS
+from novus_brand_palette import BLUE
+from novus_channels import GUILD_ID, COMMUNITY_CATEGORY_ID, GENERAL_CHAT_ID, EVENTS_CHANNEL_ID, MOD_CHAT_ID, TRIAL_HUB_ID, APPLICATION_CATEGORY_ID
+
 ROLE_IDS = {
     "squire": 1532834507705684170,
     "duellist": 1533599400427913236,
@@ -24,10 +28,9 @@ ROLE_IDS = {
     "master": 1537939642366828574,
     "grandmaster": 1537939595977695315,
 }
-GUILD_ID = 1532817291048124466
-MOD_CHAT_ID = 1532835276567613531
-TRIAL_HUB_ID = 1544747251983843349
-APPLICATION_CATEGORY_ID = 1560643746188632205
+EVENTS_ROLE_ID = 1541481222113329192
+NOVUS_CHECK = EMOJIS["neoncheck"]
+NOVUS_ACCENT = BLUE
 STAFF_IDS = frozenset(ROLE_IDS[name] for name in ("founder", "council", "moderator", "trial moderator"))
 
 TENURE_NAMES = ("squire", "duellist", "inquisitor", "expert", "knight", "paladin")

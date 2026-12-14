@@ -67,7 +67,7 @@ class PlayerListView(discord.ui.View):
 
         embed = discord.Embed(
             title=f"Linked Players for {self.guild_name} (Group {self.group_id})",
-            color=discord.Color.blue()
+            color=discord.Color(0x00A8E1)
         )
 
         description = ""
@@ -178,7 +178,7 @@ class GeneralCog(commands.Cog):
     async def help_cmd(self, interaction: discord.Interaction):
         embed = discord.Embed(
             title="NOVUS | Command Directory",
-            color=discord.Color.blurple(),
+            color=discord.Color(0x00A8E1),
         )
         embed.add_field(
             name="Membership & Verification",
@@ -332,7 +332,7 @@ class GeneralCog(commands.Cog):
 
         mapping_text = "\n".join([f"• {w}: <@&{r}>" for w, r in mappings]) if mappings else "No roles mapped yet."
 
-        embed = discord.Embed(title="Server Sync Status", color=discord.Color.blue())
+        embed = discord.Embed(title="Server Sync Status", color=discord.Color(0x00A8E1))
         embed.add_field(name="Group ID", value=gid, inline=True)
         embed.add_field(name="Last Sync", value=lsync, inline=True)
         embed.add_field(name="Role Mappings", value=mapping_text, inline=False)

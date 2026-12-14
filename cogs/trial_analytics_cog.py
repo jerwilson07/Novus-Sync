@@ -321,7 +321,7 @@ class TrialAnalyticsCog(commands.Cog):
             guild = self.bot.get_guild(GUILD)
             if guild is None:
                 return
-            channels = [c for c in guild.text_channels if c.name.casefold() == "council-chat"]
+            channels = [c for c in guild.text_channels if c.id == 1532825723511767246]
             if len(channels) != 1 or channels[0].permissions_for(guild.default_role).view_channel:
                 logger.warning("Trial analytics council notice edit skipped: private channel not uniquely identified")
                 return
