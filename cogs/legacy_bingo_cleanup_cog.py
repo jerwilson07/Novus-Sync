@@ -48,19 +48,19 @@ class LegacyBingoCleanup(commands.Cog):
                 log.exception("Bingo planning restoration failed; no completion receipt")
 
     async def restore(self, guild):
-        channels = await guild.fetch_channels()
-        category = next((c for c in channels if c.id == STAFF_CATEGORY), None)
+        raw = await guild._state.http.get_all_guild_channels(guild.id)
+        category = await guild.fetch_channel(STAFF_CATEGORY)
         if not isinstance(category, discord.CategoryChannel) or category.guild.id != GUILD_ID:
             raise ValueError("Original staff category unavailable")
         expected = expected_overwrites()
         roles = {role.id: role for role in await guild.fetch_roles()}
         if not set(expected) <= set(roles):
             raise ValueError("Original channel roles unavailable")
-        matches = [c for c in channels if c.name.casefold() == NAME.casefold()]
+        matches = [c for c in raw if c["name"].casefold() == NAME.casefold()]
         if len(matches) > 1:
             raise ValueError("Ambiguous existing planning channels")
         if matches:
-            channel = matches[0]
+            channel = await guild.fetch_channel(int(matches[0]["id"]))
         else:
             channel = await guild.create_text_channel(
                 NAME, category=category, position=POSITION,
