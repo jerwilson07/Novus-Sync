@@ -641,9 +641,18 @@ class WeeklyPrizeClaims(commands.Cog):
                     weekly_activity_text(guild, normalize_metric(by_kind[label][0]), by_kind[label][1])
                     for label in ("Boss of the Week", "Raid of the Week")
                 ]
+                previous_linked = ("## NOVUS | Weekly Competitions Are Live!\n\n"
+                                   f"**BOTW:** {linked_activities[0]}\n"
+                                   f"**ROTW:** {linked_activities[1]}\n\n"
+                                   f"*Good luck, everyone!* [View Event]({event.url})")
+                # Suppress only WOM website unfurls; retain the native event card.
+                quiet_links = [
+                    weekly_activity_text(guild, normalize_metric(by_kind[label][0]), f"<{by_kind[label][1]}>")
+                    for label in ("Boss of the Week", "Raid of the Week")
+                ]
                 content = ("## NOVUS | Weekly Competitions Are Live!\n\n"
-                           f"**BOTW:** {linked_activities[0]}\n"
-                           f"**ROTW:** {linked_activities[1]}\n\n"
+                           f"**BOTW:** {quiet_links[0]}\n"
+                           f"**ROTW:** {quiet_links[1]}\n\n"
                            f"*Good luck, everyone!* [View Event]({event.url})")
                 if due and await send_start_notice(guild, DB, event, content):
                     log.info("Weekly event start notice delivered event=%s", event.id)
@@ -671,7 +680,7 @@ class WeeklyPrizeClaims(commands.Cog):
                     except discord.NotFound:
                         refreshed.add(event.id)
                         continue
-                    if message.author.id == self.bot.user.id and message.content in (legacy, previous, previous_heading):
+                    if message.author.id == self.bot.user.id and message.content in (legacy, previous, previous_heading, previous_linked):
                         await message.edit(content=content, allowed_mentions=discord.AllowedMentions.none())
                         log.info("Weekly event start notice refreshed in place event=%s", event.id)
                     refreshed.add(event.id)
