@@ -1,0 +1,266 @@
+"""Novus RWT review; only public clan text, human decisions, fail-open quarantine."""
+import asyncio
+import logging
+import os
+import re
+import sqlite3
+from contextlib import closing
+
+import discord
+from discord.ext import commands
+from novus_roles import GUILD_ID, MOD_CHAT_ID, ROLE_IDS, STAFF_IDS
+from rwt_detection import classify
+
+log = logging.getLogger("WOMBot")
+TITLE = "🟡 Novus | RWT Review"
+NONE = discord.AllowedMentions.none()
+DECISIONS = {"confirm": "Confirmed violation", "dismiss": "False positive", "unclear": "Inconclusive"}
+
+class Store:
+    def __init__(self, path="wom_multi.db"):
+        self.path = path
+        with closing(self.connect()) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS rwt_incidents (
+                id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL, author_id INTEGER NOT NULL,
+                content TEXT NOT NULL, pattern TEXT NOT NULL, score INTEGER NOT NULL, reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending', removed INTEGER NOT NULL DEFAULT 0,
+                alert_id INTEGER, reviewer_id INTEGER, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                reviewed_at TEXT, restore_state TEXT NOT NULL DEFAULT '')""")
+            db.execute("""CREATE TABLE IF NOT EXISTS rwt_feedback (
+                pattern TEXT PRIMARY KEY, confirmed INTEGER NOT NULL DEFAULT 0,
+                dismissed INTEGER NOT NULL DEFAULT 0)""")
+
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def adjustments(self):
+        with closing(self.connect()) as db:
+            return {r["pattern"]: max(-12, min(12, 2*r["confirmed"]-4*r["dismissed"]))
+                    for r in db.execute("SELECT * FROM rwt_feedback")}
+
+    def insert(self, message, match):
+        with closing(self.connect()) as db, db:
+            return db.execute("""INSERT OR IGNORE INTO rwt_incidents
+                (id,channel_id,author_id,content,pattern,score,reason) VALUES (?,?,?,?,?,?,?)""",
+                (message.id,message.channel.id,message.author.id,message.content,
+                 match.pattern,match.score,match.reason)).rowcount == 1
+
+    def get(self, message_id):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT * FROM rwt_incidents WHERE id=?", (message_id,)).fetchone()
+
+    def alert(self, message_id, alert_id):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE rwt_incidents SET alert_id=? WHERE id=?", (alert_id,message_id))
+
+    def abandon(self, message_id):
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM rwt_incidents WHERE id=? AND alert_id IS NULL", (message_id,))
+
+    def removed(self, message_id):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE rwt_incidents SET removed=1 WHERE id=?", (message_id,))
+
+    def resolve(self, message_id, decision, reviewer):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM rwt_incidents WHERE id=?", (message_id,)).fetchone()
+            if not row or row["status"] != "pending":
+                return False
+            db.execute("""UPDATE rwt_incidents SET status=?,reviewer_id=?,reviewed_at=CURRENT_TIMESTAMP
+                WHERE id=?""", (decision,reviewer,message_id))
+            if decision in ("confirm","dismiss"):
+                db.execute("INSERT OR IGNORE INTO rwt_feedback(pattern) VALUES (?)", (row["pattern"],))
+                column = "confirmed" if decision == "confirm" else "dismissed"
+                db.execute(f"UPDATE rwt_feedback SET {column}={column}+1 WHERE pattern=?", (row["pattern"],))
+            return True
+
+    def restored(self, message_id, state):
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE rwt_incidents SET restore_state=? WHERE id=?", (state,message_id,))
+
+def public_channel(channel):
+    if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
+        return False
+    if channel.id == MOD_CHAT_ID:
+        return False
+    roles = [channel.guild.get_role(ROLE_IDS[name]) for name in ("member", "trial member")]
+    return all(role and channel.permissions_for(role).view_channel
+               and channel.permissions_for(role).send_messages for role in roles)
+
+def private_staff_channel(guild):
+    channel = guild.get_channel(MOD_CHAT_ID)
+    if not isinstance(channel, discord.TextChannel) or not guild.me:
+        return None
+    if channel.permissions_for(guild.default_role).view_channel:
+        return None
+    # Fail closed for nonstaff role access and nonstaff member overrides.
+    bot_roles = {r.id for r in guild.me.roles if r.managed}
+    for role in guild.roles:
+        if role.id not in STAFF_IDS and role.id not in bot_roles and channel.permissions_for(role).view_channel:
+            # Managed integration roles cannot be assigned to normal members.
+            if not role.is_bot_managed():
+                return None
+    for target, overwrite in channel.overwrites.items():
+        if isinstance(target, discord.Member) and overwrite.view_channel is True:
+            if not target.bot and not any(r.id in STAFF_IDS for r in target.roles):
+                return None
+    perms = channel.permissions_for(guild.me)
+    return channel if perms.view_channel and perms.send_messages and perms.embed_links else None
+
+def embed_for(row):
+    status = DECISIONS.get(row["status"], "Pending staff review")
+    embed = discord.Embed(title=TITLE, color=0xF0B232)
+    embed.add_field(name="Member",value=f'<@{row["author_id"]}>',inline=True)
+    embed.add_field(name="Channel",value=f'<#{row["channel_id"]}>',inline=True)
+    # Escape formatting and mentions; original text is retained in SQLite.
+    body = discord.utils.escape_mentions(discord.utils.escape_markdown(row["content"]))
+    embed.add_field(name="Message",value=body[:1000] or "(empty)",inline=False)
+    embed.add_field(name="Reason",value=row["reason"],inline=False)
+    embed.add_field(name="Detection score",value=str(row["score"]),inline=True)
+    embed.add_field(name="Status",value=status + (" · Quarantined" if row["removed"] else " · Not removed"),inline=False)
+    if row["reviewer_id"]:
+        embed.add_field(name="Reviewed by",value=f'<@{row["reviewer_id"]}>',inline=True)
+    if row["restore_state"]:
+        embed.add_field(name="Restoration",value=row["restore_state"],inline=False)
+    return embed
+
+class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:rwt:(?P<id>[0-9]+):(?P<decision>confirm|dismiss|unclear)"):
+    def __init__(self, message_id, decision):
+        labels = {"confirm":"Confirm Violation","dismiss":"False Positive","unclear":"Inconclusive"}
+        super().__init__(discord.ui.Button(label=labels[decision],
+            style=discord.ButtonStyle.success if decision=="confirm" else discord.ButtonStyle.secondary,
+            custom_id=f"novus:rwt:{message_id}:{decision}"))
+        self.message_id = message_id
+        self.decision = decision
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        return cls(int(match["id"]),match["decision"])
+
+    async def callback(self, interaction):
+        cog = interaction.client.get_cog("RWTMonitoring")
+        if cog is None:
+            await interaction.response.send_message("RWT review is unavailable.", ephemeral=True)
+            return
+        await cog.review(interaction,self.message_id,self.decision)
+
+def view_for(row):
+    view = discord.ui.View(timeout=None)
+    if not row["removed"]:
+        view.add_item(discord.ui.Button(label="View Message",url=f'https://discord.com/channels/{GUILD_ID}/{row["channel_id"]}/{row["id"]}'))
+    if row["status"] == "pending":
+        for decision in DECISIONS:
+            view.add_item(ReviewButton(row["id"],decision))
+    return view
+
+class RWTMonitoring(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.store = Store()
+        self.lock = asyncio.Lock()
+        self.enabled = os.getenv("NOVUS_RWT_ENABLED","true").lower() == "true"
+        # Start in review-only unless live quarantine is explicitly enabled.
+        self.quarantine = os.getenv("NOVUS_RWT_QUARANTINE","false").lower() == "true"
+
+    async def cog_load(self):
+        self.bot.add_dynamic_items(ReviewButton)
+        log.info("RWT monitoring configured: enabled=%s quarantine=%s message_content=%s",
+                 self.enabled,self.quarantine,self.bot.intents.message_content)
+
+    async def cog_unload(self):
+        self.bot.remove_dynamic_items(ReviewButton)
+
+    @commands.Cog.listener()
+    async def on_message(self, message):
+        await self.inspect(message)
+
+    @commands.Cog.listener()
+    async def on_message_edit(self, before, after):
+        if before.content != after.content:
+            await self.inspect(after)
+
+    async def inspect(self, message):
+        if not self.enabled or not message.guild or message.author.bot or message.webhook_id:
+            return
+        if not public_channel(message.channel) or not isinstance(message.author,discord.Member):
+            return
+        if not any(r.id in (ROLE_IDS["member"], ROLE_IDS["trial member"]) for r in message.author.roles):
+            return
+        # Do not retain or log ordinary chat.
+        match = classify(message.content,self.store.adjustments())
+        if not match or match.action == "ignore":
+            return
+        async with self.lock:
+            channel = private_staff_channel(message.guild)
+            if not channel:
+                log.warning("RWT staff destination unavailable or not private; message left untouched")
+                return
+            if not self.store.insert(message,match):
+                return
+            try:
+                row = self.store.get(message.id)
+                alert = await channel.send(embed=embed_for(row),view=view_for(row),allowed_mentions=NONE)
+            except Exception:
+                self.store.abandon(message.id)
+                log.exception("RWT evidence delivery failed; message left untouched")
+                return
+            self.store.alert(message.id,alert.id)
+            # Preserve text-only evidence before deletion. Attachments/stickers remain for human review.
+            if (self.quarantine and match.action=="quarantine" and not message.attachments
+                    and not message.stickers and message.channel.permissions_for(message.guild.me).manage_messages):
+                try:
+                    # Avoid deleting a message edited into harmless text since detection.
+                    current = await message.channel.fetch_message(message.id)
+                    if current.content == message.content and not current.attachments and not current.stickers:
+                        await current.delete()
+                        self.store.removed(message.id)
+                except discord.HTTPException:
+                    log.warning("RWT quarantine failed for message ID %s",message.id)
+                row = self.store.get(message.id)
+                try:
+                    await alert.edit(embed=embed_for(row),view=view_for(row),allowed_mentions=NONE)
+                except discord.HTTPException:
+                    log.warning("RWT alert status refresh failed for message ID %s",message.id)
+
+    async def review(self, interaction, message_id, decision):
+        if (not interaction.guild or interaction.guild.id != GUILD_ID
+                or interaction.channel_id != MOD_CHAT_ID or not isinstance(interaction.user,discord.Member)
+                or not any(r.id in STAFF_IDS for r in interaction.user.roles)
+                or not private_staff_channel(interaction.guild)):
+            await interaction.response.send_message("Novus staff only.",ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        async with self.lock:
+            row = self.store.get(message_id)
+            if not row or not interaction.message or row["alert_id"] != interaction.message.id:
+                await interaction.followup.send("Review record not found.",ephemeral=True)
+                return
+            if not self.store.resolve(message_id,decision,interaction.user.id):
+                await interaction.followup.send("Already reviewed.",ephemeral=True)
+                return
+            if decision=="dismiss" and row["removed"]:
+                channel = interaction.guild.get_channel(row["channel_id"])
+                state = "Manual restoration needed."
+                if public_channel(channel):
+                    try:
+                        # No impersonation, pings, or embeds; clearly attributed bot repost.
+                        text = discord.utils.escape_mentions(row["content"])
+                        header = f'**Restored by Novus staff** · original author <@{row["author_id"]}>\n'
+                        if len(header)+len(text)<=2000:
+                            await channel.send(header+text,allowed_mentions=NONE,suppress_embeds=True)
+                            state = "Reposted with original-author attribution."
+                    except discord.HTTPException:
+                        pass
+                self.store.restored(message_id,state)
+            row = self.store.get(message_id)
+            try:
+                await interaction.message.edit(embed=embed_for(row),view=view_for(row),allowed_mentions=NONE)
+            except discord.HTTPException:
+                log.warning("RWT decision recorded but alert refresh failed for %s",message_id)
+            await interaction.followup.send("Review recorded.",ephemeral=True)
+
+async def setup(bot):
+    await bot.add_cog(RWTMonitoring(bot))
