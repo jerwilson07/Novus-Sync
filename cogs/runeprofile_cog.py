@@ -3,6 +3,8 @@ import asyncio
 import datetime as dt
 import json
 import logging
+import math
+from email.utils import parsedate_to_datetime
 import os
 import sqlite3
 from contextlib import closing
@@ -27,6 +29,20 @@ GRANDMASTER = ROLE_IDS["grandmaster"]
 ANONYMOUS_REQUEST_INTERVAL = 2.6
 AUTHENTICATED_REQUEST_INTERVAL = 0.6
 TITLE = "✦ Novus Combat Achievement Promotions"
+
+def cooldown_seconds(value, now=None):
+    """Honor numeric or HTTP-date Retry-After; reject invalid/infinite values."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=dt.timezone.utc)
+            seconds = (date - (now or dt.datetime.now(dt.timezone.utc))).total_seconds()
+        except (TypeError, ValueError, OverflowError, AttributeError):
+            return 60.0
+    return max(60.0, seconds) if math.isfinite(seconds) else 60.0
 
 def verified_staff_channel(guild, channel):
     """Canonical destination; channel names and emoji are presentation only."""
@@ -284,17 +300,15 @@ class RuneProfileCog(commands.Cog):
             loop=asyncio.get_running_loop()
             delay=self._rate_limit_until-loop.time()
             if delay>0:
-                await asyncio.sleep(delay)
+                # Release the lock promptly; other callers can defer too.
+                return None,429
             try:
                 async with self.bot.http_session.get(BASE+"/accounts/"+quote(rsn,safe="")+suffix,headers=headers,timeout=20) as response:
                     if key and response.status in (200,404) and not self._auth_confirmed:
                         self._auth_confirmed=True
                         logger.info("RuneProfile authenticated API response verified; pacing up to 100 requests/minute")
                     if response.status==429:
-                        try:
-                            retry=max(60.0,float(response.headers.get("Retry-After","60")))
-                        except (TypeError,ValueError):
-                            retry=60.0
+                        retry=cooldown_seconds(response.headers.get("Retry-After","60"))
                         self._rate_limit_until=max(self._rate_limit_until,loop.time()+retry)
                         logger.warning("RuneProfile rate limit reached; shared cooldown active")
                     if response.status in (401,403):
@@ -312,10 +326,10 @@ class RuneProfileCog(commands.Cog):
         """Retry transient account lookup failures; 404 is a valid missing profile."""
         for attempt in range(3):
             data,status=await self.request(rsn,suffix)
-            if status in (200,404) or status not in (0,408,429,500,502,503,504):
+            if status in (200,404,429) or status not in (0,408,500,502,503,504):
                 return data,status
             if attempt<2:
-                await asyncio.sleep(60 if status==429 else 5*(attempt+1))
+                await asyncio.sleep(5*(attempt+1))
         return data,status
 
     async def task_data(self,rsn):
