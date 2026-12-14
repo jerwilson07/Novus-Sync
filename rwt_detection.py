@@ -14,7 +14,7 @@ DIRECT = re.compile(r"\b" + TRADE + r"\s+(?:some\s+|spare\s+|extra\s+|osrs\s+|yo
 OFFER = re.compile(r"\b(?:gp|gold)\b.{0,75}\b(?:willing to sell|want to sell|for sale|selling|to sell)\b", re.I)
 # Currency offered for a price, without explicit buy/sell verbs.
 INDIRECT_PRICE = re.compile(
-    r"\b(?:gp|gold|osrs gold)\b.{0,70}\b(?:for (?:a|the|right|good|fair|some) price|for (?:a|the) fee|for money|for cash|at (?:a|the|good|fair) price|what(?:'s| is) (?:your|the) price)\b"
+    r"\b(?:gp|gold|osrs gold)\b.{0,70}\b(?:for (?:a|the|right|good|fair|some) price|for (?:a|the) fee|for money|for cash|at (?:a |the )?(?:good |fair |right )?price|what(?:'s| is) (?:your|the) price)\b"
     r"|\b(?:gp|gold|osrs gold)\b.{0,50}\b(?:name your price|how much (?:do you want|would you charge)|what would you charge)\b",
     re.I,
 )
@@ -49,7 +49,7 @@ def classify(text, adjustments=None):
     requested = bool(re.search(REQUEST, msg))
     cash = bool(re.search(CASH, msg))
     # Item purchases, services, bonds, loans and donations are not GP sales.
-    if re.search(ITEM, msg) or re.search(r"\b(?:lend|loan|borrow|donat(?:e|ion|ing)|split|giveaway|prize|bank value)\b", msg):
+    if re.search(ITEM, msg) or re.search(r"\b(?:lend(?:ing|s)?|loan(?:ing|s)?|borrow(?:ing|s)?|donat(?:e|ion|ing)|split|giveaway|prize|bank value)\b", msg):
         return None
     if re.search(JOKE, msg) or re.search(r"\b(?:lol|lmao|haha)\b", msg):
         if not (cash and direct and requested):
