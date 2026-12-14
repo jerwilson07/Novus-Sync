@@ -1336,6 +1336,8 @@ class WOMBot(
                 and filename not in {
                     "api_cog.py", "approved_channel_migration.py",
                     "council_server_cleanup_cog.py", "legacy_bingo_cleanup_cog.py",
+                    "neutral_role_cleanup_cog.py", "redundant_grant_cleanup_cog.py",
+                    "staff_scope_cleanup_cog.py",
                 }
                 # Historical harnesses are retired; do not load if accidentally restored.
                 and filename not in {"winner_test_claims.py", "winner_test_cog.py"}
