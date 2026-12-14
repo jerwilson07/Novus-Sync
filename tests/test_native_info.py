@@ -1,7 +1,7 @@
 import os
 import unittest
 from unittest.mock import patch, AsyncMock, MagicMock
-from cogs.native_info_cog import build_embed, asset_for, NativeInfo, GUILD_ID, COMMANDS, COLOR, ARTWORK_URLS
+from cogs.native_info_cog import build_embed, asset_for, NativeInfo, GUILD_ID, COMMANDS, COLOR, ARTWORK_URLS, PATHWAYS
 
 class NativeInfoTests(unittest.IsolatedAsyncioTestCase):
     def test_embeds(self):
@@ -25,9 +25,12 @@ class NativeInfoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reqs.count("\n- **"), 3)
         self.assertLess(reqs.index("### Trial Membership Pathways"), reqs.index("Use `!trial`"))
         trial = build_embed("trial")
-        for field in trial.fields:
-            self.assertIn(field.name, reqs)
-            self.assertIn(field.value.split("\n", 1)[1], reqs)
+        for title, duration, action in PATHWAYS:
+            self.assertIn(title, reqs)
+            self.assertIn(action, reqs)
+            self.assertIn(title, trial.description)
+            self.assertIn(action, trial.description.replace("**", ""))
+            self.assertIn(f"-# Duration: {duration}", trial.description)
         self.assertIn("200+ raid KC", build_embed("reqs").description)
         self.assertIn("100+ raid KC", build_embed("reqs").description)
 
