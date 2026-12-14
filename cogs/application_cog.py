@@ -253,7 +253,7 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
         text = "Thanks! Your application is ready for staff review."
     else:
         text = APPLICATION_PENDING_TEXT
-    e = discord.Embed(title=PUBLIC_REPORT_TITLE, description="\n".join(identity) or None, color=discord.Color.blurple())
+    e = discord.Embed(title=PUBLIC_REPORT_TITLE, description="\n".join(identity) or None, color=discord.Color(0x00A8E1))
     e.add_field(name="Application Status", value=text, inline=False)
     if eligibility.thumbnail.url and text != APPLICATION_PENDING_TEXT:
         e.set_thumbnail(url=eligibility.thumbnail.url)
@@ -1703,7 +1703,7 @@ class ApplicationCog(commands.Cog):
                 return
             rows=get_vouches(GUILD,member.id,window)
             legacy=False
-            embed = discord.Embed(title="✦ Novus Trial Vouches", description=f"**Trial Member:** {member.mention}", color=discord.Color.green() if len(rows)>=REQUIRED_VOUCHES else discord.Color.blurple())
+            embed = discord.Embed(title="✦ Novus Trial Vouches", description=f"**Trial Member:** {member.mention}", color=discord.Color.green() if len(rows)>=REQUIRED_VOUCHES else discord.Color(0x00A8E1))
             embed.add_field(name="Vouch Progress", value=f"**{len(rows)}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
             add_vouch_feedback(embed, rows)
             embed.set_footer(text="Novus Sync - Trial Vouches")
@@ -2360,7 +2360,7 @@ class ApplicationCog(commands.Cog):
                 embed.set_image(url=f"attachment://{images[0].filename}")
                 embeds = [embed]
                 for i, attachment in enumerate(images[1:], 2):
-                    extra = discord.Embed(title=f"Gear Screenshot {i} of {count}", color=discord.Color.blurple())
+                    extra = discord.Embed(title=f"Gear Screenshot {i} of {count}", color=discord.Color(0x00A8E1))
                     extra.set_image(url=f"attachment://{attachment.filename}")
                     embeds.append(extra)
                 # Clear approval eligibility before editing evidence, so failures fail closed.
@@ -2393,7 +2393,7 @@ class ApplicationCog(commands.Cog):
             if not row or row[2]!=report_id or row[0]!=interaction.user.id or not submission or submission[0]!=row[0]:
                 return
             embed=discord.Embed(title="✦ Novus RPP • Your Progress",
-                description="**Selected Pathway:** Raid Prep Program",color=discord.Color.blurple())
+                description="**Selected Pathway:** Raid Prep Program",color=discord.Color(0x00A8E1))
             embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
             values={}
             raw=None
@@ -2510,7 +2510,7 @@ class ApplicationCog(commands.Cog):
                 row = get_report(channel.id)
                 rsn = row[1]
                 escape = discord.utils.escape_markdown
-                response = discord.Embed(title=DETAILS_TITLE, color=discord.Color.blurple())
+                response = discord.Embed(title=DETAILS_TITLE, color=discord.Color(0x00A8E1))
                 logo = self.bot.user.display_avatar
                 response.set_thumbnail(url=logo.url)
                 response.add_field(name="Account Type", value=account_type, inline=False)
@@ -2530,7 +2530,7 @@ class ApplicationCog(commands.Cog):
                 response.set_image(url=f"attachment://{files[0].filename}")
                 embeds = [response]
                 for i, file in enumerate(files[1:], 2):
-                    extra = discord.Embed(title=f"Gear Screenshot {i} of {count}", color=discord.Color.blurple())
+                    extra = discord.Embed(title=f"Gear Screenshot {i} of {count}", color=discord.Color(0x00A8E1))
                     extra.set_image(url=f"attachment://{file.filename}")
                     embeds.append(extra)
                 prompt_id = get_form_prompt(channel.id)
