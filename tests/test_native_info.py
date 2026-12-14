@@ -8,7 +8,7 @@ class NativeInfoTests(unittest.IsolatedAsyncioTestCase):
         for name in COMMANDS:
             embed = build_embed(name)
             self.assertEqual(embed.color.value, COLOR)
-            self.assertTrue(embed.title.startswith("NOVUS | "))
+            self.assertTrue((embed.title or embed.description.removeprefix("## ")).startswith("NOVUS | "))
             self.assertLessEqual(len(embed), 6000)
             for field in embed.fields:
                 self.assertLessEqual(len(field.value), 1024)
@@ -21,7 +21,9 @@ class NativeInfoTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("1581964748151324762", ranks)
 
     def test_pathway_consistency(self):
-        reqs = build_embed("reqs").fields[0].value
+        reqs = build_embed("reqs").description
+        self.assertEqual(reqs.count("\n- **"), 3)
+        self.assertLess(reqs.index("### Trial Membership Pathways"), reqs.index("Use `!trial`"))
         trial = build_embed("trial")
         for field in trial.fields:
             self.assertIn(field.name, reqs)
