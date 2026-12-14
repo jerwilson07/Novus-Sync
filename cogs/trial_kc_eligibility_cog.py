@@ -11,6 +11,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import discord
+from novus_artwork import novus_icon_url
 from discord import app_commands
 from discord.ext import commands, tasks
 
@@ -191,7 +192,7 @@ class TrialKCEligibilityCog(commands.Cog):
                 color=discord.Color.green() if all_kc and all_ca else discord.Color(0x00A8E1),timestamp=dt.datetime.now(dt.timezone.utc))
             from cogs.runeprofile_cog import parse_tasks
             add_rpp_display_fields(embed,values,progress,parse_tasks(task_data),show_ca_total=False)
-            embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
+            embed.set_thumbnail(url=novus_icon_url(interaction.guild))
             if any(t["status"] not in ("complete","incomplete") for t in progress["ca"]):
                 embed.add_field(name="RuneLite Setup",value="Install and enable `RuneProfile`. Open Combat Achievements and Collection Log in-game to sync.",inline=False)
             else:
@@ -236,8 +237,7 @@ class TrialKCEligibilityCog(commands.Cog):
                 lines.append(f"Previous pathway: {PATHWAY_NAMES.get(previous_pathway, previous_pathway)}")
             embed.description = "\n\n".join(lines)
             embed.remove_footer()
-            logo = guild.icon or self.bot.user.display_avatar
-            embed.set_thumbnail(url=logo.url)
+            embed.set_thumbnail(url=novus_icon_url(guild))
             await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
             return True
         except Exception:
@@ -772,7 +772,7 @@ class TrialKCEligibilityCog(commands.Cog):
         if dm_status=="blocked":
             embed.add_field(name="DM",value=f"{STATUS_WARNING} Member has DMs disabled.",inline=False)
         embed.set_footer(text="Novus Sync - Trial Management")
-        embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
+        embed.set_thumbnail(url=novus_icon_url(guild))
         msg=None
         async for candidate in channel.history(limit=100,after=dt.datetime.fromisoformat(done[4])-dt.timedelta(seconds=1)):
             if candidate.author.id==self.bot.user.id and candidate.embeds and candidate.embeds[0].title==embed.title and candidate.embeds[0].description==embed.description:
