@@ -397,7 +397,6 @@ class StandardInfoView(discord.ui.View):
             embed=discord.Embed(title="NOVUS | Membership Requirements",color=CYAN,
                 description=text+"\n\n"+equipment+"\n\n**Trial Membership Pathways**\n"+format_membership_trial_pathways()+
                 "\n\nUse `!trial` for more information.")
-            filename="reqs.png"
         elif kind=="trials":
             embed=discord.Embed(title="NOVUS | Trial Membership Pathways",color=CYAN,
                 description="Applicants may satisfy entry requirements by completing **one** of the following pathways:")
