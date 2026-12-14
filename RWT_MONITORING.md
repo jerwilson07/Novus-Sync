@@ -6,4 +6,4 @@ Requires the existing privileged Message Content intent and NOVUS_MESSAGE_CONTEN
 
 ## Area 51 simulation
 
-Set NOVUS_RWT_AREA51_TEST=true to enable the staff-only test route in channel 1580675660811206837. Each staff message receives a simulated detection result in that channel only. No message deletion, incident records, mod-chat alerts or learning changes occur in test mode. Disable the variable when finished. Production quarantine remains independently gated.
+Set NOVUS_RWT_AREA51_TEST=true to enable the staff-only test route in channel 1580675660811206837. Each staff message receives a simulated detection result in that channel only. Flagged test messages also produce a clearly labeled simulation alert in mod-chat with a link to the source message. No message deletion, incident records or learning changes occur in test mode. Disable the variable when finished. Production quarantine remains independently gated.
