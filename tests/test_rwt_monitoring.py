@@ -43,6 +43,23 @@ class DetectionTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(classify(text))
 
+    def test_indirect_disposal_requests(self):
+        for text in ("anyone looking to get rid of some gp",
+                     "anyone want to offload spare gold?",
+                     "anybody getting rid of extra gp?"):
+            with self.subTest(text=text):
+                match = classify(text)
+                self.assertEqual(match.pattern, "indirect_disposal_request")
+                self.assertEqual(match.action, "review")
+                self.assertEqual(classify(text, {"indirect_disposal_request": 12}).action, "review")
+        for text in ("anyone looking to get rid of some gp for free",
+                     "anyone looking to get rid of some gp for a giveaway",
+                     "I am getting rid of gp",
+                     "anyone looking to get rid of a scythe",
+                     "anyone looking to get rid of some gp jk"):
+            with self.subTest(text=text):
+                self.assertIsNone(classify(text))
+
     def test_ambiguous_and_bounded(self):
         self.assertEqual(classify("How much per mil?",{"rate_question":100}).action,"review")
         self.assertEqual(classify("Anyone selling GP?",{"direct_request":-100}).action,"review")

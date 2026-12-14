@@ -18,6 +18,11 @@ INDIRECT_PRICE = re.compile(
     r"|\b(?:gp|gold|osrs gold)\b.{0,50}\b(?:name your price|how much (?:do you want|would you charge)|what would you charge)\b",
     re.I,
 )
+# Euphemistic disposal requests are ambiguous and never auto-quarantined.
+DISPOSAL = re.compile(
+    r"\b(?:get(?:ting)? rid of|offload(?:ing)?|unload(?:ing)?)\s+(?:(?:some|any|spare|extra|your|their|of|a bit of|a lot of)\s+){0,4}(?:gp|gold|osrs gold|osrs gp)\b",
+    re.I,
+)
 RATE = re.compile(r"\b(?:how much|price|rate)\b.{0,30}\b(?:per|a)\s+(?:mil(?:lion)?|m)\b", re.I)
 CURRENCY = re.compile(r"\b" + GP + r"\b", re.I)
 EXPLICIT = re.compile(r"\b" + TRADE + r"\b|\b(?:pay|offer|trade|swap|give)\b", re.I)
@@ -60,6 +65,8 @@ def classify(text, adjustments=None):
         pattern, base, reason = "direct_request", 95, "Direct request to buy or sell GP."
     elif indirect and requested:
         pattern, base, reason = "indirect_price_request", 85, "Request for GP in exchange for a price, without explicit buy/sell wording."
+    elif requested and DISPOSAL.search(msg) and not re.search(r"\b(?:free|for free|giving away|give away|gift(?:ing)?|drop party|charity)\b", msg):
+        pattern, base, reason = "indirect_disposal_request", 74, "Possible GP transaction using indirect disposal language; payment is not explicit."
     elif direct:
         pattern, base, reason = "currency_trade", 72, "Currency trading language without a clear request."
     elif RATE.search(msg):
