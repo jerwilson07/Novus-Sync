@@ -6,6 +6,7 @@ import re
 from contextlib import closing
 
 import discord
+from novus_artwork import novus_icon_url
 from discord.ext import commands, tasks
 
 import trial_lifecycle as store
@@ -287,7 +288,7 @@ class TrialLifecycleCog(commands.Cog):
             logger.exception("Trial recommendation rendering failed member=%s",member.id)
             advice="Ask staff to review your options if you need more time."
         card=trial_notice_embed(kind,pathway,deadline,instruction,ready,
-            logo=(guild.icon or self.bot.user.display_avatar).url,marker=marker)
+            logo=novus_icon_url(guild),marker=marker)
         card.add_field(name="Recommendation",value=advice,inline=False)
         card.add_field(name="Need more time or a different pathway?",value="Use the button below to request an extension or discuss switching pathways with staff.",inline=False)
         return card
@@ -443,7 +444,7 @@ class TrialLifecycleCog(commands.Cog):
         if row["expired_dm"]=="blocked":
             embed.add_field(name="DM",value=f"{STATUS_X} Member has DMs disabled",inline=False)
         embed.set_footer(text=FOOTER)
-        embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
+        embed.set_thumbnail(url=novus_icon_url(guild))
         return embed
 
     async def post_review(self,guild,member,row,line):
@@ -586,7 +587,7 @@ class TrialLifecycleCog(commands.Cog):
                     count=vouch_count(guild.id,member.id,start,deadline,now) if pathway=="raidtrial" else None
                     instruction,_=personalized_instruction(pathway,line,REVIEW_LINK in line,deadline<=now,count)
                     embed=trial_notice_embed("status",pathway,deadline,instruction,
-                        logo=(guild.icon or self.bot.user.display_avatar).url,marker=marker)
+                        logo=novus_icon_url(guild),marker=marker)
                     existing=await dm.send(embed=embed,view=StatusResponseView(self),allowed_mentions=discord.AllowedMentions.none())
                 with closing(store.db()) as c,c:
                     c.execute("UPDATE trial_status_requests SET dm_message=?,state='sent',dirty=1 WHERE staff_message=?",(existing.id,row["staff_message"]))
@@ -746,7 +747,7 @@ class TrialLifecycleCog(commands.Cog):
             if text and decision in ("extended","concluded","approved"):
                 deadline=store.parse(row["new_deadline"]) if row["new_deadline"] else None
                 card=trial_notice_embed(decision,row["pathway"],deadline,
-                    logo=(guild.icon or self.bot.user.display_avatar).url,
+                    logo=novus_icon_url(guild),
                     marker=f"{FOOTER} • {decision} {row['episode_id']} {row['decided_at']}")
             if decision=="concluded" and card is not None:
                 req=self.status_request_row(row["staff_message"]) if row["staff_message"] else None
@@ -891,7 +892,7 @@ class TrialLifecycleCog(commands.Cog):
                         and live_path==pathway and live_start==start and live_deadline==deadline
                         and midpoint_due(pathway,start,deadline,utcnow())):
                     card=trial_notice_embed("midpoint",pathway,deadline,instruction,
-                        logo=(guild.icon or self.bot.user.display_avatar).url,
+                        logo=novus_icon_url(guild),
                         marker=f"{FOOTER} • midpoint {eid}")
                     status=await self.dm(live,f"Novus Trial Midpoint {eid}",application=True,embed=card,
                         since=start)
@@ -914,7 +915,7 @@ class TrialLifecycleCog(commands.Cog):
             if not sent and not normal_due:
                 text=f"**{STATUS_WARNING} Raid Trial Reminder**\nYour Raid Trial {'ended' if due else 'ends'} {deadline_tag(deadline)}."+instruction
                 card=trial_notice_embed("expired" if due else "soon",pathway,deadline,instruction,ready,
-                    logo=(guild.icon or self.bot.user.display_avatar).url,marker=f"{FOOTER} • catchup {eid} {int(deadline.timestamp())}")
+                    logo=novus_icon_url(guild),marker=f"{FOOTER} • catchup {eid} {int(deadline.timestamp())}")
                 status=await self.dm(member,text,application=True,embed=card,since=dt.datetime(2026,12,1,tzinfo=dt.timezone.utc))
                 if status:
                     with closing(store.db()) as c,c:
