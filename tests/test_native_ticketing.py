@@ -382,7 +382,7 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
         guild.fetch_channel=AsyncMock(return_value=channel)
         result=await cog.refresh_bound_public_panels(guild,only="general")
         self.assertEqual(result,{"general":"verified"})
-        self.assertEqual([call.args[0] for call in guild.fetch_channel.await_args_list], [panel_channel("general"), 1532835276567613531])
+        guild.fetch_channel.assert_awaited_once_with(panel_channel("general"))
         msg.edit.assert_awaited_once()
         channel.send.assert_not_awaited()
         self.assertEqual(msg.embeds[0].colour.value,0x123456)
