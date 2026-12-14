@@ -1383,13 +1383,10 @@ class WOMBot(
             "rsn",
             "approve",
             "verificationreminder",
-            "liveconfig",
         }
-        # Keep the public release command registered in production as well as
-        # pilot mode. Its own fresh staff/channel checks protect publication.
+        # Panel publication and branding are maintained through deployment.
+        # Keep the private Dink pilot's independent registration intact.
         native_tickets = self.get_cog("NativeTicketCog")
-        if native_tickets is not None:
-            allowed_commands.add("native_ticket_publish")
         registered_commands = self.tree.get_commands()
         registered_names = {command.name for command in registered_commands}
         missing_commands = allowed_commands - registered_names
@@ -1419,7 +1416,7 @@ class WOMBot(
             else:
                 logger.info("Discord command registration verified: %s", ", ".join(sorted(actual_names)))
             for command in synced_commands:
-                if command.name in {"rsn", "approve", "native_ticket_publish"}:
+                if command.name in {"rsn", "approve"}:
                     logger.info("Novus command mention: </%s:%s>", command.name, command.id)
 
             logger.info(
