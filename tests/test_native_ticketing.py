@@ -373,7 +373,7 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
             artwork="https://cdn.discordapp.com/attachments/1/2/art.png"
             default=public_panel_embed(name,guild,artwork)
             custom=public_panel_embed(name,guild,artwork,config)
-            expected=RED if name=="raid-elder" else 0x654321 if name=="pvm-diary" else 0x123456
+            expected=0x654321 if name in ("raid-elder","pvm-diary") else 0x123456
             self.assertEqual(custom.colour.value,expected)
             self.assertEqual(custom.title,default.title)
             self.assertEqual(custom.description,default.description)
