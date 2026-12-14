@@ -35,7 +35,7 @@ class TrialReminderActionsTests(unittest.TestCase):
         tasks=[{"index":i,"name":n,"monster":m,"completed":True,"exempt":False} for i,n,m in RPP_CA]
         ca={"status":"verified","tier":"Hard","points":500,"updated":"2026-12-06","tasks":{"data":tasks}}
         p=self.payload(self.values,ca)
-        self.assertIn("8/8",progress_summary("rpp",p,self.now))
+        self.assertIn("11/11",progress_summary("rpp",p,self.now))
         self.assertIn("benchmarks are met",recommendation("rpp",p,self.now))
         ca["updated"]="2026-11-01"
         self.assertIn("unverified",progress_summary("rpp",p,self.now))
