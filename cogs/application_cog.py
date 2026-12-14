@@ -236,7 +236,7 @@ def private_eligibility(message):
     return message.embeds[0].copy()
 
 def application_membership_requirements(guild):
-    return format_membership_requirements(guild) + "\n\u200b"
+    return format_membership_requirements(guild).replace("200+ total raid KC", "200+ KC").replace("100+ total raid KC", "100+ KC") + "\n\u200b"
 
 
 def applicant_status_embed(eligibility, *, submitted=False, approved=False):
