@@ -20,6 +20,27 @@ class Emoji:
 
 
 class AutomaticAuditIconsTests(unittest.TestCase):
+    def test_manual_sync_uses_display_name_and_rank_icons(self):
+        from cogs.tasks_cog import manual_tenure_promotion_line
+        guild = SimpleNamespace(
+            emojis=[Emoji("Squire", 123), Emoji("Duellist", 456)],
+            get_member=lambda member_id: SimpleNamespace(display_name="Wise Nut"))
+        raw = "- <@123>: `squire` → `duellist`"
+        self.assertEqual(manual_tenure_promotion_line(raw, guild),
+                         "- `Wise Nut`: <:Squire:123> Squire → <:Duellist:456> Duellist")
+
+    def test_upcoming_date_matches_calendar_countdown(self):
+        from datetime import datetime, timezone
+        from cogs.tasks_cog import upcoming_promotion_label
+        guild = SimpleNamespace(emojis=[])
+        member = SimpleNamespace(display_name="Black Guy", id=123, guild=guild)
+        entry = dict(member=member, rsn="Black Guy", current_rank="squire",
+                     target_rank="duellist", eligible_at=datetime(2026, 12, 15, tzinfo=timezone.utc),
+                     days_until=1)
+        self.assertIn("December 15, 2026 (1d)", upcoming_promotion_label(entry))
+        entry["days_until"] = 0
+        self.assertIn("December 15, 2026 (Today)", upcoming_promotion_label(entry))
+
     def test_both_automatic_sections_are_idempotent_and_reversible(self):
         guild = SimpleNamespace(emojis=[
             Emoji("Duellist", 1533593935136686100),
