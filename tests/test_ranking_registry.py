@@ -40,12 +40,13 @@ class RankingRegistryTests(unittest.TestCase):
     def test_contributions_full_roster_and_minimized_links(self):
         self.members[14]=member("member","trial member")
         doc=build_contributions_snapshot(self.group,self.primary,[(11,"Clan Alt",2)],self.guild,now=123)
-        self.assertEqual(doc["schema_version"],1)
+        self.assertEqual(doc["schema_version"],2)
         self.assertEqual(doc["generated_at"],123)
         self.assertEqual(len(doc["roster"]),5)
         self.assertEqual(doc["links"],[{"wom_id":1,"discord_id":11,"primary":True},
                                       {"wom_id":2,"discord_id":11,"primary":False}])
         self.assertEqual(doc["active_discord_ids"],[11])
+        self.assertEqual(doc["trial_discord_ids"],[])
         self.assertEqual(doc["ineligible_wom_ids"],[4,5])
         self.assertNotIn(3,doc["ineligible_wom_ids"]) # recycled name remains unresolved
 
@@ -57,3 +58,31 @@ class RankingRegistryTests(unittest.TestCase):
     def test_contributions_duplicate_link_fails_closed(self):
         with self.assertRaises(ValueError):
             build_contributions_snapshot(self.group,self.primary,[(12,"Clan Alt",1)],self.guild)
+
+    def test_trial_cp_identity_separate_from_member_registry(self):
+        doc=build_contributions_snapshot(self.group,self.primary,[],self.guild)
+        self.assertEqual(doc["trial_discord_ids"],[14])
+        self.assertEqual(doc["active_discord_ids"],[11])
+        self.assertIn({"wom_id":5,"discord_id":14,"primary":True},doc["links"])
+        self.assertNotIn(5,doc["ineligible_wom_ids"])
+        self.assertNotIn(14,[a["discord_id"] for a in build_registry(self.group,self.primary,[],self.guild)["accounts"]])
+
+    def test_trial_alt_requires_current_primary(self):
+        primary=[r for r in self.primary if r[0]!=14]
+        doc=build_contributions_snapshot(self.group,primary,[(14,"Trial",5)],self.guild)
+        self.assertEqual(doc["trial_discord_ids"],[])
+        self.assertNotIn(5,[r["wom_id"] for r in doc["links"]])
+        self.assertNotIn(5,doc["ineligible_wom_ids"])
+
+    def test_trial_role_transition_keeps_identity_without_overlap(self):
+        before=build_contributions_snapshot(self.group,self.primary,[],self.guild)
+        self.members[14]=member("member")
+        after=build_contributions_snapshot(self.group,self.primary,[],self.guild)
+        self.assertIn(14,before["trial_discord_ids"])
+        self.assertNotIn(14,after["trial_discord_ids"])
+        self.assertIn(14,after["active_discord_ids"])
+        self.assertEqual(before["links"],after["links"])
+        self.members[14]=member("trial member","clan friend")
+        rejected=build_contributions_snapshot(self.group,self.primary,[],self.guild)
+        self.assertNotIn(14,rejected["trial_discord_ids"])
+        self.assertIn(5,rejected["ineligible_wom_ids"])

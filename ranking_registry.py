@@ -50,7 +50,10 @@ def build_registry(group, primary_links, alt_links, guild, *, now=None, spelling
             "accounts":sorted(accounts.values(),key=lambda a:a["wom_id"])}
 
 def build_contributions_snapshot(group, primary_links, alt_links, guild, *, now=None):
-    """Full roster + eligible links only. Ineligible roster IDs carry no Discord identity.
+    """Full roster + verified member/trial links; never grant membership roles.
+
+    Schema 2 separates trial CP eligibility from full-member rank eligibility.
+    The original member-only ranking registry remains unchanged.
 
     The current WOM roster and a complete Discord member cache are required.
     Only stable WOM IDs identify links; stale or missing IDs cannot be repaired here.
@@ -60,7 +63,7 @@ def build_contributions_snapshot(group, primary_links, alt_links, guild, *, now=
         raise ValueError("Complete Novus roster and member cache required")
     players = {entry["player"]["id"]: entry["player"] for entry in group["memberships"]}
     roster = [{"wom_id": wid, "rsn": player["username"]} for wid, player in sorted(players.items())]
-    current, primaries, active, ineligible = {}, {}, set(), set()
+    current, primaries, active, trials, ineligible = {}, {}, set(), set(), set()
     def positive(value):
         return type(value) is int and 0 < value <= 2**63 - 1
     for primary, rows in ((True, primary_links), (False, alt_links)):
@@ -74,25 +77,34 @@ def build_contributions_snapshot(group, primary_links, alt_links, guild, *, now=
                 if did in primaries:
                     raise ValueError("Duplicate primary")
                 primaries[did] = wid
-    for did, wid in primaries.items():
+    def state(did):
         member = guild.get_member(did)
         if member is None or getattr(member, "bot", False):
-            continue
+            return "ineligible"
         roles = {r.id for r in member.roles}
-        if ROLE_IDS["member"] in roles and not roles & {ROLE_IDS["clan friend"], ROLE_IDS["trial member"]}:
+        full = ROLE_IDS["member"] in roles
+        trial = ROLE_IDS["trial member"] in roles
+        if ROLE_IDS["clan friend"] in roles or full == trial:
+            return "ineligible"
+        return "member" if full else "trial"
+
+    for did in primaries:
+        status = state(did)
+        if status == "member":
             active.add(did)
+        elif status == "trial":
+            trials.add(did)
+
     links = []
     for wid, (did, primary) in sorted(current.items()):
-        if did in active:
+        if did in active or did in trials:
             links.append({"wom_id": wid, "discord_id": did, "primary": primary})
-            continue
-        member = guild.get_member(did)
-        roles = {r.id for r in member.roles} if member is not None else set()
-        if (member is None or getattr(member, "bot", False) or ROLE_IDS["member"] not in roles
-                or roles & {ROLE_IDS["clan friend"], ROLE_IDS["trial member"]}):
+        elif state(did) == "ineligible":
             ineligible.add(wid)
-        # A Member with no current primary is unresolved, not an ineligible guest.
-    return {"schema_version": 1, "guild_id": GUILD_ID, "group_id": GROUP_ID,
+        # A Member or Trial Member without a verified current primary is
+        # unresolved. Never infer guest status from missing evidence.
+    return {"schema_version": 2, "guild_id": GUILD_ID, "group_id": GROUP_ID,
             "generated_at": int(time.time()) if now is None else now, "complete": True,
             "roster": roster, "links": links, "active_discord_ids": sorted(active),
+            "trial_discord_ids": sorted(trials),
             "ineligible_wom_ids": sorted(ineligible)}
