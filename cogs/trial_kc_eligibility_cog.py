@@ -187,7 +187,7 @@ class TrialKCEligibilityCog(commands.Cog):
             all_kc=all(t["status"]=="baseline_met" for t in progress["kc"])
             all_ca=progress["ca_completed"]==progress["ca_total"]
             embed=discord.Embed(title="✦ Novus RPP • Your Progress",description=description,
-                color=discord.Color.green() if all_kc and all_ca else discord.Color.blurple(),timestamp=dt.datetime.now(dt.timezone.utc))
+                color=discord.Color.green() if all_kc and all_ca else discord.Color(0x00A8E1),timestamp=dt.datetime.now(dt.timezone.utc))
             from cogs.runeprofile_cog import parse_tasks
             add_rpp_display_fields(embed,values,progress,parse_tasks(task_data),show_ca_total=False)
             embed.set_thumbnail(url=(interaction.guild.icon or self.bot.user.display_avatar).url)
