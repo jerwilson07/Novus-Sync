@@ -115,3 +115,35 @@ def ca_evidence(cursor,primary_wid,username,now):
     except (TypeError,ValueError,AttributeError):
         return None
     return tier.casefold() if tier in ("Easy","Medium","Hard","Elite","Master","Grandmaster") else None
+
+
+PRESTIGE_KC={"cox_cm":"chambers_of_xeric_challenge_mode","tob_hm":"theatre_of_blood_hard_mode",
+             "toa_expert":"tombs_of_amascut_expert","tfa":"the_fractured_archive"}
+
+def prestige_kc_evidence(profile,wid,rsn,now):
+    """Verified single-account WOM snapshot; unknown metrics remain unknown."""
+    from common import sanitize_rsn
+    from datetime import timedelta
+    if not isinstance(profile,dict) or profile.get("id")!=wid:
+        return None
+    name=profile.get("username")
+    if not isinstance(name,str) or sanitize_rsn(name).casefold()!=sanitize_rsn(rsn).casefold():
+        return None
+    snapshot=profile.get("latestSnapshot")
+    if not isinstance(snapshot,dict):
+        return None
+    try:
+        at=datetime.fromisoformat(snapshot["createdAt"].replace("Z","+00:00"))
+        if at.tzinfo is None or not timedelta(0)<=now-at<=timedelta(days=7):
+            return None
+    except (KeyError,TypeError,ValueError,AttributeError):
+        return None
+    bosses=(snapshot.get("data") or {}).get("bosses")
+    if not isinstance(bosses,dict):
+        return None
+    result={}
+    for key,metric in PRESTIGE_KC.items():
+        row=bosses.get(metric)
+        count=row.get("kills") if isinstance(row,dict) else None
+        result[key]=count if type(count) is int and count>=0 else None
+    return result
