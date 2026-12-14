@@ -65,3 +65,20 @@ class RankEvidenceTests(unittest.TestCase):
         self.assertIsNone(ca_evidence(db.cursor(),2,"Main",now))
         db.execute("UPDATE runeprofile_snapshots SET checked_at='2026-12-13T14:00:00+00:00'")
         self.assertIsNone(ca_evidence(db.cursor(),1,"main",now))
+
+
+    def test_prestige_raid_kc_same_account_and_freshness(self):
+        from ranking_rank_evidence import prestige_kc_evidence
+        now=datetime(2026,12,14,15,tzinfo=timezone.utc)
+        profile={"id":1,"username":"Main","latestSnapshot":{
+            "createdAt":"2026-12-13T14:00:00Z","data":{"bosses":{
+                "chambers_of_xeric_challenge_mode":{"kills":50},
+                "theatre_of_blood_hard_mode":{"kills":25},
+                "tombs_of_amascut_expert":{"kills":0},
+                "the_fractured_archive":{"kills":-1}}}}}
+        self.assertEqual(prestige_kc_evidence(profile,1,"main",now),
+                         {"cox_cm":50,"tob_hm":25,"toa_expert":0,"tfa":None})
+        self.assertIsNone(prestige_kc_evidence(profile,2,"main",now))
+        self.assertIsNone(prestige_kc_evidence(profile,1,"other",now))
+        profile["latestSnapshot"]["createdAt"]="2026-12-01T14:00:00Z"
+        self.assertIsNone(prestige_kc_evidence(profile,1,"main",now))
