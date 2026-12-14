@@ -75,12 +75,12 @@ def asset_for(name):
 
 def build_embed(name):
     if name == "reqs":
-        e = discord.Embed(title="NOVUS | Membership Requirements", color=COLOR,
-            description=f"Meet **one** of the following:\n\n**1. 200+ raid KC** {RAIDS}\n\n**2.** <:infernal:1578239952813293618> or <:quiver:1578239642048798720> + **100+ raid KC** {RAIDS}")
-        e.add_field(name="Trial Membership Pathways", value="\n".join(
-            f"**{title}:** {duration}. {action}"
-            for title, duration, action in PATHWAYS), inline=False)
-        e.description += "\n\nUse `!trial` for additional information."
+        e = discord.Embed(color=COLOR,
+            description=f"## NOVUS | Membership Requirements\nMeet **one** of the following:\n\n**1. 200+ raid KC** {RAIDS}\n\n**2.** <:infernal:1578239952813293618> or <:quiver:1578239642048798720> + **100+ raid KC** {RAIDS}")
+        e.description += "\n\n### Trial Membership Pathways\n" + "\n".join(
+            f"- **{title}:** {duration}. {action}"
+            for title, duration, action in PATHWAYS)
+        e.description += "\n\n-# Use `!trial` for additional information."
         return e
     if name == "trial":
         e = discord.Embed(title="NOVUS | Trial Membership Pathways", color=COLOR,
