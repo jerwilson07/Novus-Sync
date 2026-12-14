@@ -28,7 +28,7 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
             "audit","syncall","autolink","linkuser","trials","tenure",
             "promotions","vouch","vouches","trialpathway","rpp",
             "serverexport","ticket","rsn","approve",
-            "verificationreminder","liveconfig",
+            "verificationreminder",
         }
         self.assertEqual(allowed,expected)
         client=discord.Client(intents=discord.Intents.none())
@@ -37,7 +37,7 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
             async def handler(interaction: discord.Interaction):
                 pass
 
-            for name in sorted(allowed|{"tenurehistory","tenurecredit","syncuser","native_ticket_pilot","winnerbackendtest","exportchat"}):
+            for name in sorted(allowed|{"tenurehistory","tenurecredit","syncuser","native_ticket_pilot","winnerbackendtest","exportchat","liveconfig","native_ticket_publish"}):
                 tree.add_command(app_commands.Command(
                     name=name,description=f"{name} test",callback=handler
                 ))
