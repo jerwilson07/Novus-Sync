@@ -4,6 +4,7 @@ import logging
 import uuid
 import discord
 from discord.ext import commands
+from novus_emojis import emoji_parts
 from novus_roles import GUILD_ID, ROLE_IDS, STAFF_IDS
 from cogs import event_subscriptions_cog as defaults
 
@@ -20,27 +21,27 @@ ACCESS = frozenset({ROLE_IDS[n] for n in ("verified","clan friend","member","tri
 # Label, role ID, emoji name, emoji ID (export 2026-12-13).
 GROUPS = {
     "raids": ("Raid Notifications", "Choose which raids you want LFG pings for.", (
-        ("CoX",1532960380312358963,"cox",1581514640800620696),
-        ("CoX CM",1532960649800323193,"COX_CM",1533158243449438359),
-        ("ToB",1532960893720072445,"tob",1571026918277652510),
-        ("ToB HM",1532960944244789480,"TOB_HM",1533159141701451886),
-        ("ToA",1532960736437862521,"toa",1571026885293383803),
-        ("ToA EM",1532960792150802472,"toa_em",1571026849654382682),
-        ("TFA",1561778089141342318,"tfa",1577916989454811240),
+        ("CoX",1532960380312358963,*emoji_parts("cox")),
+        ("CoX CM",1532960649800323193,*emoji_parts("cox_cm")),
+        ("ToB",1532960893720072445,*emoji_parts("tob")),
+        ("ToB HM",1532960944244789480,*emoji_parts("tob_hm")),
+        ("ToA",1532960736437862521,*emoji_parts("toa")),
+        ("ToA EM",1532960792150802472,*emoji_parts("toa_em")),
+        ("TFA",1561778089141342318,*emoji_parts("tfa")),
     )),
     "pvm": ("PvM Notifications", "Choose which bosses you want LFG pings for.", (
-        ("Nightmare",1533161814324543739,"Nightmare",1533162891799433326),
-        ("Wildy Content",1533161862617760004,"Wildy_content",1533163308218318918),
-        ("GWD",1533161884318961927,"GWD",1533164221661974710),
-        ("Nex",1533161954875801862,"Nex",1533163395136884848),
-        ("Corp",1533162313350250677,"Corp",1533162972250247188),
-        ("Huey",1533162332606173415,"Huey",1533163524858183860),
-        ("Yama",1533162351447118038,"Yama",1533163601710546964),
-        ("Royal Titans",1534735773297803354,"royal_titans",1534739178158555176),
+        ("Nightmare",1533161814324543739,*emoji_parts("nightmare")),
+        ("Wildy Content",1533161862617760004,*emoji_parts("wildy_content")),
+        ("GWD",1533161884318961927,*emoji_parts("gwd")),
+        ("Nex",1533161954875801862,*emoji_parts("nex")),
+        ("Corp",1533162313350250677,*emoji_parts("corp")),
+        ("Huey",1533162332606173415,*emoji_parts("huey")),
+        ("Yama",1533162351447118038,*emoji_parts("yama")),
+        ("Royal Titans",1534735773297803354,*emoji_parts("royal_titans")),
     )),
     "community": ("Community Notifications", "Choose clan events and Combat Achievement notifications.", (
         ("Events",1541481222113329192,"🎉",None),
-        ("Combat Achievements",1533234266648084682,"zukhelm",1533235097514414171),
+        ("Combat Achievements",1533234266648084682,*emoji_parts("zukhelm")),
     )),
 }
 

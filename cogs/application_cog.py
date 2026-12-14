@@ -21,6 +21,7 @@ from cogs.ticket_introduction import metadata, slug, ticket_name
 from discord.ext import commands, tasks
 
 from native_ticket_policy import CYAN, MEMBERSHIP_COMPLETE_PROMPT, format_membership_requirements, format_membership_trial_pathways
+from novus_emojis import EMOJIS
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress, rpp_complete
@@ -554,7 +555,7 @@ def approval_welcome_embed(body, applicant_id, *, test=False):
     description = description.replace("**🌍 Home World:** 346", "**🌍 Home World:** `346`")
     description = description.replace("See you on 346!", "See you on `346`!")
     description = description.replace("**Membership granted:** Squire", "**Rank:** Squire")
-    description = description.replace("**Rank:** Squire", "**Rank:** <:Squire:1533593757369237686> Squire")
+    description = description.replace("**Rank:** Squire", f"**Rank:** {EMOJIS['squire']} Squire")
     if description.startswith("## Trial Membership Granted"):
         description = description.replace("\n\nTrack your progress", "\n\n### Next Steps\nTrack your progress", 1)
     return content, discord.Embed(description=description, color=0xD2AA7A)

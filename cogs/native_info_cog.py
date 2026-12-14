@@ -7,11 +7,12 @@ from pathlib import Path
 
 import discord
 from discord.ext import commands
+from novus_emojis import EMOJIS
 
 GUILD_ID = 1532817291048124466
 COLOR = 0xD2AA7A
 LOG = logging.getLogger(__name__)
-RAIDS = "<:cox:1581514640800620696> <:tob:1571026918277652510> <:toa_em:1571026849654382682> <:tfa:1577916989454811240>"
+RAIDS = " ".join(EMOJIS[key] for key in ("cox", "tob", "toa_em", "tfa"))
 PATHWAYS = (
     ("KC Requirements", "1 month", "Meet standard membership KC requirements."),
     ("Raid Prep Program (RPP)", "1 month", "Complete Novus-selected KC requirements and Combat Achievements."),
@@ -19,34 +20,34 @@ PATHWAYS = (
 )
 RANK_SECTIONS = (
     ("PvM Achievements", (
-        ("<:paragon:1537938580008206357>", 1537939200295444540, "Highest PvM Diary tier"),
-        ("<:vanguard:1537938630977261638>", 1537939281409081354, "Intermediate PvM Diary tier"),
-        ("<:challenger:1537948227007946913>", 1537939415429546045, "Entry PvM Diary tier"),
-        ("<:grandmaster:1537938093041131631>", 1537939595977695315, "Grandmaster Combat Achievements"),
-        ("<:master:1537938151161471006>", 1537939642366828574, "Master Combat Achievements"),
+        (EMOJIS["paragon"], 1537939200295444540, "Highest PvM Diary tier"),
+        (EMOJIS["vanguard"], 1537939281409081354, "Intermediate PvM Diary tier"),
+        (EMOJIS["challenger"], 1537939415429546045, "Entry PvM Diary tier"),
+        (EMOJIS["grandmaster"], 1537939595977695315, "Grandmaster Combat Achievements"),
+        (EMOJIS["master"], 1537939642366828574, "Master Combat Achievements"),
     )),
     ("Specialty Ranks", (
-        ("<:Raid_Elder:1558658764205326376>", 1558352664167972864, "Approved raid mentor"),
+        (EMOJIS["raid_elder"], 1558352664167972864, "Approved raid mentor"),
     )),
     ("Membership Ranks", (
-        ("<:Paladin:1533594118838681600>", 1533600723273781438, "12 months"),
-        ("<:Knight:1533594022554374205>", 1533600636313145505, "9 months"),
-        ("<:Expert:1533593962344874124>", 1533600535309975675, "6 months"),
-        ("<:Inquisitor:1533593992724353144>", 1533600455861469205, "3 months"),
-        ("<:Duellist:1533593935136686100>", 1533599400427913236, "1 month"),
-        ("<:Squire:1533593757369237686>", 1532834507705684170, "Full membership"),
-        ("<:trialmember:1533946766242742473>", 1533946244018344016, "Progressing toward full membership"),
+        (EMOJIS["paladin"], 1533600723273781438, "12 months"),
+        (EMOJIS["knight"], 1533600636313145505, "9 months"),
+        (EMOJIS["expert"], 1533600535309975675, "6 months"),
+        (EMOJIS["inquisitor"], 1533600455861469205, "3 months"),
+        (EMOJIS["duellist"], 1533599400427913236, "1 month"),
+        (EMOJIS["squire"], 1532834507705684170, "Full membership"),
+        (EMOJIS["trialmember"], 1533946244018344016, "Progressing toward full membership"),
     )),
 )
-WELCOME = """**🌍 Home World:** 346
+WELCOME = f"""**🌍 Home World:** 346
 
 Find teammates and select your activity notifications in <#1532828125048733777>.
 
-**<:Raid_Elder:1558658764205326376> Raid Academy:** Learn raids and improve your mechanics through <#1533481323883401216>.
+**{EMOJIS['raid_elder']} Raid Academy:** Learn raids and improve your mechanics through <#1533481323883401216>.
 
-**<:paragon:1537938580008206357> PvM Diary:** Use `/diary` to track your PvM rank progress.
+**{EMOJIS['paragon']} PvM Diary:** Use `/diary` to track your PvM rank progress.
 
-**<:pb1:1572259759548272752> PB Leaderboard:** View records and submit PBs in <#1568280192936443934>.
+**{EMOJIS['pb1']} PB Leaderboard:** View records and submit PBs in <#1568280192936443934>.
 
 **Raid Guides:** <#1545859377586511964> • <#1548732915196764261> • <#1562300923823263764>
 
@@ -76,7 +77,7 @@ def asset_for(name):
 def build_embed(name):
     if name == "reqs":
         e = discord.Embed(color=COLOR,
-            description=f"## NOVUS | Membership Requirements\nMeet **one** of the following:\n\n**1. 200+ raid KC** {RAIDS}\n\n**2.** <:infernal:1578239952813293618> or <:quiver:1578239642048798720> + **100+ raid KC** {RAIDS}")
+            description=f"## NOVUS | Membership Requirements\nMeet **one** of the following:\n\n**1. 200+ raid KC** {RAIDS}\n\n**2.** {EMOJIS['infernal']} or {EMOJIS['quiver']} + **100+ raid KC** {RAIDS}")
         e.description += "\n\n### Trial Membership Pathways\n" + "\n".join(
             f"- **{title}:** {duration}. {action}"
             for title, duration, action in PATHWAYS)

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import re
 import unicodedata
 
+from novus_emojis import EMOJIS
 from novus_roles import ROLE_IDS, STAFF_IDS, GUILD_ID, APPLICATION_CATEGORY_ID, NOVUS_ACCENT
 
 JOIN_CHANNEL = 1537889319220551753
@@ -112,22 +113,22 @@ def raid_guide_link(kind):
     return f"[{RAIDS[kind]} Guide](https://discord.com/channels/{GUILD_ID}/{channel_id}){suffix}"
 
 RAID_ICONS = {
-    "tfa": "<:tfa:1577916989454811240>",
-    "cox": "<:cox:1581514640800620696>",
-    "cmcox": "<:COX_CM:1533158243449438359>",
-    "tob": "<:tob:1571026918277652510>",
-    "hmt": "<:TOB_HM:1533159141701451886>",
-    "toa": "<:toa:1571026885293383803>",
+    "tfa": EMOJIS["tfa"],
+    "cox": EMOJIS["cox"],
+    "cmcox": EMOJIS["cox_cm"],
+    "tob": EMOJIS["tob"],
+    "hmt": EMOJIS["tob_hm"],
+    "toa": EMOJIS["toa"],
 }
 SPECIAL_ICONS = {
     "application": "📝",
-    "pvm-diary": "<:paragon:1537938580008206357>",
-    "raid-elder": "<:Raid_Elder:1558658764205326376>",
+    "pvm-diary": EMOJIS["paragon"],
+    "raid-elder": EMOJIS["raid_elder"],
 }
 
 TYPES = {
     "winnings": TicketType("Competition Rewards", GENERAL_CATEGORY, SUPPORT_CHANNEL,
-        "Competition prize claim.", "Staff will coordinate your reward delivery.", "<:pb1:1572259759548272752>"),
+        "Competition prize claim.", "Staff will coordinate your reward delivery.", EMOJIS["pb1"]),
     "report": TicketType("Report an Issue", GENERAL_CATEGORY, SUPPORT_CHANNEL,
         "Report member conduct or server issues.",
         "Please describe the issue, including any members involved and relevant evidence.", "‼️"),
