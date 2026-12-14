@@ -60,14 +60,11 @@ PANEL_ARTWORK={
     "application":("reqs.png",1999005,"51503a5afa38a71537fed98bd301a1c8f9020ac4"),
     "pvm-diary":("pvm-diary.png",2277053,"0401a0c7695716f4ee6966b400a39628555cf1f7"),
 }
-STANDARD_ARTWORK={
-    **PANEL_ARTWORK,
-    "trials":("rpp.png",2833596,"dfcd1cc34de4e42b5919eddc05117d474a649434"),
-}
+RPP_ARTWORK=("rpp.png",2833596,"dfcd1cc34de4e42b5919eddc05117d474a649434")
 ARTWORK_ROOT=Path(__file__).resolve().parents[1]
 
 def panel_artwork(panel):
-    filename,size,blob=STANDARD_ARTWORK[panel]
+    filename,size,blob=RPP_ARTWORK if panel=="trials" else PANEL_ARTWORK[panel]
     path=ARTWORK_ROOT/filename
     if not path.is_file():
         raise ValueError(f"Original artwork missing: {filename}")
