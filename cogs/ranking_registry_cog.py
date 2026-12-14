@@ -69,6 +69,7 @@ async def verified_external_trial_profiles(bot,guild,group,primary):
     return [row for row in rows if row is not None]
 
 class RankingRegistryCog(commands.Cog):
+    rank_evidence_allowed=True
     def __init__(self,bot,token,port,*,contributions_enabled=False):
         self.bot=bot
         self.token=token
@@ -182,7 +183,7 @@ class RankingRegistryCog(commands.Cog):
                 if os.environ.get("CP_EXTERNAL_TRIALS_ENABLED")=="true":
                     primary,alts=await asyncio.to_thread(read_links)
                     external=await verified_external_trial_profiles(self.bot,guild,group,primary)
-                if os.environ.get("CP_RANK_EVIDENCE_ENABLED")=="true" and not isinstance(self,MembershipHTTPSCog):
+                if os.environ.get("CP_RANK_EVIDENCE_ENABLED")=="true" and self.rank_evidence_allowed:
                     # Opt-in private listener only. Do not disclose ranks/tenure
                     # through the membership-only HTTPS or Dink endpoint.
                     from contextlib import closing
@@ -250,6 +251,7 @@ class RankingRegistryCog(commands.Cog):
             return web.json_response(self.contributions_cached,headers={"Cache-Control":"no-store"})
 
 class MembershipHTTPSCog(RankingRegistryCog):
+    rank_evidence_allowed=False
     """Dedicated membership-only listener for an explicitly approved TLS edge.
 
     Never serves the legacy registry route. Railway terminates HTTPS at its edge.
@@ -268,6 +270,46 @@ class MembershipHTTPSCog(RankingRegistryCog):
         logger.info("Dedicated membership-only listener enabled")
 
 
+class ApexEvidenceHTTPSCog(RankingRegistryCog):
+    """Separate Apex-only TLS edge; never shares the Dink membership credential."""
+    async def cog_load(self):
+        self.request_window=[]
+        app=web.Application(client_max_size=4096)
+        app.router.add_get("/contributions/rank-evidence",self.rank_evidence,allow_head=False)
+        if os.environ.get("CP_COMPETITION_EXPORT_ENABLED")=="true":
+            app.router.add_get("/contributions/competitions",self.weekly_evidence,allow_head=False)
+        self.runner=web.AppRunner(app,access_log=None)
+        await self.runner.setup()
+        try:
+            await web.TCPSite(self.runner,"0.0.0.0",self.port).start()
+        except Exception:
+            await self.runner.cleanup()
+            raise
+        logger.info("Dedicated Apex evidence listener enabled")
+
+    def authorize(self,request):
+        supplied=request.headers.get("Authorization","")
+        if not hmac.compare_digest(supplied.encode(),("Bearer "+self.token).encode()):
+            raise web.HTTPNotFound()
+        if request.query_string:
+            raise web.HTTPNotFound()
+        now=time.monotonic()
+        self.request_window=[at for at in self.request_window if now-at<60]
+        if len(self.request_window)>=12:
+            raise web.HTTPTooManyRequests(headers={"Retry-After":"60"})
+        self.request_window.append(now)
+
+    async def rank_evidence(self,request):
+        self.authorize(request)
+        if os.environ.get("CP_RANK_EVIDENCE_ENABLED")!="true":
+            raise web.HTTPNotFound()
+        return await self.contributions_membership(request)
+
+    async def weekly_evidence(self,request):
+        self.authorize(request)
+        return await self.competitions(request)
+
+
 async def setup(bot):
     if os.environ.get("RANKING_REGISTRY_ENABLED")=="true":
         token=os.environ.get("RANKING_REGISTRY_TOKEN","")
@@ -284,3 +326,16 @@ async def setup(bot):
         if not 1024<=port<=65535 or port in (8091,8093) or port==int(os.environ.get("RANKING_REGISTRY_PORT","8091")):
             raise ValueError("Dedicated membership listener port required")
         await bot.add_cog(MembershipHTTPSCog(bot,token,port,contributions_enabled=True))
+
+    if os.environ.get("CP_APEX_EVIDENCE_HTTPS_ENABLED")=="true":
+        import re
+        token=os.environ.get("CP_APEX_EVIDENCE_HTTPS_TOKEN","")
+        if (not re.fullmatch(r"[0-9a-f]{64}",token)
+                or token in (os.environ.get("RANKING_REGISTRY_TOKEN"),os.environ.get("CP_MEMBERSHIP_HTTPS_TOKEN"))):
+            raise ValueError("Separate Apex-only evidence credential required")
+        port=int(os.environ.get("CP_APEX_EVIDENCE_HTTPS_PORT","8095"))
+        if (not 1024<=port<=65535 or port in (8091,8093,8094)
+                or port==int(os.environ.get("RANKING_REGISTRY_PORT","8091"))
+                or port==int(os.environ.get("CP_MEMBERSHIP_HTTPS_PORT","8094"))):
+            raise ValueError("Dedicated Apex-only evidence listener port required")
+        await bot.add_cog(ApexEvidenceHTTPSCog(bot,token,port,contributions_enabled=True))
