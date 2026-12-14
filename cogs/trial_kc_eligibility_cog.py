@@ -16,7 +16,8 @@ from discord.ext import commands, tasks
 
 from novus_roles import ROLE_IDS, TRIAL_HUB_ID, MOD_CHAT_ID, canonical_role_names
 from common import WOM_API_KEY, sanitize_rsn, find_primary_wom_membership
-from rpp_progress import RPP_KC, rpp_progress
+from rpp_progress import (RPP_KC, rpp_progress, RPP_ALL_CA_KEY, RPP_REVIEW_KEY,
+                          current_completion_notice_keys)
 from novus_logging import check, notice, STATUS_X, STATUS_WARNING
 from cogs.application_cog import GUILD, CATEGORY, TEST_CHANNEL, RAIDS, EXTRAS, APPLICATION_OPTIONS, DETAILS_TITLES, extract, primary_name, is_staff, trial_vouch_records, applicant_ca_context
 from cogs.vouches_cog import is_trial, get_vouches
@@ -919,7 +920,7 @@ class TrialKCEligibilityCog(commands.Cog):
                     footer=msg.embeds[0].footer.text or ""
                     if not footer.startswith(prefix):
                         continue
-                    keys=footer[len(prefix):].split(",")
+                    keys=current_completion_notice_keys(footer[len(prefix):].split(","),msg.embeds[0].description)
                     with closing(db()) as conn,conn:
                         conn.executemany("INSERT OR IGNORE INTO trial_rpp_notices VALUES (?,?,?)",[(eid,k,msg.id) for k in keys if k])
                     seen.update(keys)
@@ -935,9 +936,9 @@ class TrialKCEligibilityCog(commands.Cog):
                 all_ca=len(completed)==progress["ca_total"]
                 all_kc=all(t["status"]=="baseline_met" for t in progress["kc"])
                 if all_ca:
-                    milestones.append(("allca","All required Combat Achievements complete"))
+                    milestones.append((RPP_ALL_CA_KEY,"All required Combat Achievements complete"))
                 if all_ca and all_kc:
-                    milestones.append(("review","Automated CA and KC benchmarks met"))
+                    milestones.append((RPP_REVIEW_KEY,"Automated CA and KC benchmarks met"))
                 new=[(k,n) for k,n in milestones if k not in seen]
                 if new and os.getenv("NOVUS_RUNEPROFILE_NOTICES_ENABLED","").lower()=="true":
                     live=await guild.fetch_member(member.id)
@@ -950,9 +951,9 @@ class TrialKCEligibilityCog(commands.Cog):
                     lines=[f"{check()} {name}" for _,name in new]
                     if deadline:
                         lines.append(f"Trial deadline: <t:{int(deadline.timestamp())}:D>")
-                    lines.append("Complete the remaining KC and CA requirements.\n"+RPP_GUIDANCE)
+                    lines.append(("All automated benchmarks met. Staff review is required." if all_ca and all_kc else "Complete the remaining KC and CA requirements.")+"\n"+RPP_GUIDANCE)
                     title="✦ Novus RPP • Progress Update"
-                    if any(k=="review" for k,_ in new):
+                    if any(k==RPP_REVIEW_KEY for k,_ in new):
                         title="✦ Novus RPP • Ready for Staff Review"
                     embed=discord.Embed(title=title,description=f"{live.mention} • **{len(completed)}/{progress['ca_total']} required CAs**\n\n"+"\n".join(lines),color=discord.Color.green())
                     embed.set_footer(text=prefix+",".join(k for k,_ in new))
