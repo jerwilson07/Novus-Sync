@@ -1904,24 +1904,16 @@ class TasksCog(commands.Cog):
         )
 
         try:
-            async with self.bot.http_session.get(
-                url,
-                headers=build_wom_headers(),
-                timeout=30
-            ) as response:
-
-                if response.status != 200:
-                    logger.error(
-                        f"WOM API returned status "
-                        f"{response.status} for group {group_id}"
-                    )
-                    return None, response.status
-
-                data = await response.json()
-                if not has_verifiable_wom_roster(data,group_id):
-                    logger.warning("WOM roster validation failed group=%s; withholding sync",group_id)
-                    return None, 200
-                return data, 200
+            from wom_read_retry import get_json
+            status, data = await get_json(self.bot.http_session, url,
+                                          headers=build_wom_headers(), timeout=30)
+            if status != 200:
+                logger.error("WOM API returned status %s for group %s", status, group_id)
+                return None, status
+            if not has_verifiable_wom_roster(data,group_id):
+                logger.warning("WOM roster validation failed group=%s; withholding sync",group_id)
+                return None, 200
+            return data, 200
 
         except Exception as e:
             logger.error(
