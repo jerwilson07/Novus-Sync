@@ -40,9 +40,9 @@ RANK_SECTIONS = (
 )
 WELCOME = """**🌍 Home World:** 346
 
-Find teammates in <#1532828125048733777> and select your preferred activities in <#1532961221698129990> to be notified when teams form.
+Find teammates and select your activity notifications in <#1532828125048733777>.
 
-**<:Raid_Elder:1558658764205326376> Raid Academy:** Learn raids and improve your mechanics in <#1558346492144656465>.
+**<:Raid_Elder:1558658764205326376> Raid Academy:** Learn raids and improve your mechanics through <#1533481323883401216>.
 
 **<:paragon:1537938580008206357> PvM Diary:** Use `/diary` to track your PvM rank progress.
 
@@ -50,7 +50,7 @@ Find teammates in <#1532828125048733777> and select your preferred activities in
 
 **Raid Guides:** <#1545859377586511964> • <#1548732915196764261> • <#1562300923823263764>
 
-PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.
+-# PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.
 
 See you on 346!"""
 ASSET_KEYS = {"reqs": "NOVUS_REQS_ART", "trial": "NOVUS_TRIAL_ART",
@@ -92,15 +92,16 @@ def build_embed(name):
             "Applicants may satisfy entry requirements by completing **one** of the following pathways:\n\n"
             + "\n\n".join(sections))
     if name == "ranks":
-        e = discord.Embed(title="NOVUS | Clan Ranks", color=COLOR)
+        sections = []
         for title, entries in RANK_SECTIONS:
-            e.add_field(name=title, value="\n\n".join(
-                f"{emoji} <@&{role}>\n{description}" for emoji, role, description in entries), inline=False)
-        e.set_footer(text="PvM Achievement and Specialty ranks require a minimum of 3 months in Novus.")
-        return e
+            sections.append("### " + title + "\n" + "\n\n".join(
+                f"{emoji} <@&{role}>\n-# {description}" for emoji, role, description in entries))
+        return discord.Embed(color=COLOR, description=
+            "## NOVUS | Clan Ranks\n\n" + "\n\n".join(sections)
+            + "\n\n-# PvM Achievement and Specialty ranks require a minimum of 3 months in Novus.")
     if name == "welcome":
-        return discord.Embed(title="NOVUS | Welcome", description=WELCOME, color=COLOR)
-    return discord.Embed(title=f"NOVUS | {name.title()}", color=COLOR)
+        return discord.Embed(description="## NOVUS | Welcome\n\n" + WELCOME, color=COLOR)
+    return discord.Embed(color=COLOR)
 
 class NativeInfo(commands.Cog):
     def __init__(self, bot):
