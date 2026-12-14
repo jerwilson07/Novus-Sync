@@ -18,6 +18,7 @@ from trial_policy import STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, 
 from cogs.tasks_cog import COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID
 from novus_logging import check, STATUS_WARNING
 from novus_progress import load_progress_emojis, style_progress, style_trial_kc
+from rpp_progress import ca_boss_counts, ca_boss_name, RPP_CA
 
 ET=ZoneInfo("America/New_York")
 logger=logging.getLogger("WOMBot")
@@ -29,7 +30,7 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
-IMMEDIATE_REFRESH_KEY="2026-12-08-noon-refresh-v1"
+IMMEDIATE_REFRESH_KEY="2026-12-13-rpp-11-ca-v2"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
 
@@ -37,7 +38,7 @@ def compact_rpp_report(content):
     """Keep each RPP boss row, omit redundant totals and apply the 5 KC CG rule."""
     lines=[]
     in_rpp=False
-    ca_counts={"Mad Angel":3,"Whisperer":1,"Corrupted Gauntlet":2,"Yama":2}
+    ca_counts=ca_boss_counts()
     for line in content.split("\n"):
         if line.startswith("### "):
             in_rpp=line.strip()=="### Raid Prep Program"
@@ -58,7 +59,7 @@ def compact_rpp_report(content):
                 icon=rpp_benchmark_icon(int(kc) if kc.isdigit() else None,5,5)
             target=low+("-"+high if high else "")
             tail=f" • {ca_done}/{ca_total} CAs" if ca_done is not None else ""
-            if not tail and name in ca_counts:
+            if name in ca_counts and (ca_total != str(ca_counts[name]) or ca_done is None):
                 tail=f" • ?/{ca_counts[name]} CAs"
             line=f"{icon} {name}: {kc}/{target}{tail}"
         lines.append(line)
@@ -275,7 +276,7 @@ class TrialProgressCog(commands.Cog):
                         if new:
                             detail+="\n"+check()+" New: "+", ".join(t["name"] for t in progress["ca"] if t["id"] in new)
                 for boss in progress["kc"]:
-                    ca=[t for t in progress["ca"] if t["boss"].casefold().removeprefix("the ")==boss["name"].casefold() or (boss["name"]=="Corrupted Gauntlet" and t["boss"]=="Corrupted Hunllef")]
+                    ca=[t for t in progress["ca"] if ca_boss_name(t["boss"])==boss["name"]]
                     kc=boss["kc"] if payload and fresh(payload,now) else None
                     limit=str(boss["minimum"]) if boss["minimum"]==boss["upper"] else f"{boss['minimum']}-{boss['upper']}"
                     icon=rpp_benchmark_icon(kc,boss['minimum'],boss['upper'])
