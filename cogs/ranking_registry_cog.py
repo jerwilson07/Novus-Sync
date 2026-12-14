@@ -105,8 +105,24 @@ class RankingRegistryCog(commands.Cog):
                 group,status=await tasks.get_wom_group(GROUP_ID)
                 if status!=200:
                     raise ValueError("WOM unavailable")
-                primary,alts=await asyncio.to_thread(read_links)
-                self.contributions_cached=build_contributions_snapshot(group,primary,alts,guild)
+                if os.environ.get("CP_RANK_EVIDENCE_ENABLED")=="true" and not isinstance(self,MembershipHTTPSCog):
+                    # Opt-in private listener only. Do not disclose ranks/tenure
+                    # through the membership-only HTTPS or Dink endpoint.
+                    from contextlib import closing
+                    from ranking_rank_evidence import build_rank_evidence
+                    path=Path("wom_multi.db").resolve().as_uri()+"?mode=ro"
+                    with closing(sqlite3.connect(path,uri=True,timeout=5)) as db:
+                        db.execute("BEGIN")
+                        primary=db.execute("SELECT discord_id,rsn,wom_id FROM links WHERE guild_id=?",(GUILD_ID,)).fetchall()
+                        alts=db.execute("SELECT discord_id,rsn,wom_id FROM alt_links WHERE guild_id=?",(GUILD_ID,)).fetchall()
+                        if db.execute("SELECT group_id FROM guild_configs WHERE guild_id=?",(GUILD_ID,)).fetchone()!=(GROUP_ID,):
+                            raise ValueError("Wrong configured WOM group")
+                        snapshot=build_contributions_snapshot(group,primary,alts,guild)
+                        snapshot["rank_evidence"]=build_rank_evidence(snapshot,guild,group,tasks,db.cursor())
+                        self.contributions_cached=snapshot
+                else:
+                    primary,alts=await asyncio.to_thread(read_links)
+                    self.contributions_cached=build_contributions_snapshot(group,primary,alts,guild)
             except Exception:
                 logger.warning("Contributions membership unavailable; withholding snapshot")
                 raise web.HTTPServiceUnavailable() from None
