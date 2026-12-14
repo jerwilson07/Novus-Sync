@@ -37,7 +37,7 @@ def validate_inventory(raw):
         name, kind, expected_parent = TARGETS[ident]
         if (item["name"].casefold() != name or item["type"] != kind
                 or parent != expected_parent):
-            raise ValueError("Bingo channel identity changed: %s" % ident)
+            raise ValueError("Bingo channel identity changed: %s name=%r type=%r parent=%r" % (ident, item["name"], item["type"], parent))
     return channels
 
 
