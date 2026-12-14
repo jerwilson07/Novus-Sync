@@ -15,6 +15,7 @@ import aiohttp
 import discord
 from event_mentions import EVENTS_ROLE_ID, event_announcement_mentions
 from event_start_notices import notice_due, send_start_notice
+from novus_roles import GENERAL_CHAT_ID
 from discord.ext import commands, tasks
 from common import has_novus_member_role
 from novus_roles import STAFF_IDS, ROLE_IDS, GUILD_ID, EVENTS_CHANNEL_ID, NOVUS_ACCENT
@@ -602,7 +603,13 @@ class WeeklyPrizeClaims(commands.Cog):
                 return
             now = dt.datetime.now(UTC)
             for event in await guild.fetch_scheduled_events():
-                if event.name != "BOTW & ROTW" or not notice_due(event, now, self.bot.user.id):
+                due = notice_due(event, now, self.bot.user.id)
+                # Edit only a known, recently started active event; never replay a late notice.
+                refresh = (event.creator_id == self.bot.user.id
+                           and event.status == discord.EventStatus.active
+                           and event.start_time <= now < event.start_time + dt.timedelta(hours=24)
+                           and (event.end_time is None or now < event.end_time))
+                if event.name != "BOTW & ROTW" or not (due or refresh):
                     continue
                 # Only our own verified, paired WOM publication is eligible.
                 with sqlite3.connect(DB, timeout=15) as conn:
@@ -620,10 +627,42 @@ class WeeklyPrizeClaims(commands.Cog):
                     continue
                 activities = [weekly_activity_text(guild, normalize_metric(by_kind[label][0]))
                               for label in ("Boss of the Week", "Raid of the Week")]
-                content = ("This week's **BOTW & ROTW** are officially underway! Good luck at "
-                           + " and ".join(activities) + f". [View Event]({event.url})")
-                if await send_start_notice(guild, DB, event, content):
+                legacy = ("This week's **BOTW & ROTW** are officially underway! Good luck at "
+                          + " and ".join(activities) + f". [View Event]({event.url})")
+                content = ("**NOVUS | Weekly Competitions Are Live!**\n"
+                           f"**BOTW:** {activities[0]}\n"
+                           f"**ROTW:** {activities[1]}\n\n"
+                           f"Good luck, everyone! [View Event]({event.url})")
+                if due and await send_start_notice(guild, DB, event, content):
                     log.info("Weekly event start notice delivered event=%s", event.id)
+                elif refresh:
+                    refreshed = getattr(self, "_refreshed_start_notice_ids", None)
+                    if refreshed is None:
+                        refreshed = self._refreshed_start_notice_ids = set()
+                    if event.id in refreshed:
+                        continue
+                    with sqlite3.connect(DB, timeout=15) as conn:
+                        exists = conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_start_notices'"
+                        ).fetchone()
+                        row = conn.execute(
+                            "SELECT message_id FROM event_start_notices WHERE event_id=?", (event.id,)
+                        ).fetchone() if exists else None
+                    if not row or not row[0]:
+                        continue
+                    channel = await guild.fetch_channel(GENERAL_CHAT_ID)
+                    if (not isinstance(channel, discord.TextChannel)
+                            or channel.id != GENERAL_CHAT_ID or channel.guild.id != GUILD):
+                        continue
+                    try:
+                        message = await channel.fetch_message(row[0])
+                    except discord.NotFound:
+                        refreshed.add(event.id)
+                        continue
+                    if message.author.id == self.bot.user.id and message.content == legacy:
+                        await message.edit(content=content, allowed_mentions=discord.AllowedMentions.none())
+                        log.info("Weekly event start notice refreshed in place event=%s", event.id)
+                    refreshed.add(event.id)
         except Exception:
             log.exception("Weekly event start notice check failed; uncertain sends will not be duplicated")
 
