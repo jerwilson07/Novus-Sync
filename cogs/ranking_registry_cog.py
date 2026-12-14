@@ -170,6 +170,17 @@ class RankingRegistryCog(commands.Cog):
             logger.warning("CP membership response exceeded transport budget")
             raise web.HTTPServiceUnavailable() from None
 
+    def _membership_role_signature(self,snapshot,guild):
+        from novus_roles import ROLE_IDS
+        signature=[]
+        for did in snapshot["active_discord_ids"]+snapshot["trial_discord_ids"]:
+            member=guild.get_member(did)
+            roles=frozenset(r.id for r in member.roles) if member is not None and not member.bot else frozenset()
+            if ROLE_IDS["verified"] not in roles:
+                raise ValueError("Eligible identity is missing current verification")
+            signature.append((did,roles))
+        return tuple(sorted(signature))
+
     def _cached_membership_current(self,snapshot,guild,primary,alts):
         # Rebuild the identity view from the cached WOM roster and current
         # Discord roles/links. Never advance the original WOM observation time.
@@ -193,7 +204,8 @@ class RankingRegistryCog(commands.Cog):
                 try:
                     guild=self.bot.get_guild(GUILD_ID)
                     primary,alts=await asyncio.to_thread(read_links)
-                    if guild is None or not guild.chunked or not self._cached_membership_current(cached,guild,primary,alts):
+                    if (guild is None or not guild.chunked or not self._cached_membership_current(cached,guild,primary,alts)
+                            or self._membership_role_signature(cached,guild)!=getattr(self,"contributions_role_signature",None)):
                         raise ValueError("Cached eligibility changed")
                     return web.json_response(cached,headers={"Cache-Control":"no-store"})
                 except Exception:
@@ -225,6 +237,7 @@ class RankingRegistryCog(commands.Cog):
                             raise ValueError("Wrong configured WOM group")
                         snapshot=build_contributions_snapshot(group,primary,alts,guild,external_trial_profiles=external)
                         snapshot["rank_evidence"]=build_rank_evidence(snapshot,guild,group,tasks,db.cursor())
+                        role_signature=self._membership_role_signature(snapshot,guild)
                     if os.environ.get("CP_PRESTIGE_KC_ENABLED")=="true":
                         from ranking_prestige_loader import PrestigeEvidenceLoader
                         if not hasattr(self,"prestige_loader"):
@@ -290,12 +303,16 @@ class RankingRegistryCog(commands.Cog):
                         await asyncio.to_thread(record_observation,root/"cp_membership_observations.sqlite3",
                                                 snapshot,now=int(time.time()))
                     current_primary,current_alts=await asyncio.to_thread(read_links)
-                    if not self._cached_membership_current(snapshot,guild,current_primary,current_alts):
+                    if (not self._cached_membership_current(snapshot,guild,current_primary,current_alts)
+                            or self._membership_role_signature(snapshot,guild)!=role_signature):
                         raise ValueError("Eligibility changed during rank evidence refresh")
+                    self.contributions_role_signature=role_signature
                     self.contributions_cached=snapshot
                 else:
                     primary,alts=await asyncio.to_thread(read_links)
-                    self.contributions_cached=build_contributions_snapshot(group,primary,alts,guild,external_trial_profiles=external)
+                    snapshot=build_contributions_snapshot(group,primary,alts,guild,external_trial_profiles=external)
+                    self.contributions_role_signature=self._membership_role_signature(snapshot,guild)
+                    self.contributions_cached=snapshot
             except Exception:
                 logger.warning("Contributions membership unavailable; withholding snapshot")
                 raise web.HTTPServiceUnavailable() from None
