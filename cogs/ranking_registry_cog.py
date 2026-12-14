@@ -84,6 +84,8 @@ class RankingRegistryCog(commands.Cog):
         app.router.add_get("/ranking/registry",self.registry)
         if self.contributions_enabled:
             app.router.add_get("/contributions/membership",self.contributions_membership)
+        if self.contributions_enabled and os.environ.get("CP_COMPETITION_EXPORT_ENABLED")=="true":
+            app.router.add_get("/contributions/competitions",self.competitions,allow_head=False)
         self.runner=web.AppRunner(app,access_log=None)
         await self.runner.setup()
         try:
@@ -129,6 +131,34 @@ class RankingRegistryCog(commands.Cog):
                 raise web.HTTPServiceUnavailable() from None
             return web.json_response(self.cached,headers={"Cache-Control":"no-store"})
 
+
+    async def competitions(self,request):
+        supplied=request.headers.get("Authorization","")
+        if (not self.contributions_enabled or os.environ.get("CP_COMPETITION_EXPORT_ENABLED")!="true"
+                or not hmac.compare_digest(supplied.encode(),("Bearer "+self.token).encode())):
+            raise web.HTTPNotFound()
+        if not self.bot.is_ready():
+            raise web.HTTPServiceUnavailable()
+        async with self.lock:
+            cached=getattr(self,"competition_cached",None)
+            if cached and 0<=int(time.time())-cached["generated_at"]<60:
+                return web.json_response(cached,headers={"Cache-Control":"no-store"})
+            try:
+                import datetime as dt
+                from ranking_competition_source import fetch_published_results
+                from cogs.weekly_prize_claims import parse_time
+                launch=parse_time(os.environ["CP_LAUNCH_AT"])
+                cog=self.bot.get_cog("WeeklyPrizeClaims")
+                if cog is None:
+                    raise ValueError("Weekly competition source unavailable")
+                now=dt.datetime.now(dt.timezone.utc)
+                if launch>now:
+                    raise ValueError("Launch window is not open")
+                self.competition_cached=await asyncio.wait_for(fetch_published_results(cog,now=now,launch_at=launch),timeout=30)
+            except Exception:
+                logger.warning("CP competition source unavailable; withholding snapshot")
+                raise web.HTTPServiceUnavailable() from None
+            return web.json_response(self.competition_cached,headers={"Cache-Control":"no-store"})
 
     async def contributions_membership(self,request):
         supplied=request.headers.get("Authorization","")
