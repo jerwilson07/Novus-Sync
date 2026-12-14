@@ -154,7 +154,7 @@ TYPES = {
 GENERAL_OPTIONS = ("report", "support", "suggestions", "feedback", "staff")
 PANEL_TEXT = {
     "application": ("NOVUS | Membership Application", "Ready to join Novus?\n\nSelect **Apply** below to begin your membership application.", "Apply"),
-    "general": ("NOVUS | Support & Tickets", "Select a category below to open a private ticket with our staff team.", "Select a ticket category..."),
+    "general": ("NOVUS | Support & Tickets", "Select a category below to open a private ticket with the appropriate staff team.\n\n**What happens next**\n• Describe your request and attach relevant screenshots or clips inside the ticket.\n• In eligible tickets, use **Add Member** to invite someone involved. Only staff can remove participants.\n• Keep discussion constructive and allow time for a response.", "Select a ticket category..."),
     "pvm-diary": ("NOVUS | PvM Diary Applications", "Use `/diary` to check your progress.\nSelect **Apply** below for staff review.", "Apply"),
     "academy": ("NOVUS | Raid Academy", "Learn new raids, refine your mechanics, and progress into advanced raid content with guidance from our Raid Elders.\n\nSelect a raid below.", "Select a raid..."),
     "raid-elder": ("NOVUS | Become a Raid Elder", "Help members improve through the Novus Raid Academy.\n\nWe're seeking proficient raiders who can teach current strategies and uphold Novus standards. You do **not** need to teach every raid.\n\nSelect **Apply** below for staff review.", "Apply for Raid Elder"),
