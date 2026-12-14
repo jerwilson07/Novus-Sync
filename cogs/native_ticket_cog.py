@@ -970,14 +970,7 @@ class NativeTicketCog(commands.Cog):
                     results[panel]="not verified"
                     logger.exception("Native bound panel refresh withheld panel=%s",panel)
         if changes_report:
-            try:
-                staff=await guild.fetch_channel(MOD_CHAT_ID)
-                if isinstance(staff,discord.TextChannel) and staff.guild.id==GUILD_ID and not staff.permissions_for(guild.default_role).view_channel:
-                    lines=[f"<#{channel_id}> · **{panel.replace(chr(45),chr(32)).title()}** updated · [View message](https://discord.com/channels/{GUILD_ID}/{channel_id}/{message_id})" for panel,channel_id,message_id in changes_report]
-                    await staff.send(embed=discord.Embed(title="✦ NOVUS | Public Panel Updates",description="\n".join(lines),colour=0xD2AA7A),allowed_mentions=NO_MENTIONS)
-                    logger.info("Sync public panel change report sent count=%s",len(lines))
-            except discord.HTTPException:
-                logger.exception("Sync public panel change report unavailable")
+            logger.info("Sync public panel changes (verified): %s", changes_report)
         return results
 
     async def refresh_application_header_icons(self,guild):
