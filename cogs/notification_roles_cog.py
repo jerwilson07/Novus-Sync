@@ -12,6 +12,7 @@ LEGACY_CHANNEL = 1532961221698129990
 LFG = 1532828125048733777
 CHANNEL = LFG
 LFG_POLICY_MESSAGE = 1577131968452100147
+VERIFIED_LFG_NOTIFICATION_MESSAGE = 1581928282176094249
 LFG_POLICY_COPY = "**All PvM is split by default.**\n\nFFA requires unanimous agreement before the activity begins, including Ironmen.\n\nThe requesting player must retain proof of agreement."
 EVENTS = 1541481139204784208
 CYAN = 0x00A8E1
@@ -425,7 +426,7 @@ class NotificationRoles(commands.Cog):
         return confirmed
 
     async def publish(self,guild):
-        """Move the verified unified panel after Raider's policy; preserve preferences and old access until readback."""
+        """Maintain the verified unified panel; recover the former migration if needed."""
         source=None
         try:
             source=await guild.fetch_channel(LEGACY_CHANNEL)
@@ -437,20 +438,28 @@ class NotificationRoles(commands.Cog):
             channel=await guild.fetch_channel(CHANNEL)
             if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID:
                 raise ValueError("Create LFG destination mismatch")
-            policy=await channel.fetch_message(LFG_POLICY_MESSAGE)
-            if (not policy.author.bot or policy.author.id==self.bot.user.id or policy.webhook_id
-                    or len(policy.embeds)!=1 or policy.components
-                    or policy.embeds[0].title!="NOVUS | Split Policy"
-                    or policy.embeds[0].description!=LFG_POLICY_COPY):
-                raise ValueError("Revised split policy not verified")
-            lfg=[]
-            async for msg in channel.history(limit=100):
-                if (msg.id<policy.id and msg.author.id==policy.author.id and not msg.webhook_id
-                        and len(msg.embeds)==1 and msg.embeds[0].title=="NOVUS | Looking for Group"
-                        and set(nested_ids(msg.components))=={"create_raid","create_boss"}):
-                    lfg.append(msg)
-            if len(lfg)!=1:
-                raise ValueError("Create LFG panel order unavailable")
+            policy=None
+            if source is None:
+                # The initial consolidation is already verified. Keep this exact
+                # panel in place while Raider reorders its own messages beneath it.
+                existing=await channel.fetch_message(VERIFIED_LFG_NOTIFICATION_MESSAGE)
+                if not is_unified_panel(existing,self.bot.user.id):
+                    raise ValueError("Verified LFG notification identity mismatch")
+            else:
+                policy=await channel.fetch_message(LFG_POLICY_MESSAGE)
+                if (not policy.author.bot or policy.author.id==self.bot.user.id or policy.webhook_id
+                        or len(policy.embeds)!=1 or policy.components
+                        or policy.embeds[0].title!="NOVUS | Split Policy"
+                        or policy.embeds[0].description!=LFG_POLICY_COPY):
+                    raise ValueError("Revised split policy not verified")
+                lfg=[]
+                async for msg in channel.history(limit=100):
+                    if (msg.id<policy.id and msg.author.id==policy.author.id and not msg.webhook_id
+                            and len(msg.embeds)==1 and msg.embeds[0].title=="NOVUS | Looking for Group"
+                            and set(nested_ids(msg.components))=={"create_raid","create_boss"}):
+                        lfg.append(msg)
+                if len(lfg)!=1:
+                    raise ValueError("Create LFG panel order unavailable")
             def can_read(ch,member):
                 p=ch.permissions_for(member)
                 return p.view_channel and p.read_message_history
@@ -477,14 +486,16 @@ class NotificationRoles(commands.Cog):
                         old.append(msg)
             if sum(is_unified_panel(m,self.bot.user.id) for m in old)>1:
                 raise ValueError("Ambiguous legacy unified panel")
-            confirmed=await self.publish_in(guild,channel,after=policy.id)
+            confirmed=await self.publish_in(guild,channel,after=policy.id if policy else 0)
+            if source is None and confirmed.id!=VERIFIED_LFG_NOTIFICATION_MESSAGE:
+                raise ValueError("Unexpected LFG notification message replacement")
             if any(m.pinned for m in old) and not confirmed.pinned:
                 await confirmed.pin(reason="Preserve notification panel pin after LFG consolidation")
                 confirmed=await channel.fetch_message(confirmed.id)
                 if not confirmed.pinned or not is_unified_panel(confirmed,self.bot.user.id):
                     raise ValueError("Notification pin readback failed")
             self.active_channel=CHANNEL
-            log.info("Create LFG notification migration verified channel=%s policy=%s message=%s",CHANNEL,policy.id,confirmed.id)
+            log.info("Create LFG notification binding verified channel=%s message=%s",CHANNEL,confirmed.id)
             for old_message in old:
                 try:
                     latest=await source.fetch_message(old_message.id)
