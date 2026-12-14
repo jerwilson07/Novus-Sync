@@ -434,7 +434,7 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
         guild=NS(id=GUILD_ID,me=NS(id=42),icon=None)
         embed=c.public_panel_embed("pvm-diary",guild,"attachment://pvm-diary.png",config)
         msg=NS(author=NS(id=42),webhook_id=None,embeds=[embed],
-               components=[NS(children=[NS(custom_id="novus:ticket:v1:pvm-diary")])],
+               components=[NS(children=[NS(custom_id="novus:ticket:v1:pvm-diary",label="Apply for PvM Diary",style=c.discord.ButtonStyle.success)])],
                edit=AsyncMock())
         channel=NS(fetch_message=AsyncMock(return_value=msg),send=AsyncMock())
         guild.fetch_channel=AsyncMock(return_value=channel)
@@ -446,6 +446,41 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("view",msg.edit.await_args.kwargs)
         self.assertEqual(msg.edit.await_args.kwargs["attachments"][0].filename,"pvm-diary.png")
         channel.send.assert_not_awaited()
+
+    async def test_prestige_apply_buttons_update_in_place(self):
+        import asyncio
+        from types import SimpleNamespace as NS
+        from unittest.mock import AsyncMock, Mock
+        from cogs import native_ticket_cog as c
+        config=NS(revision=2,values={"branding.general_color":"#00A8E1","branding.diary_color":"#FF626A"})
+        cog=c.NativeTicketCog.__new__(c.NativeTicketCog)
+        cog.production=cog.public_enabled=True
+        cog.panel_lock=asyncio.Lock()
+        cog.live_branding=AsyncMock(return_value=config)
+        cog.public_panels={"raid-elder":(panel_channel("raid-elder"),123)}
+        cog.bot=Mock()
+        cog.views=[]
+        guild=NS(id=GUILD_ID,me=NS(id=42),icon=None)
+        embed=c.public_panel_embed("raid-elder",guild,config=config)
+        control=NS(custom_id="novus:ticket:v1:raid-elder",label="Apply for Raid Elder",style=c.discord.ButtonStyle.danger)
+        msg=NS(author=NS(id=42),webhook_id=None,embeds=[embed],components=[NS(children=[control])])
+        async def edit(**kwargs):
+            button=kwargs["view"].children[0]
+            self.assertEqual(button.custom_id,control.custom_id)
+            control.style=button.style
+            control.label=button.label
+        msg.edit=AsyncMock(side_effect=edit)
+        channel=NS(fetch_message=AsyncMock(return_value=msg),send=AsyncMock())
+        guild.fetch_channel=AsyncMock(return_value=channel)
+        self.assertEqual(await cog.refresh_bound_public_panels(guild),{"raid-elder":"verified"})
+        self.assertEqual(control.style,c.discord.ButtonStyle.success)
+        self.assertEqual(await cog.refresh_bound_public_panels(guild),{"raid-elder":"unchanged"})
+        msg.edit.assert_awaited_once()
+        channel.send.assert_not_awaited()
+        diary=c.PanelView(cog,"pvm-diary").children[0]
+        self.assertEqual(diary.label,"Apply for PvM Diary")
+        self.assertEqual(diary.style,c.discord.ButtonStyle.success)
+        self.assertIn("\n\n",c.PANEL_TEXT["pvm-diary"][1])
 
     async def test_application_removes_only_large_art_and_preserves_button(self):
         import asyncio
