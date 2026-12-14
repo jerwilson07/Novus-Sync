@@ -515,7 +515,10 @@ class PanelView(discord.ui.View):
     async def choose(self,interaction,kind):
         message_id=getattr(interaction.message,"id",None)
         if not self.cog.authorized(interaction,kind,message_id):
-            await interaction.response.send_message("This pilot is not available.",ephemeral=True)
+            if kind in RAIDS or kind in ("raid-elder","pvm-diary"):
+                await interaction.response.send_message("This option is reserved for full Novus members.",ephemeral=True)
+            else:
+                await interaction.response.send_message("This ticket option is unavailable.",ephemeral=True)
             return
         if TYPES[kind].fields:
             await interaction.response.send_modal(RequestModal(self.cog,kind,message_id,interaction.user.id))
