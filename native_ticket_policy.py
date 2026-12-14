@@ -257,8 +257,6 @@ def public_panel_authorized(kind,guild_id,channel_id,message_id,bindings,*,enabl
         return False
     if type(message_id) is not int or message_id<=0:
         return False
-    if (kind in RAIDS or kind=="raid-elder") and not (set(role_ids)&(set(STAFF_IDS)|{ROLE_IDS[name] for name in ("verified","clan friend","trial member","member")})):
-        return False
     if kind=="pvm-diary" and (ROLE_IDS["member"] not in role_ids or ROLE_IDS["clan friend"] in role_ids):
         return False
     return True
