@@ -23,6 +23,26 @@ class DetectionTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(classify(text))
 
+    def test_indirect_paid_gp_requests(self):
+        for text in ("anyone got some gp lying around for a price",
+                     "anybody have spare gold for a fee?",
+                     "someone got gp for a price?",
+                     "anyone have GP at a fair price?",
+                     "anyone got gp, name your price"):
+            with self.subTest(text=text):
+                match = classify(text)
+                self.assertEqual(match.action, "review")
+                self.assertEqual(match.pattern, "indirect_price_request")
+                self.assertEqual(classify(text, {"indirect_price_request": 12}).action, "review")
+        for text in ("anyone got spare gp for bingo?",
+                     "anyone got gp lying around?",
+                     "anyone lending GP for a fee?",
+                     "anyone got a tbow for a price?",
+                     "anyone got gp for a price jk",
+                     "I have some gp lying around"):
+            with self.subTest(text=text):
+                self.assertIsNone(classify(text))
+
     def test_ambiguous_and_bounded(self):
         self.assertEqual(classify("How much per mil?",{"rate_question":100}).action,"review")
         self.assertEqual(classify("Anyone selling GP?",{"direct_request":-100}).action,"review")

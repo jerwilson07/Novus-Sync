@@ -12,6 +12,12 @@ JOKE = r"\b(?:jk|joking|just kidding|sarcasm|/s)\b"
 DISCUSSION = r"\b(?:against (?:the )?rules|not allowed|don't (?:buy|sell)|do not (?:buy|sell)|got banned|get banned|rwt bans?|jagex rules|report(?:ed|ing)?|example of|said|asked)\b"
 DIRECT = re.compile(r"\b" + TRADE + r"\s+(?:some\s+|spare\s+|extra\s+|osrs\s+|your\s+|me\s+){0,3}" + GP + r"\b|\b" + GP + r"\s+(?:for sale|to sell|to buy)\b", re.I)
 OFFER = re.compile(r"\b(?:gp|gold)\b.{0,75}\b(?:willing to sell|want to sell|for sale|selling|to sell)\b", re.I)
+# Currency offered for a price, without explicit buy/sell verbs.
+INDIRECT_PRICE = re.compile(
+    r"\b(?:gp|gold|osrs gold)\b.{0,70}\b(?:for (?:a|the|right|good|fair|some) price|for (?:a|the) fee|for money|for cash|at (?:a|the|good|fair) price|what(?:'s| is) (?:your|the) price)\b"
+    r"|\b(?:gp|gold|osrs gold)\b.{0,50}\b(?:name your price|how much (?:do you want|would you charge)|what would you charge)\b",
+    re.I,
+)
 RATE = re.compile(r"\b(?:how much|price|rate)\b.{0,30}\b(?:per|a)\s+(?:mil(?:lion)?|m)\b", re.I)
 CURRENCY = re.compile(r"\b" + GP + r"\b", re.I)
 EXPLICIT = re.compile(r"\b" + TRADE + r"\b|\b(?:pay|offer|trade|swap|give)\b", re.I)
@@ -39,6 +45,7 @@ def classify(text, adjustments=None):
     if not msg or re.search(DISCUSSION, msg):
         return None
     direct = bool(DIRECT.search(msg) or OFFER.search(msg))
+    indirect = bool(INDIRECT_PRICE.search(msg))
     requested = bool(re.search(REQUEST, msg))
     cash = bool(re.search(CASH, msg))
     # Item purchases, services, bonds, loans and donations are not GP sales.
@@ -51,6 +58,8 @@ def classify(text, adjustments=None):
         pattern, base, reason = "cash_exchange", 98, "Real-money language paired with a currency transaction."
     elif direct and requested:
         pattern, base, reason = "direct_request", 95, "Direct request to buy or sell GP."
+    elif indirect and requested:
+        pattern, base, reason = "indirect_price_request", 85, "Request for GP in exchange for a price, without explicit buy/sell wording."
     elif direct:
         pattern, base, reason = "currency_trade", 72, "Currency trading language without a clear request."
     elif RATE.search(msg):
