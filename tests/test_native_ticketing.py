@@ -347,6 +347,18 @@ class RewardArchiveGateTests(unittest.IsolatedAsyncioTestCase):
             guild.fetch_channel.assert_not_awaited()
 
 class PublicArtworkTests(unittest.TestCase):
+    def test_support_panels_have_no_redundant_clan_thumbnail(self):
+        from types import SimpleNamespace as NS
+        from cogs.native_ticket_cog import public_panel_embed, SUPPORT_PANEL_ORDER
+        guild=NS(icon=NS(url="https://example.com/clan.png"))
+        for key in SUPPORT_PANEL_ORDER:
+            artwork="attachment://pvm-diary.png" if key=="pvm-diary" else None
+            embed=public_panel_embed(key,guild,artwork)
+            self.assertFalse(embed.thumbnail.url)
+            if key=="pvm-diary":
+                self.assertEqual(embed.image.url,artwork)
+        self.assertEqual(public_panel_embed("application",guild).thumbnail.url,guild.icon.url)
+
     def test_confirmed_diary_and_no_academy_art(self):
         from types import SimpleNamespace
         from cogs.native_ticket_cog import public_panel_embed,artwork_source_url,CONFIRMED_ARTWORK_MESSAGES,PUBLIC_ARTWORK_ENV

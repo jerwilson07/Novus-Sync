@@ -219,7 +219,7 @@ def public_panel_embed(panel,guild,artwork_url=None,config=None):
         embed.colour=discord.Colour(int(config.values[key][1:],16))
     symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
     embed.title="NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
-    if guild.icon:
+    if guild.icon and panel not in SUPPORT_PANEL_ORDER:
         embed.set_thumbnail(url=guild.icon.url)
     if panel in PUBLIC_ARTWORK_ENV:
         url=artwork_url or os.environ.get(PUBLIC_ARTWORK_ENV[panel],"")
@@ -950,8 +950,7 @@ class NativeTicketCog(commands.Cog):
                     current.title=desired.title
                     current.description=desired.description
                     current.colour=desired.colour
-                    if desired.thumbnail.url:
-                        current.set_thumbnail(url=desired.thumbnail.url)
+                    current.set_thumbnail(url=desired.thumbnail.url)
                     kwargs={}
                     if panel=="application":
                         current.set_image(url=None)
@@ -965,7 +964,8 @@ class NativeTicketCog(commands.Cog):
                     await message.edit(embed=current,allowed_mentions=NO_MENTIONS,**kwargs)
                     verified=await channel.fetch_message(message_id)
                     if (not matches(verified) or verified.embeds[0].title!=desired.title
-                            or verified.embeds[0].description!=desired.description or verified.embeds[0].colour!=desired.colour):
+                            or verified.embeds[0].description!=desired.description or verified.embeds[0].colour!=desired.colour
+                            or verified.embeds[0].thumbnail.url!=desired.thumbnail.url):
                         raise ValueError("Public panel refresh readback mismatch")
                     if refresh_application_button:
                         if not any(str(getattr(c,"emoji",""))=="📝" for row in verified.components for c in row.children
