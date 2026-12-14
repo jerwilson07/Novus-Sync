@@ -355,6 +355,9 @@ class RequestModal(discord.ui.Modal):
         await self.cog.create_ticket(interaction,self.kind,self.panel_message_id,answers)
 
 STANDARD_TITLES = frozenset(("NOVUS | The Standard", "✦ NOVUS | The Standard"))
+STANDARD_INTRO = ("Novus is a **PvM-first, social-second clan** built on high-quality gameplay, continuous improvement and mutual respect. We value skill, accountability and teamwork without ego or unnecessary drama.\n\n"
+    "Leave your ego at the door, respect your teammates and always strive to improve.\n\n"
+    "Explore our standards and membership pathways below.")
 ROSTER_TITLES = frozenset(("NOVUS | Leadership & Staff", "✦ NOVUS | Leadership & Staff"))
 STANDARD_LEGACY_CONTROLS = {"novus:standard:v1:"+k for k in ("requirements","trials","ranks","diary")}
 STANDARD_SELECT_ID = "novus:standard:v2:navigate"
@@ -1127,10 +1130,13 @@ class NativeTicketCog(commands.Cog):
                 message=await channel.send(embed=embed,view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
             if roster_id and message.id<=roster_id:
                 raise ValueError("Native Standard identity/order mismatch")
-            if controls(message)==STANDARD_LEGACY_CONTROLS:
-                await message.edit(view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
+            desired=message.embeds[0].copy()
+            desired.description=STANDARD_INTRO
+            desired.colour=discord.Colour(CYAN)
+            if controls(message)==STANDARD_LEGACY_CONTROLS or message.embeds[0].description!=STANDARD_INTRO or message.embeds[0].colour!=desired.colour:
+                await message.edit(embed=desired,view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
             fresh=await channel.fetch_message(message.id)
-            if not is_standard(fresh) or controls(fresh)!=expected:
+            if not is_standard(fresh) or controls(fresh)!=expected or fresh.embeds[0].description!=STANDARD_INTRO or fresh.embeds[0].colour!=desired.colour:
                 raise ValueError("Native Standard dropdown readback mismatch")
             self.standard_message_id=message.id
             logger.info("Native Standard verified message=%s",message.id)
