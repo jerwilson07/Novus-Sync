@@ -174,3 +174,23 @@ class StaffActionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(approve.style,discord.ButtonStyle.success)
         self.assertEqual(quarantine.label,"Quarantine")
         self.assertEqual(quarantine.style,discord.ButtonStyle.danger)
+
+
+class ReviewExampleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_example_is_inert(self):
+        from cogs.rwt_monitoring_cog import example_payload, EXAMPLE_FOOTER
+        embed,view = example_payload()
+        self.assertIn("Example",embed.title)
+        self.assertEqual(embed.footer.text,EXAMPLE_FOOTER)
+        self.assertEqual([b.label for b in view.children],["Approve Message","Quarantine","Inconclusive"])
+        self.assertTrue(all(b.disabled for b in view.children))
+        self.assertTrue(all(b.custom_id.startswith("rwt-example:") for b in view.children))
+
+    async def test_example_marker_persists_without_feedback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=str(Path(folder)/"test.sqlite")
+            store=Store(path)
+            self.assertFalse(store.example_posted())
+            store.record_example(123)
+            self.assertTrue(Store(path).example_posted())
+            self.assertEqual(store.adjustments(),{})
