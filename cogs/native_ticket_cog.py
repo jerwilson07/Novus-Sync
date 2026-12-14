@@ -6,6 +6,7 @@ review adapters have been verified. No MEE6 messages are impersonated.
 import asyncio
 import copy
 import io
+import json
 import hashlib
 import logging
 import os
@@ -29,6 +30,7 @@ from native_ticket_policy import (
     panel_options, reviewer_roles, channel_name, ticket_topic, parse_topic,
     validate_answers, intro_color, TRANSCRIPT_CHANNEL, primary_ticket_name, raid_guide_link,
     panel_for_kind, public_panel_authorized, opening_ping_roles,
+    LEGACY_ACADEMY_CHANNEL, SUPPORT_CHANNEL, SUPPORT_PANEL_ORDER,
 )
 from novus_logging import notice, start_logged_task, _dismiss_private, branded_title
 from native_ticket_store import TicketStore
@@ -659,6 +661,8 @@ class NativeTicketCog(commands.Cog):
             self.views.append(standard)
             for panel,(channel_id,message_id) in self.public_panels.items():
                 if channel_id!=panel_channel(panel):
+                    if panel in ("academy","raid-elder") and channel_id==LEGACY_ACADEMY_CHANNEL:
+                        continue  # Verified migration runs on_ready.
                     raise ValueError("Public panel binding has wrong destination")
                 view=PanelView(self,panel)
                 self.bot.add_view(view,message_id=message_id)
@@ -1336,6 +1340,119 @@ class NativeTicketCog(commands.Cog):
             await asyncio.to_thread(record)
             logger.info("Native community rules verified channel=%s message=%s",channel.id,message.id)
 
+    async def merge_support_hub_panels(self,guild):
+        """Recoverable ordered move of the four public support panels, not ticket channels."""
+        if not self.production or not self.public_enabled or not guild or guild.id!=GUILD_ID or not guild.chunked:
+            return
+        async with self.panel_lock:
+            order=SUPPORT_PANEL_ORDER
+            def receipt():
+                with self.store.transaction() as db:
+                    db.execute("CREATE TABLE IF NOT EXISTS native_support_merge_v1 (id INTEGER PRIMARY KEY CHECK(id=1), sources TEXT NOT NULL, anchor INTEGER NOT NULL, destinations TEXT, cleaned INTEGER NOT NULL DEFAULT 0)")
+                    return db.execute("SELECT sources,anchor,destinations,cleaned FROM native_support_merge_v1 WHERE id=1").fetchone()
+            saved=await asyncio.to_thread(receipt)
+            if saved and saved[3]:
+                return
+            if not saved and all(self.public_panels.get(p,(0,0))[0]==SUPPORT_CHANNEL for p in order):
+                return
+            if any(p not in self.public_panels for p in order):
+                raise ValueError("Incomplete support bindings; merge withheld")
+            channel=await guild.fetch_channel(SUPPORT_CHANNEL)
+            if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID:
+                raise ValueError("Support destination unavailable")
+            perms=channel.permissions_for(guild.me)
+            if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.attach_files and perms.read_message_history):
+                raise ValueError("Support destination permissions unavailable")
+            config=await self.live_branding()
+            art=await asyncio.to_thread(panel_artwork,"pvm-diary")
+            embeds={p:public_panel_embed(p,guild,"attachment://"+PANEL_ARTWORK[p][0] if p=="pvm-diary" else None,config) for p in order}
+            def matches(message,p):
+                return (message.author.id==guild.me.id and not message.webhook_id and len(message.embeds)==1
+                        and panel_title_matches(message.embeds[0].title,embeds[p].title,PANEL_TEXT[p][0])
+                        and {getattr(c,"custom_id",None) for row in message.components for c in row.children}=={f"novus:ticket:v1:{p}"})
+            async def source_message(p,source):
+                cid,mid=source
+                old_channel=channel if cid==channel.id else await guild.fetch_channel(cid)
+                if not isinstance(old_channel,discord.TextChannel) or old_channel.guild.id!=GUILD_ID:
+                    raise ValueError("Source channel identity mismatch")
+                message=await old_channel.fetch_message(mid)
+                if not matches(message,p):
+                    raise ValueError("Original support panel identity mismatch")
+                return message
+            if not saved:
+                sources={p:list(self.public_panels[p]) for p in order}
+                for p in order:
+                    if sources[p][0]!=(LEGACY_ACADEMY_CHANNEL if p in ("academy","raid-elder") else SUPPORT_CHANNEL):
+                        raise ValueError("Unexpected original support binding")
+                    await source_message(p,sources[p])
+                newest=[m async for m in channel.history(limit=1)]
+                anchor=newest[0].id if newest else 0
+                def plan():
+                    with self.store.transaction() as db:
+                        db.execute("INSERT INTO native_support_merge_v1 (id,sources,anchor) VALUES (1,?,?)",(json.dumps(sources),anchor))
+                await asyncio.to_thread(plan)
+                saved=(json.dumps(sources),anchor,None,0)
+            sources=json.loads(saved[0])
+            if set(sources)!=set(order):
+                raise ValueError("Support migration receipt invalid")
+            if saved[2]:
+                ids=json.loads(saved[2])
+            else:
+                originals={p:await source_message(p,sources[p]) for p in order}
+                later=[m async for m in channel.history(limit=None,after=discord.Object(id=saved[1]))]
+                ids=[]
+                for i,p in enumerate(order):
+                    found=[m for m in later if matches(m,p)]
+                    if len(found)>1:
+                        raise ValueError("Ambiguous support panel recovery")
+                    if found:
+                        message=found[0]
+                    else:
+                        if any(matches(m,q) for m in later for q in order[i+1:]):
+                            raise ValueError("Support panel recovery order mismatch")
+                        kwargs={"file":panel_artwork_file(p,art)} if p=="pvm-diary" else {}
+                        message=await channel.send(embed=embeds[p],view=PanelView(self,p),allowed_mentions=NO_MENTIONS,**kwargs)
+                    if ids and message.id<=ids[-1]:
+                        raise ValueError("Support panel order mismatch")
+                    fresh=await channel.fetch_message(message.id)
+                    if not matches(fresh,p) or fresh.embeds[0].description!=embeds[p].description or fresh.embeds[0].colour!=embeds[p].colour:
+                        raise ValueError("New support panel readback mismatch")
+                    if p=="pvm-diary":
+                        await verify_public_artwork(channel,message.id,p,art,lambda m:matches(m,p))
+                    if originals[p].pinned and not fresh.pinned:
+                        await fresh.pin(reason="Preserve pin during Support Hub consolidation")
+                        if not (await channel.fetch_message(message.id)).pinned:
+                            raise ValueError("Support panel pin verification failed")
+                    ids.append(message.id)
+                def activate():
+                    with self.store.transaction() as db:
+                        for p,mid in zip(order,ids):
+                            changed=db.execute("UPDATE native_ticket_public_panels_v1 SET channel_id=?,message_id=? WHERE panel=? AND channel_id=? AND message_id=?",(SUPPORT_CHANNEL,mid,p,*sources[p])).rowcount
+                            if changed!=1:
+                                raise ValueError("Support binding changed concurrently")
+                        db.execute("UPDATE native_support_merge_v1 SET destinations=? WHERE id=1",(json.dumps(ids),))
+                await asyncio.to_thread(activate)
+            if len(ids)!=len(order) or ids!=sorted(set(ids)):
+                raise ValueError("Invalid support panel destination order")
+            for p,mid in zip(order,ids):
+                if not matches(await channel.fetch_message(mid),p):
+                    raise ValueError("Saved support destination identity mismatch")
+                self.public_panels[p]=(SUPPORT_CHANNEL,mid)
+                view=PanelView(self,p)
+                self.bot.add_view(view,message_id=mid)
+                self.views.append(view)
+            for p in order:
+                try:
+                    old=await source_message(p,sources[p])
+                except discord.NotFound:
+                    continue
+                await old.delete()
+            def finish():
+                with self.store.transaction() as db:
+                    db.execute("UPDATE native_support_merge_v1 SET cleaned=1 WHERE id=1")
+            await asyncio.to_thread(finish)
+            logger.info("Support Hub merge verified channel=%s ordered_panels=%s",channel.id,list(zip(order,ids)))
+
     @commands.Cog.listener()
     async def on_member_update(self,before,after):
         if ({r.id for r in before.roles}&STAFF_IDS)!=({r.id for r in after.roles}&STAFF_IDS):
@@ -1361,6 +1478,10 @@ class NativeTicketCog(commands.Cog):
             await self.republish_join_novus_batch(self.bot.get_guild(GUILD_ID))
         except Exception:
             logger.exception("Native join batch withheld")
+        try:
+            await self.merge_support_hub_panels(self.bot.get_guild(GUILD_ID))
+        except Exception:
+            logger.exception("Support Hub merge withheld; preserving verified bindings")
         await self.refresh_bound_public_panels(self.bot.get_guild(GUILD_ID))
         try:
             await self.refresh_application_header_icons(self.bot.get_guild(GUILD_ID))
