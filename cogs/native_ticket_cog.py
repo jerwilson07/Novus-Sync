@@ -405,6 +405,7 @@ class StandardInfoView(discord.ui.View):
                 "\n"
                 "Use `!trial` for additional information."
             ))
+            filename="reqs.png"
         elif kind=="trials":
             embed=discord.Embed(title="NOVUS | Trial Membership Pathways",color=CYAN,
                 description="Applicants may satisfy entry requirements by completing **one** of the following pathways:")
