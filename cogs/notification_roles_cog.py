@@ -5,18 +5,20 @@ import uuid
 import discord
 from discord.ext import commands
 from novus_emojis import emoji_parts
+from novus_brand_palette import BLUE
+from novus_channels import CREATE_LFG_CHANNEL, LEGACY_ASSIGN_ROLES_CHANNEL, EVENTS_CHANNEL_ID
 from novus_roles import GUILD_ID, ROLE_IDS, STAFF_IDS
 from cogs import event_subscriptions_cog as defaults
 
 log = logging.getLogger(__name__)
-LEGACY_CHANNEL = 1532961221698129990
-LFG = 1532828125048733777
+LEGACY_CHANNEL = LEGACY_ASSIGN_ROLES_CHANNEL
+LFG = CREATE_LFG_CHANNEL
 CHANNEL = LFG
 LFG_POLICY_MESSAGE = 1577131968452100147
 VERIFIED_LFG_NOTIFICATION_MESSAGE = 1581928282176094249
 LFG_POLICY_COPY = "**All PvM is split by default.**\n\nFFA requires unanimous agreement before the activity begins, including Ironmen.\n\nThe requesting player must retain proof of agreement."
-EVENTS = 1541481139204784208
-CYAN = 0x00A8E1
+EVENTS = EVENTS_CHANNEL_ID
+CYAN = BLUE
 ACCESS = frozenset({ROLE_IDS[n] for n in ("verified","clan friend","member","trial member")} | STAFF_IDS)
 # Label, role ID, emoji name, emoji ID (export 2026-12-13).
 GROUPS = {
@@ -153,7 +155,7 @@ class PublicView(discord.ui.View):
 
     async def open(self,i):
         if i.guild_id != GUILD_ID or i.channel_id != self.cog.active_channel:
-            return await i.response.send_message("Use <#1532828125048733777> to manage notifications.",ephemeral=True)
+            return await i.response.send_message(f"Use <#{LFG}> to manage notifications.",ephemeral=True)
         try:
             fresh=await i.guild.fetch_member(i.user.id)
             if not allowed(fresh):
@@ -286,7 +288,7 @@ class NotificationPanel(discord.ui.LayoutView):
 
     async def open(self,i):
         if not self.valid(i):
-            return await i.response.send_message("Use <#1532828125048733777> to manage notifications.",ephemeral=True)
+            return await i.response.send_message(f"Use <#{LFG}> to manage notifications.",ephemeral=True)
         await i.response.defer(ephemeral=True,thinking=True)
         try:
             member=await i.guild.fetch_member(i.user.id)

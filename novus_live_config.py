@@ -10,6 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 from types import MappingProxyType
 from contextlib import closing
+from novus_brand_palette import BLUE, CHAMPAGNE, DIARY_RED, hex_color
 
 
 class ConfigError(ValueError):
@@ -21,9 +22,9 @@ class ConfigConflict(ConfigError):
 
 
 DEFAULTS = MappingProxyType({
-    "branding.general_color": "#00A8E1",
-    "branding.diary_color": "#FF626A",
-    "branding.admin_color": "#D2AA7A",
+    "branding.general_color": hex_color(BLUE),
+    "branding.diary_color": hex_color(DIARY_RED),
+    "branding.admin_color": hex_color(CHAMPAGNE),
 })
 
 

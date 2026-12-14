@@ -22,6 +22,8 @@ from discord.ext import commands, tasks
 
 from native_ticket_policy import CYAN, MEMBERSHIP_COMPLETE_PROMPT, format_membership_requirements, format_membership_trial_pathways
 from novus_emojis import EMOJIS
+from novus_brand_palette import CHAMPAGNE
+from novus_channels import TRANSCRIPT_CHANNEL, WELCOME_CHANNELS, AREA51_CHANNEL
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress, rpp_complete
@@ -32,7 +34,6 @@ logger = logging.getLogger("WOMBot")
 GUILD = GUILD_ID
 CATEGORY = APPLICATION_CATEGORY_ID
 TEST_CHANNEL = 1575015372502081546
-TRANSCRIPT_CHANNEL = 1533185114593427627
 NATIVE_TICKET_BACKFILL = 1577846685076422768
 STAFF = STAFF_IDS
 TRIAL_REFERENCE = (
@@ -278,9 +279,9 @@ def compact_trial_grant_notice(content, guild=None):
     if pathway not in ("rpp","kc","raidtrial"):
         return content
     guidance={
-        "rpp":"Track your progress in <#1544747251983843349> or use `/rpp`.",
-        "kc":"Track your progress in <#1544747251983843349>.",
-        "raidtrial":"Track your progress in <#1544747251983843349> or use `/vouches`.",
+        "rpp":f"Track your progress in <#{TRIAL_HUB_ID}> or use `/rpp`.",
+        "kc":f"Track your progress in <#{TRIAL_HUB_ID}>.",
+        "raidtrial":f"Track your progress in <#{TRIAL_HUB_ID}> or use `/vouches`.",
     }[pathway]
     setup="**RuneLite Setup:** Install `Wise Old Man` and `RuneProfile` from the Plugin Hub to track your KC and Combat Achievements."
     if pathway=="rpp":
@@ -558,7 +559,7 @@ def approval_welcome_embed(body, applicant_id, *, test=False):
     description = description.replace("**Rank:** Squire", f"**Rank:** {EMOJIS['squire']} Squire")
     if description.startswith("## Trial Membership Granted"):
         description = description.replace("\n\nTrack your progress", "\n\n### Next Steps\nTrack your progress", 1)
-    return content, discord.Embed(description=description, color=0xD2AA7A)
+    return content, discord.Embed(description=description, color=CHAMPAGNE)
 
 
 def approval_welcome_matches(message, content, embed):
@@ -585,7 +586,7 @@ def welcome_text(guild,*,trial=False):
         "support-hub", "pb-leaderboard", "tob-guide", "toa-guide", "tfa-guide",
     )
     tokens = {}
-    channel_ids = {"join-novus": 1537889319220551753, "support-hub": 1533481323883401216, "tob-guide": 1545859377586511964, "toa-guide": 1548732915196764261, "tfa-guide": 1562300923823263764, "create-lfg": 1532828125048733777, "pb-leaderboard": 1568280192936443934}
+    channel_ids = WELCOME_CHANNELS
     for name in channel_names:
         tokens[name.replace("-", "_")] = f"<#{channel_ids[name]}>"
     emoji_aliases = {
@@ -2172,7 +2173,7 @@ class ApplicationCog(commands.Cog):
 
     async def preview_approval_embeds(self):
         # Explicit staff request: Area 51 only. No real applicant or approval writes.
-        channel = self.bot.get_channel(1580675660811206837)
+        channel = self.bot.get_channel(AREA51_CHANNEL)
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD:
             return
         if channel.permissions_for(channel.guild.default_role).view_channel:
