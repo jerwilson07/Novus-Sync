@@ -25,6 +25,49 @@ def read_links():
         alts=db.execute("SELECT discord_id,rsn,wom_id FROM alt_links WHERE guild_id=?",(GUILD_ID,)).fetchall()
         return primary,alts
 
+
+
+async def verified_external_trial_profiles(bot,guild,group,primary):
+    """Bounded read-only WOM lookup; never use an unverified client report as identity."""
+    from common import sanitize_rsn,WOM_API_KEY
+    from urllib.parse import quote
+    from novus_roles import ROLE_IDS
+    import re
+    roster={entry["player"]["id"] for entry in group["memberships"]}
+    candidates=[]
+    for did,rsn,wid in primary:
+        member=guild.get_member(did)
+        if member is None or member.bot or type(wid) is not int or wid<=0 or wid in roster:
+            continue
+        roles={r.id for r in member.roles}
+        if (not {ROLE_IDS["trial member"],ROLE_IDS["verified"]}<=roles
+                or roles & {ROLE_IDS["member"],ROLE_IDS["clan friend"]}):
+            continue
+        if isinstance(rsn,str) and re.fullmatch(r"[A-Za-z0-9 _-]{1,12}",rsn) and sanitize_rsn(rsn):
+            candidates.append((did,rsn,wid))
+    if len(candidates)>32:
+        raise ValueError("External trial profile coverage exceeds safe bound")
+    headers={"User-Agent":"NovusRoleSync/1.0"}
+    if WOM_API_KEY:
+        headers["x-api-key"]=WOM_API_KEY
+    sem=asyncio.Semaphore(3)
+    async def verify(did,rsn,wid):
+        async with sem:
+            async with bot.http_session.get("https://api.wiseoldman.net/v2/players/"+quote(sanitize_rsn(rsn),safe=""),
+                    headers=headers,timeout=8,allow_redirects=False) as response:
+                if response.status==404:
+                    return None
+                if response.status!=200:
+                    raise ValueError("External trial WOM unavailable")
+                data=await response.json()
+                name=data.get("username")
+                if (data.get("id")!=wid or not isinstance(name,str)
+                        or sanitize_rsn(name).casefold()!=sanitize_rsn(rsn).casefold()):
+                    return None
+                return {"discord_id":did,"wom_id":wid,"rsn":name}
+    rows=await asyncio.wait_for(asyncio.gather(*(verify(*row) for row in candidates)),timeout=20)
+    return [row for row in rows if row is not None]
+
 class RankingRegistryCog(commands.Cog):
     def __init__(self,bot,token,port,*,contributions_enabled=False):
         self.bot=bot
@@ -105,6 +148,10 @@ class RankingRegistryCog(commands.Cog):
                 group,status=await tasks.get_wom_group(GROUP_ID)
                 if status!=200:
                     raise ValueError("WOM unavailable")
+                external=[]
+                if os.environ.get("CP_EXTERNAL_TRIALS_ENABLED")=="true":
+                    primary,alts=await asyncio.to_thread(read_links)
+                    external=await verified_external_trial_profiles(self.bot,guild,group,primary)
                 if os.environ.get("CP_RANK_EVIDENCE_ENABLED")=="true" and not isinstance(self,MembershipHTTPSCog):
                     # Opt-in private listener only. Do not disclose ranks/tenure
                     # through the membership-only HTTPS or Dink endpoint.
@@ -117,7 +164,7 @@ class RankingRegistryCog(commands.Cog):
                         alts=db.execute("SELECT discord_id,rsn,wom_id FROM alt_links WHERE guild_id=?",(GUILD_ID,)).fetchall()
                         if db.execute("SELECT group_id FROM guild_configs WHERE guild_id=?",(GUILD_ID,)).fetchone()!=(GROUP_ID,):
                             raise ValueError("Wrong configured WOM group")
-                        snapshot=build_contributions_snapshot(group,primary,alts,guild)
+                        snapshot=build_contributions_snapshot(group,primary,alts,guild,external_trial_profiles=external)
                         snapshot["rank_evidence"]=build_rank_evidence(snapshot,guild,group,tasks,db.cursor())
                         self.contributions_cached=snapshot
                 else:
