@@ -29,7 +29,7 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
-IMMEDIATE_REFRESH_KEY="2026-12-08-noon-refresh-v1"
+IMMEDIATE_REFRESH_KEY="2026-12-14-rpp-11-ca-refresh-v1"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
 
@@ -557,7 +557,7 @@ class TrialProgressCog(commands.Cog):
                 elif not immediate_refresh and not daily_refresh_due(now,refreshed,existing.id if existing else None):
                     return True
             replace=None
-            if existing and scheduled_replacement(scheduled,force,delivered,existing.id):
+            if existing and not immediate_refresh and scheduled_replacement(scheduled,force,delivered,existing.id):
                 replace=existing
                 existing=None
             roles=[guild.get_role(r) for r in (COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID)]
