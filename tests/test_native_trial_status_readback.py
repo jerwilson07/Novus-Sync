@@ -14,7 +14,12 @@ class NativeTrialStatusTests(unittest.TestCase):
         desired=active_trial_card(staff,{"pathway":"raidtrial"})
         native_card=cog.applicant_card(native,desired,submitted=True)
         legacy_card=applicant_status_embed(desired,submitted=True)
-        self.assertNotEqual(public_status_key(native_card),public_status_key(legacy_card))
+        # Both renderers now intentionally use the same Novus blue.
+        self.assertEqual(native_card.color.value,0x00A8E1)
+        self.assertEqual(public_status_key(native_card),public_status_key(legacy_card))
+        pending=discord.Embed(title="Private",description="**Applicant:** <@123>")
+        self.assertNotEqual(public_status_key(cog.applicant_card(native,pending)),
+                            public_status_key(cog.applicant_card(legacy,pending)))
         self.assertEqual(public_status_key(cog.applicant_card(native,desired,submitted=True)),
                          public_status_key(discord.Embed.from_dict(native_card.to_dict())))
         self.assertEqual(public_status_key(cog.applicant_card(legacy,desired,submitted=True)),
