@@ -5074,7 +5074,7 @@ class TasksCog(commands.Cog):
                 upcoming_days=1
             )
         )
-        upcoming_promotions = promotion_audit["upcoming"]
+        upcoming_promotions = promotion_audit.get("upcoming", [])
         due_today_promotions = (
             promotion_audit[
                 "due_today"
@@ -6218,7 +6218,7 @@ class TasksCog(commands.Cog):
                 upcoming_days=1
             )
         )
-        upcoming_promotions = promotion_audit["upcoming"]
+        upcoming_promotions = promotion_audit.get("upcoming", [])
         due_today_promotions = (
             promotion_audit[
                 "due_today"
