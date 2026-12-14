@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 import discord
 from cogs.native_ticket_cog import (StandardInfoView, STANDARD_OPTIONS, STANDARD_SELECT_ID,
-    STANDARD_LEGACY_CONTROLS, NativeTicketCog, GUILD_ID)
+    STANDARD_LEGACY_CONTROLS, STANDARD_INTRO, CYAN, NativeTicketCog, GUILD_ID)
 
 
 class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
@@ -36,6 +36,7 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         async def edit(**kwargs):
             self.assertEqual(kwargs["allowed_mentions"].to_dict(),{"parse":[]})
             message.components=rows([kwargs["view"].children[0].custom_id])
+            message.embeds=[kwargs["embed"]] if "embed" in kwargs else message.embeds
         message.edit=AsyncMock(side_effect=edit)
         async def history(**kwargs):
             yield message
@@ -49,7 +50,10 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         message.edit.assert_awaited_once()
         channel.send.assert_not_awaited()
         self.assertEqual(cog.standard_message_id,200)
-        self.assertEqual(message.embeds[0].description,"Original text")
+        self.assertEqual(message.embeds[0].description,STANDARD_INTRO)
+        self.assertIn("**Home World:** 346",STANDARD_INTRO)
+        self.assertIn("PvM-first, social-second",STANDARD_INTRO)
+        self.assertEqual(message.embeds[0].colour.value,CYAN)
 
     async def test_missing_roster_does_not_create_replacement(self):
         async def history(**kwargs):
