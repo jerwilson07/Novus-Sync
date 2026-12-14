@@ -38,7 +38,7 @@ class TrialKCEligibilityTests(unittest.TestCase):
         self.assertEqual(fields[0][0],"Raid KC - 38")
         self.assertNotIn("total",fields[0][1])
         self.assertIn("Medium Tier CA - 274 points",fields[2][1])
-        self.assertIn("Required CAs: **0/8**",fields[2][1])
+        self.assertIn("Required CAs: **0/11**",fields[2][1])
         self.assertIn(check()+" Expert ToA: 36/10",fields[1][1])
         self.assertIn(STATUS_X+" Yama: 1/10",fields[1][1])
         self.assertIn(check()+" Corrupted Gauntlet: 7/5",fields[1][1])
