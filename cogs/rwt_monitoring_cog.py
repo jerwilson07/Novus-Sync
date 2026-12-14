@@ -12,6 +12,7 @@ from rwt_detection import classify
 
 log = logging.getLogger("WOMBot")
 TITLE = "🟡 Novus | RWT Review"
+AREA51_CHANNEL_ID = 1580675660811206837
 NONE = discord.AllowedMentions.none()
 DECISIONS = {"confirm": "Confirmed violation", "dismiss": "False positive", "unclear": "Inconclusive"}
 
@@ -80,6 +81,11 @@ class Store:
         with closing(self.connect()) as db, db:
             db.execute("UPDATE rwt_incidents SET restore_state=? WHERE id=?", (state,message_id,))
 
+def test_channel_enabled(channel, enabled):
+    return (enabled and isinstance(channel, discord.TextChannel)
+            and channel.guild.id == GUILD_ID and channel.id == AREA51_CHANNEL_ID)
+
+
 def public_channel(channel):
     # Only the canonical Community category; private threads are never scanned.
     if isinstance(channel, discord.Thread):
@@ -119,6 +125,7 @@ def embed_for(row):
     # Escape formatting and mentions; original text is retained in SQLite.
     body = discord.utils.escape_mentions(discord.utils.escape_markdown(row["content"]))
     embed.add_field(name="Message",value=body[:1000] or "(empty)",inline=False)
+    embed.add_field(name="Original Message",value=f'[Jump to message](https://discord.com/channels/{GUILD_ID}/{row["channel_id"]}/{row["id"]})' + (" (deleted; evidence above)" if row["removed"] else ""),inline=False)
     embed.add_field(name="Reason",value=row["reason"],inline=False)
     embed.add_field(name="Detection score",value=str(row["score"]),inline=True)
     embed.add_field(name="Status",value=status + (" · Quarantined" if row["removed"] else " · Not removed"),inline=False)
@@ -163,6 +170,7 @@ class RWTMonitoring(commands.Cog):
         self.store = Store()
         self.lock = asyncio.Lock()
         self.enabled = os.getenv("NOVUS_RWT_ENABLED","true").lower() == "true"
+        self.test_enabled = os.getenv("NOVUS_RWT_AREA51_TEST","false").lower() == "true"
         # Start in review-only unless live quarantine is explicitly enabled.
         self.quarantine = os.getenv("NOVUS_RWT_QUARANTINE","false").lower() == "true"
 
@@ -186,7 +194,13 @@ class RWTMonitoring(commands.Cog):
     async def inspect(self, message):
         if not self.enabled or not message.guild or message.author.bot or message.webhook_id:
             return
-        if not public_channel(message.channel) or not isinstance(message.author,discord.Member):
+        if not isinstance(message.author,discord.Member):
+            return
+        if test_channel_enabled(message.channel,self.test_enabled):
+            if any(r.id in STAFF_IDS for r in message.author.roles):
+                await self.test_message(message)
+            return
+        if not public_channel(message.channel):
             return
         # Do not retain or log ordinary chat.
         match = classify(message.content,self.store.adjustments())
@@ -223,6 +237,32 @@ class RWTMonitoring(commands.Cog):
                     await alert.edit(embed=embed_for(row),view=view_for(row),allowed_mentions=NONE)
                 except discord.HTTPException:
                     log.warning("RWT alert status refresh failed for message ID %s",message.id)
+
+    async def test_message(self, message):
+        # No incidents, deletion, mod-chat alerts or learning updates in test mode.
+        match = classify(message.content,self.store.adjustments())
+        action = match.action if match else "ignore"
+        score = match.score if match else 0
+        labels = {"ignore":"Not flagged","review":"Flagged for review","quarantine":"Would quarantine"}
+        color = {"ignore":0x248046,"review":0xF0B232,"quarantine":0xED4245}[action]
+        embed = discord.Embed(title="RWT Test", description=labels[action], color=color)
+        if match:
+            embed.add_field(name="Score",value=str(score))
+            embed.add_field(name="Reason",value=match.reason,inline=False)
+        embed.add_field(name="Original Message",value=f"[Jump to message]({message.jump_url})",inline=False)
+        embed.set_footer(text="Simulation only · No learning or deletion")
+        if action != "ignore":
+            channel = private_staff_channel(message.guild)
+            if channel:
+                try:
+                    await channel.send(embed=embed,allowed_mentions=NONE)
+                except discord.HTTPException:
+                    log.warning("RWT Area 51 test alert delivery failed")
+        try:
+            await message.reply(embed=embed,mention_author=False,allowed_mentions=NONE)
+            log.info("RWT Area 51 test: message_id=%s action=%s score=%s",message.id,action,score)
+        except discord.HTTPException:
+            log.warning("RWT Area 51 test response failed")
 
     async def review(self, interaction, message_id, decision):
         if (not interaction.guild or interaction.guild.id != GUILD_ID

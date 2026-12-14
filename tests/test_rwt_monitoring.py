@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 import discord
 from types import SimpleNamespace
 from rwt_detection import classify
-from cogs.rwt_monitoring_cog import Store, public_channel
+from cogs.rwt_monitoring_cog import Store, public_channel, test_channel_enabled, AREA51_CHANNEL_ID
 from novus_roles import COMMUNITY_CATEGORY_ID, GUILD_ID, MOD_CHAT_ID
 
 class DetectionTests(unittest.TestCase):
@@ -73,3 +73,10 @@ class CommunityScopeTests(unittest.TestCase):
         for kind in (discord.ForumChannel, discord.VoiceChannel, discord.StageChannel):
             self.assertTrue(public_channel(self.channel(kind=kind)))
             self.assertFalse(public_channel(self.channel(category=999,kind=kind)))
+
+    def test_area51_opt_in(self):
+        test = self.channel(category=999, channel_id=AREA51_CHANNEL_ID)
+        self.assertTrue(test_channel_enabled(test,True))
+        self.assertFalse(test_channel_enabled(test,False))
+        self.assertFalse(test_channel_enabled(self.channel(),True))
+        self.assertFalse(test_channel_enabled(self.channel(channel_id=AREA51_CHANNEL_ID,guild_id=999),True))
