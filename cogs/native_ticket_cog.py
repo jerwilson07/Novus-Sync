@@ -41,6 +41,13 @@ REOPEN_KINDS=frozenset(GENERAL_OPTIONS)|frozenset(RAIDS)
 PILOT_KINDS=frozenset(TYPES)
 NO_MENTIONS=discord.AllowedMentions.none()
 
+def panel_title_matches(title,*expected):
+    """Match semantic titles across known decorative prefix revisions."""
+    def normalize(value):
+        return (value or "").strip().lstrip("✦✧◆◇★☆ ").strip().casefold()
+    return bool(title) and normalize(title) in {normalize(value) for value in expected}
+
+
 def is_staff(member):
     return isinstance(member,discord.Member) and bool({r.id for r in member.roles}&STAFF_IDS)
 
@@ -723,7 +730,7 @@ class NativeTicketCog(commands.Cog):
         if not message_id:
             return
         message=await channel.fetch_message(message_id)
-        if message.author.id!=guild.me.id or not any(e.title==PANEL_TEXT["academy"][0] for e in message.embeds):
+        if message.author.id!=guild.me.id or not any(panel_title_matches(e.title,PANEL_TEXT["academy"][0]) for e in message.embeds):
             raise ValueError("Academy pilot panel identity mismatch")
         menus=[c for row in message.components for c in row.children
                if getattr(c,"custom_id",None)=="novus:ticket:v1:academy"]
@@ -778,13 +785,13 @@ class NativeTicketCog(commands.Cog):
             if TYPES[kind].emoji:
                 old_title="NOVUS | "+TYPES[kind].label
                 async for msg in channel.history(limit=30,oldest_first=True):
-                    if msg.author.id!=guild.me.id or not any(e.title in (old_title,intro_title(kind)) for e in msg.embeds):
+                    if msg.author.id!=guild.me.id or not any(panel_title_matches(e.title,old_title,intro_title(kind)) for e in msg.embeds):
                         continue
                     if not any(getattr(c,"custom_id",None)=="novus:ticket:v1:archive" for row in msg.components for c in row.children):
                         continue
                     embeds=[e.copy() for e in msg.embeds]
                     for embed in embeds:
-                        if embed.title in (old_title,intro_title(kind)):
+                        if panel_title_matches(embed.title,old_title,intro_title(kind)):
                             embed.title=intro_title(kind)
                             guide=raid_guide_link(kind)
                             if guide and not any(f.name=="Resources" for f in embed.fields):
@@ -968,11 +975,11 @@ class NativeTicketCog(commands.Cog):
                     continue
                 if not any(getattr(c,"custom_id",None)=="novus:ticket:v1:archive" for row in msg.components for c in row.children):
                     continue
-                if not any(e.title==old_title for e in msg.embeds):
+                if not any(panel_title_matches(e.title,old_title) for e in msg.embeds):
                     continue
                 embeds=[e.copy() for e in msg.embeds]
                 for embed in embeds:
-                    if embed.title==old_title:
+                    if panel_title_matches(embed.title,old_title):
                         embed.title=intro_title("application")
                 await msg.edit(embeds=embeds,allowed_mentions=NO_MENTIONS)
                 fresh=await channel.fetch_message(msg.id)
@@ -998,7 +1005,7 @@ class NativeTicketCog(commands.Cog):
                 labels=[str(getattr(c,"label",None) or getattr(c,"placeholder",None) or "")[:80]
                         for row in message.components for c in row.children]
                 titles=[str(e.title or "")[:120] for e in message.embeds]
-                if labels or any(title in ROSTER_TITLES for title in titles):
+                if labels or any(panel_title_matches(title,*ROSTER_TITLES) for title in titles):
                     logger.info("Legacy panel inventory channel=%s message=%s author=%s webhook=%s titles=%r controls=%r pinned=%s",
                         channel.id,message.id,message.author.id,message.webhook_id,titles,labels,message.pinned)
 
@@ -1013,7 +1020,7 @@ class NativeTicketCog(commands.Cog):
                     return
                 matches=[m async for m in channel.history(limit=100)
                          if m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
-                         and m.embeds[0].title in ROSTER_TITLES and not m.components]
+                         and panel_title_matches(m.embeds[0].title,*ROSTER_TITLES) and not m.components]
                 if len(matches)>1:
                     raise ValueError("Ambiguous native staff roster")
                 message=matches[0] if matches else None
@@ -1042,7 +1049,7 @@ class NativeTicketCog(commands.Cog):
                 else:
                     legacy=await channel.fetch_message(1579064152150773792)
                     if (legacy.author.id!=1565513296889516072 or legacy.webhook_id
-                            or len(legacy.embeds)!=1 or legacy.embeds[0].title!="NOVUS | Leadership & Staff"
+                            or len(legacy.embeds)!=1 or not panel_title_matches(legacy.embeds[0].title,"NOVUS | Leadership & Staff")
                             or legacy.components):
                         raise ValueError("Original roster identity mismatch")
                     embed=discord.Embed(title="NOVUS | Leadership & Staff",description=description,color=CYAN)
@@ -1066,7 +1073,7 @@ class NativeTicketCog(commands.Cog):
                 return {getattr(c,"custom_id",None) for row in m.components for c in row.children}
             def is_standard(m):
                 return (m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
-                        and m.embeds[0].title in STANDARD_TITLES and controls(m) in (expected,STANDARD_LEGACY_CONTROLS))
+                        and panel_title_matches(m.embeds[0].title,*STANDARD_TITLES) and controls(m) in (expected,STANDARD_LEGACY_CONTROLS))
             found=[m async for m in channel.history(limit=100) if is_standard(m)]
             if len(found)>1:
                 raise ValueError("Ambiguous native Standard")
@@ -1085,7 +1092,7 @@ class NativeTicketCog(commands.Cog):
                 legacy=await channel.fetch_message(1579064194316247196)
                 labels=[getattr(c,"label",None) for row in legacy.components for c in row.children]
                 if (legacy.author.id!=1565513296889516072 or legacy.webhook_id
-                        or len(legacy.embeds)!=1 or legacy.embeds[0].title!="NOVUS | The Standard"
+                        or len(legacy.embeds)!=1 or not panel_title_matches(legacy.embeds[0].title,"NOVUS | The Standard")
                         or labels!=["Requirements","Trial Pathways","Clan Ranks","PvM Diary"]):
                     raise ValueError("Original Standard identity mismatch")
                 for filename in ("reqs.png","rpp.png","pvm-diary.png"):
@@ -1118,7 +1125,7 @@ class NativeTicketCog(commands.Cog):
             embed=public_panel_embed("application",guild,config=await self.live_branding())
             def matches(message):
                 return (message.author.id==guild.me.id and not message.webhook_id
-                        and len(message.embeds)==1 and message.embeds[0].title==embed.title
+                        and len(message.embeds)==1 and panel_title_matches(message.embeds[0].title,embed.title)
                         and {getattr(c,"custom_id",None) for row in message.components for c in row.children}
                         =={"novus:ticket:v1:application"})
             if bound[1]>standard_id:
@@ -1182,7 +1189,7 @@ class NativeTicketCog(commands.Cog):
             def matches(message,index):
                 title,controls=expected[index]
                 return (message.author.id==guild.me.id and not message.webhook_id and not message.pinned
-                        and len(message.embeds)==1 and message.embeds[0].title==title
+                        and len(message.embeds)==1 and panel_title_matches(message.embeds[0].title,title)
                         and ({getattr(c,"custom_id",None) for row in message.components for c in row.children}==controls
                              or (index==1 and {getattr(c,"custom_id",None) for row in message.components for c in row.children}=={STANDARD_SELECT_ID})))
             def receipt():
@@ -1306,7 +1313,7 @@ class NativeTicketCog(commands.Cog):
             saved=await asyncio.to_thread(receipt)
             def matches(m):
                 return (m.author.id==guild.me.id and not m.webhook_id and len(m.embeds)==1
-                        and m.embeds[0].title in (title,"NOVUS | Community Rules")
+                        and panel_title_matches(m.embeds[0].title,title,"NOVUS | Community Rules")
                         and not m.components and not m.attachments)
             if saved:
                 message=await channel.fetch_message(saved[0])
@@ -1432,7 +1439,7 @@ class NativeTicketCog(commands.Cog):
                         continue
                     # Recover an exact bot-owned opening after a crash before DB save.
                     matches=[msg async for msg in channel.history(limit=100) if msg.author.id==guild.me.id and
-                        any(e.title==PANEL_TEXT[panel][0] for e in msg.embeds) and
+                        any(panel_title_matches(e.title,PANEL_TEXT[panel][0]) for e in msg.embeds) and
                         any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" for row in msg.components for c in row.children)]
                     if len(matches)>1:
                         raise ValueError("Ambiguous pilot panel; manual reconciliation required")
@@ -1585,7 +1592,7 @@ class NativeTicketCog(commands.Cog):
                 for panel,(channel,embed,artwork_bytes) in targets.items():
                     def matches(message):
                         return (message.author.id==guild.me.id and not message.webhook_id
-                            and any(e.title==embed.title for e in message.embeds)
+                            and any(panel_title_matches(e.title,embed.title) for e in message.embeds)
                             and any(getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}" for row in message.components for c in row.children))
                     view=PanelView(self,panel)
                     existing=self.public_panels.get(panel)
