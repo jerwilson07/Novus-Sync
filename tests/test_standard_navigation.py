@@ -120,11 +120,35 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
                 "Use `!trial` for additional information."
         ))
         self.assertLessEqual(len(description),4096)
-        self.assertNotIn("file",interaction.followup.send.call_args.kwargs)
+        self.assertIn("file",interaction.followup.send.call_args.kwargs)
+        self.assertEqual(interaction.followup.send.call_args.kwargs["embed"].image.url,"attachment://reqs.png")
         self.assertEqual(application_membership_requirements(interaction.guild).removesuffix("\n\u200b"),format_membership_requirements(interaction.guild))
         self.assertIn("Infernal Cape or Dizana's Quiver",description)
         self.assertIn("Use `!trial`",description)
         interaction.response.send_message.assert_not_awaited()
+
+    async def test_all_standard_artwork_is_validated_and_invalid_art_is_withheld(self):
+        from unittest.mock import patch
+        from cogs.native_ticket_cog import panel_channel
+        bot=NS(user=NS(id=42))
+        cog=NS(public_enabled=True,standard_message_id=123,bot=bot,public_panels={})
+        for kind,key,filename in (("requirements","application","reqs.png"),("trials","trials","rpp.png"),("diary","pvm-diary","pvm-diary.png")):
+            for valid in (True,False):
+                interaction=NS(guild_id=GUILD_ID,channel_id=panel_channel("application"),guild=NS(emojis=[]),message=NS(id=123,author=bot.user),response=NS(edit_message=AsyncMock()),followup=NS(send=AsyncMock()))
+                with patch("cogs.native_ticket_cog.panel_artwork",return_value=b"image",side_effect=None if valid else ValueError("mismatch")) as load, patch("cogs.native_ticket_cog.discord.File",return_value=object()) as upload:
+                    await StandardInfoView(cog).show_info(interaction,kind)
+                load.assert_called_once_with(key)
+                interaction.response.edit_message.assert_awaited_once()
+                interaction.followup.send.assert_awaited_once()
+                kwargs=interaction.followup.send.call_args.kwargs
+                self.assertTrue(kwargs["ephemeral"])
+                if valid:
+                    self.assertIn("file",kwargs)
+                    self.assertEqual(kwargs["embed"].image.url,"attachment://"+filename)
+                    self.assertEqual(upload.call_args.kwargs["filename"],filename)
+                else:
+                    self.assertNotIn("file",kwargs)
+                    upload.assert_not_called()
 
     async def test_requirement_icons_and_spacing(self):
         from native_ticket_policy import format_membership_requirements, RAID_ICONS
