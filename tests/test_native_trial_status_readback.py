@@ -7,6 +7,7 @@ from cogs.application_cog import ApplicationCog, active_trial_card, applicant_st
 class NativeTrialStatusTests(unittest.TestCase):
     def test_trial_readback_uses_channel_aware_renderer(self):
         cog=object.__new__(ApplicationCog)
+        cog.bot=SimpleNamespace(user=SimpleNamespace(display_avatar=SimpleNamespace(url="https://example.com/novus.png")))
         native=SimpleNamespace(topic="novus-native-ticket:application",guild=SimpleNamespace(icon=None))
         legacy=SimpleNamespace(topic=None,guild=SimpleNamespace(icon=None))
         staff=discord.Embed(title="Private",description="**Applicant:** <@123>")
@@ -16,6 +17,7 @@ class NativeTrialStatusTests(unittest.TestCase):
         legacy_card=applicant_status_embed(desired,submitted=True)
         # Both renderers now intentionally use the same Novus blue.
         self.assertEqual(native_card.color.value,0x00A8E1)
+        self.assertEqual(native_card.thumbnail.url,"https://example.com/novus.png")
         self.assertEqual(public_status_key(native_card),public_status_key(legacy_card))
         pending=discord.Embed(title="Private",description="**Applicant:** <@123>")
         self.assertNotEqual(public_status_key(cog.applicant_card(native,pending)),
