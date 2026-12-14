@@ -629,10 +629,14 @@ class WeeklyPrizeClaims(commands.Cog):
                               for label in ("Boss of the Week", "Raid of the Week")]
                 legacy = ("This week's **BOTW & ROTW** are officially underway! Good luck at "
                           + " and ".join(activities) + f". [View Event]({event.url})")
-                content = ("**NOVUS | Weekly Competitions Are Live!**\n"
+                previous = ("**NOVUS | Weekly Competitions Are Live!**\n"
+                            f"**BOTW:** {activities[0]}\n"
+                            f"**ROTW:** {activities[1]}\n\n"
+                            f"Good luck, everyone! [View Event]({event.url})")
+                content = ("## NOVUS | Weekly Competitions Are Live!\n\n"
                            f"**BOTW:** {activities[0]}\n"
                            f"**ROTW:** {activities[1]}\n\n"
-                           f"Good luck, everyone! [View Event]({event.url})")
+                           f"*Good luck, everyone!* [View Event]({event.url})")
                 if due and await send_start_notice(guild, DB, event, content):
                     log.info("Weekly event start notice delivered event=%s", event.id)
                 elif refresh:
@@ -659,7 +663,7 @@ class WeeklyPrizeClaims(commands.Cog):
                     except discord.NotFound:
                         refreshed.add(event.id)
                         continue
-                    if message.author.id == self.bot.user.id and message.content == legacy:
+                    if message.author.id == self.bot.user.id and message.content in (legacy, previous):
                         await message.edit(content=content, allowed_mentions=discord.AllowedMentions.none())
                         log.info("Weekly event start notice refreshed in place event=%s", event.id)
                     refreshed.add(event.id)
