@@ -60,12 +60,15 @@ async def fetch_published_results(cog,*,now,launch_at):
     """Bounded reads only; do not write claims, post winners or mutate WOM."""
     import asyncio
     claims=await asyncio.to_thread(published_claims,now=now,launch_at=launch_at)
-    results=[]
-    for claim in claims:
+    sem=asyncio.Semaphore(2)
+    async def fetch(claim):
         try:
-            detail=await asyncio.wait_for(cog.get(f"/competitions/{claim['competition_id']}"),timeout=10)
-            results.append(verified_result(claim,detail,now=now))
+            async with sem:
+                detail=await asyncio.wait_for(cog.get(f"/competitions/{claim['competition_id']}"),timeout=6)
+            return verified_result(claim,detail,now=now)
         except (ValueError,KeyError,TypeError,asyncio.TimeoutError):
-            continue
+            return None
+    rows=await asyncio.gather(*(fetch(claim) for claim in claims))
+    results=[row for row in rows if row is not None]
     return {"schema_version":1,"group_id":GROUP,"generated_at":int(now.timestamp()),
             "results":results,"coverage_complete":len(results)==len(claims)}
