@@ -5,7 +5,10 @@ class RPPTests(unittest.TestCase):
     def test_exact_task_ids_and_identity(self):
         tasks=[{"index":i,"name":n,"monster":m,"completed":True,"exempt":False} for i,n,m in RPP_CA]
         result=rpp_progress({},{"data":tasks})
-        self.assertEqual(result["ca_completed"],8)
+        self.assertEqual(result["ca_completed"],11)
+        self.assertEqual(result["ca_total"],11)
+        self.assertEqual({i for i,_,_ in RPP_CA},{651,652,648,500,501,510,509,102,106,606,605})
+        self.assertEqual(sum(low for _,_,low,_ in RPP_KC),90)
         self.assertTrue(result["staff_approval_required"])
         self.assertFalse(result["manual_proof_required"])
         tasks[0]["monster"]="Wrong"
@@ -36,6 +39,8 @@ class RPPTests(unittest.TestCase):
         values={key:low for _,key,low,_ in RPP_KC}
         self.assertTrue(rpp_complete(rpp_progress(values,{"data":tasks})))
         self.assertFalse(rpp_complete(rpp_progress(values,None)))
+        for missing in (501,510,509):
+            self.assertFalse(rpp_complete(rpp_progress(values,{"data":[t for t in tasks if t["index"]!=missing]})))
         values["the_corrupted_gauntlet"]=4
         self.assertFalse(rpp_complete(rpp_progress(values,{"data":tasks})))
 
