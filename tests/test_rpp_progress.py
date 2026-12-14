@@ -2,6 +2,16 @@ import unittest
 from rpp_progress import RPP_CA, RPP_KC, ca_progress, rpp_progress, rpp_complete
 
 class RPPTests(unittest.TestCase):
+    def test_aggregate_notices_are_versioned_and_recover_current_completion(self):
+        from rpp_progress import RPP_ALL_CA_KEY, RPP_REVIEW_KEY, current_completion_notice_keys
+        old = current_completion_notice_keys(['allca','review','ca501'], '**8/8 required CAs**')
+        self.assertNotIn(RPP_ALL_CA_KEY,old)
+        self.assertNotIn(RPP_REVIEW_KEY,old)
+        self.assertIn('ca501',old)
+        current = current_completion_notice_keys(['allca','review'], '**11/11 required CAs**')
+        self.assertIn(RPP_ALL_CA_KEY,current)
+        self.assertIn(RPP_REVIEW_KEY,current)
+
     def test_exact_task_ids_and_identity(self):
         tasks=[{"index":i,"name":n,"monster":m,"completed":True,"exempt":False} for i,n,m in RPP_CA]
         result=rpp_progress({},{"data":tasks})
