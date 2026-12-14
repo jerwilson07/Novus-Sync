@@ -1,9 +1,12 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock
+import discord
 from types import SimpleNamespace
 from rwt_detection import classify
-from cogs.rwt_monitoring_cog import Store
+from cogs.rwt_monitoring_cog import Store, public_channel
+from novus_roles import COMMUNITY_CATEGORY_ID, GUILD_ID, MOD_CHAT_ID
 
 class DetectionTests(unittest.TestCase):
     def test_serious(self):
@@ -37,3 +40,36 @@ class DetectionTests(unittest.TestCase):
             self.assertFalse(store.resolve(1,"confirm",5))
             self.assertEqual(Store(path).adjustments(),{"direct_request":-4})
             self.assertEqual(Store(path).get(1)["reviewer_id"],4)
+
+
+class CommunityScopeTests(unittest.TestCase):
+    def channel(self, category=COMMUNITY_CATEGORY_ID, channel_id=123, guild_id=GUILD_ID, kind=discord.TextChannel):
+        channel = MagicMock(spec=kind)
+        channel.guild.id = guild_id
+        channel.id = channel_id
+        channel.category_id = category
+        return channel
+
+    def test_category_and_exclusions(self):
+        self.assertTrue(public_channel(self.channel()))
+        self.assertTrue(public_channel(self.channel(channel_id=456)))
+        self.assertFalse(public_channel(self.channel(category=999)))
+        self.assertFalse(public_channel(self.channel(channel_id=MOD_CHAT_ID)))
+        self.assertFalse(public_channel(self.channel(guild_id=999)))
+        self.assertFalse(public_channel(None))
+
+    def test_threads(self):
+        thread = MagicMock(spec=discord.Thread)
+        thread.parent = self.channel()
+        thread.type = discord.ChannelType.public_thread
+        self.assertTrue(public_channel(thread))
+        thread.type = discord.ChannelType.private_thread
+        self.assertFalse(public_channel(thread))
+        thread.type = discord.ChannelType.public_thread
+        thread.parent = self.channel(category=999)
+        self.assertFalse(public_channel(thread))
+
+    def test_forum_and_voice_text_scope(self):
+        for kind in (discord.ForumChannel, discord.VoiceChannel, discord.StageChannel):
+            self.assertTrue(public_channel(self.channel(kind=kind)))
+            self.assertFalse(public_channel(self.channel(category=999,kind=kind)))

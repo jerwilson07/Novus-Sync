@@ -2,13 +2,12 @@
 import asyncio
 import logging
 import os
-import re
 import sqlite3
 from contextlib import closing
 
 import discord
 from discord.ext import commands
-from novus_roles import GUILD_ID, MOD_CHAT_ID, ROLE_IDS, STAFF_IDS
+from novus_roles import COMMUNITY_CATEGORY_ID, GUILD_ID, MOD_CHAT_ID, STAFF_IDS
 from rwt_detection import classify
 
 log = logging.getLogger("WOMBot")
@@ -82,13 +81,15 @@ class Store:
             db.execute("UPDATE rwt_incidents SET restore_state=? WHERE id=?", (state,message_id,))
 
 def public_channel(channel):
-    if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD_ID:
+    # Only the canonical Community category; private threads are never scanned.
+    if isinstance(channel, discord.Thread):
+        if channel.type == discord.ChannelType.private_thread:
+            return False
+        channel = channel.parent
+    if not isinstance(channel, (discord.TextChannel, discord.ForumChannel, discord.VoiceChannel, discord.StageChannel)):
         return False
-    if channel.id == MOD_CHAT_ID:
-        return False
-    roles = [channel.guild.get_role(ROLE_IDS[name]) for name in ("member", "trial member")]
-    return all(role and channel.permissions_for(role).view_channel
-               and channel.permissions_for(role).send_messages for role in roles)
+    return (channel.guild.id == GUILD_ID and channel.id != MOD_CHAT_ID
+            and channel.category_id == COMMUNITY_CATEGORY_ID)
 
 def private_staff_channel(guild):
     channel = guild.get_channel(MOD_CHAT_ID)
@@ -187,8 +188,6 @@ class RWTMonitoring(commands.Cog):
             return
         if not public_channel(message.channel) or not isinstance(message.author,discord.Member):
             return
-        if not any(r.id in (ROLE_IDS["member"], ROLE_IDS["trial member"]) for r in message.author.roles):
-            return
         # Do not retain or log ordinary chat.
         match = classify(message.content,self.store.adjustments())
         if not match or match.action == "ignore":
@@ -242,7 +241,7 @@ class RWTMonitoring(commands.Cog):
                 await interaction.followup.send("Already reviewed.",ephemeral=True)
                 return
             if decision=="dismiss" and row["removed"]:
-                channel = interaction.guild.get_channel(row["channel_id"])
+                channel = interaction.guild.get_channel_or_thread(row["channel_id"])
                 state = "Manual restoration needed."
                 if public_channel(channel):
                     try:
