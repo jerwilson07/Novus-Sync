@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 
 import discord
+from novus_artwork import novus_icon_url
 from discord import app_commands
 from discord.ext import commands, tasks
 
@@ -74,8 +75,7 @@ def idle_embed(guild,label,category):
     e=discord.Embed(title=f"✦ Novus {title} • Check-In",
         description=ticket_idle_guidance(category,label),color=discord.Color.blurple())
     e.add_field(name="Next Step",value="Reply here if you need assistance or let staff know if you're finished.",inline=False)
-    if guild.icon:
-        e.set_thumbnail(url=guild.icon.url)
+    e.set_thumbnail(url=novus_icon_url(guild))
     e.set_footer(text="Novus Sync - Ticket Check-In")
     return e
 
