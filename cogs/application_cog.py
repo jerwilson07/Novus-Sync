@@ -2162,8 +2162,49 @@ class ApplicationCog(commands.Cog):
             await self.remove_verification_prompt(channel)
             logger.info("Application KC report published channel=%s message=%s rsn=%s total=%s", channel.id, message.id, rsn, sum(payload["values"].get(k) or 0 for _,k in RAIDS) if payload and any(payload["values"].get(k) is not None for _,k in RAIDS) else "unavailable")
 
+    async def preview_approval_embeds(self):
+        # Explicit staff request: Area 51 only. No real applicant or approval writes.
+        channel = self.bot.get_channel(1580675660811206837)
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD:
+            return
+        if channel.permissions_for(channel.guild.default_role).view_channel:
+            logger.warning("Approval preview withheld: Area 51 is not private")
+            return
+        marker = "**Staff preview: application approval embeds (no roles changed)**"
+        deadline = int((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=30)).timestamp())
+        samples = (
+            ("trial", compact_trial_grant_notice(
+                f"<@0>\\n**Trial Membership Granted**\\n**Pathway:** {TRIAL_OFFER_PATHWAYS['rpp']}\\n**Deadline:** <t:{deadline}:D>".replace("\\n", "\n"), channel.guild)),
+            ("full", full_member_welcome(channel.guild, 0)),
+            ("graduation", graduation_welcome(0, "raidtrial")),
+        )
+        for name, body in samples:
+            key = "area51-approval-embed-preview-20261214-" + name
+            with closing(db()) as conn:
+                if conn.execute("SELECT 1 FROM application_message_tests WHERE test_key=?", (key,)).fetchone():
+                    continue
+            label = marker + " | " + name
+            _, card = approval_welcome_embed(body, 0)
+            existing = None
+            async for candidate in channel.history(limit=100):
+                if candidate.author.id == self.bot.user.id and candidate.content == label:
+                    existing = candidate
+                    break
+            if existing is None:
+                existing = await channel.send(label, embed=card, allowed_mentions=discord.AllowedMentions.none())
+            confirmed = await channel.fetch_message(existing.id)
+            if confirmed.author.id != self.bot.user.id or confirmed.content != label or len(confirmed.embeds) != 1:
+                raise RuntimeError("Area 51 approval preview readback failed")
+            with closing(db()) as conn, conn:
+                conn.execute("INSERT OR IGNORE INTO application_message_tests VALUES (?, ?)", (key, confirmed.id))
+            logger.info("Area 51 approval preview verified kind=%s message=%s", name, confirmed.id)
+
     @commands.Cog.listener()
     async def on_ready(self):
+        try:
+            await self.preview_approval_embeds()
+        except Exception:
+            logger.exception("Area 51 approval preview failed")
         if self.test_checked:
             return
         self.test_checked = True
