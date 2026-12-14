@@ -1,5 +1,5 @@
 import unittest
-from cogs.legacy_bingo_cleanup_cog import TARGETS, BINGO_CATEGORY, STAFF_CATEGORY, validate_inventory
+from cogs.legacy_bingo_cleanup_cog import TARGETS, BINGO_CATEGORY, STAFF_CATEGORY, validate_inventory, overwrite_identity
 
 def row(ident, name, kind, parent=None):
     return {"id":str(ident), "name":name, "type":kind, "parent_id":str(parent) if parent else None}
@@ -21,3 +21,12 @@ class BingoRetirementTests(unittest.TestCase):
             validate_inventory([row(ident,"bingo-planning",0,999)])
     def test_staff_category_is_not_a_target(self):
         self.assertNotIn(STAFF_CATEGORY,TARGETS)
+
+    def test_overwrite_comparison_ignores_order_not_masks(self):
+        first = {"id":"123", "type":0, "allow":"1024", "deny":"0"}
+        second = {"id":"456", "type":1, "allow":"0", "deny":"2048"}
+        a = {"permission_overwrites":[first, second]}
+        b = {"permission_overwrites":[second, first]}
+        self.assertEqual(overwrite_identity(a), overwrite_identity(b))
+        b["permission_overwrites"][0] = dict(second, deny="0")
+        self.assertNotEqual(overwrite_identity(a), overwrite_identity(b))

@@ -41,6 +41,12 @@ def validate_inventory(raw):
     return channels
 
 
+def overwrite_identity(item):
+    """Compare actual permission masks, not Discord's array ordering."""
+    return sorted((int(ow["id"]), int(ow["type"]), int(ow["allow"]), int(ow["deny"]))
+                  for ow in (item.get("permission_overwrites") or []))
+
+
 async def inventory(guild):
     return validate_inventory(await guild._state.http.get_all_guild_channels(guild.id))
 
@@ -90,11 +96,15 @@ class LegacyBingoCleanup(commands.Cog):
         if set(TARGETS) & set(after):
             raise ValueError("Bingo retirement incomplete")
         # No edits to shared staff categories, roles or surviving channel overwrites.
-        for ident in (set(before) & set(after)) - set(TARGETS):
-            if before[ident].get("permission_overwrites") != after[ident].get("permission_overwrites"):
-                raise ValueError("Unrelated channel overwrite changed concurrently")
+        changed = [ident for ident in (set(before) & set(after)) - set(TARGETS)
+                   if overwrite_identity(before[ident]) != overwrite_identity(after[ident])]
+        if changed:
+            log.warning("Legacy Bingo targets absent; concurrent overwrite changes on channel IDs %s", sorted(changed))
+            raise ValueError("Unrelated channel overwrite changed concurrently")
+        # When all targets were already absent, this verifies current inventory only;
+        # it does not establish whether overwrites changed during an earlier attempt.
         await asyncio.to_thread(finish, VERSION)
-        log.info("Legacy Bingo retirement verified removed=%s already_absent=%s unrelated_overwrites_preserved=True",
+        log.info("Legacy Bingo retirement verified removed=%s already_absent=%s unrelated_overwrites_preserved_this_pass=True",
                  len(removed), len(TARGETS)-len(removed))
 
 
