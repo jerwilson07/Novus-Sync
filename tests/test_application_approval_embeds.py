@@ -47,6 +47,9 @@ class ApplicationApprovalEmbedTests(unittest.TestCase):
         self.assertIn("**Rank:** <:Squire:1533593757369237686> Squire", card.description)
         self.assertIn("### Getting Started", card.description)
         self.assertIn("`346`", card.description)
+        self.assertEqual(card.description.count("`346`"), 1)
+        self.assertNotIn("See you on", card.description)
+        self.assertNotIn("\n\n\n### Getting Started", card.description)
         self.assertIn("<#1532828125048733777>", card.description)
         self.assertIn("<#1533481323883401216>", card.description)
         self.assertIn("`/diary`", card.description)
@@ -62,3 +65,35 @@ class ApplicationApprovalEmbedTests(unittest.TestCase):
         content, card = approval_welcome_embed(preview, 123, test=True)
         self.assertNotIn("<@123>", content)
         self.assertIn("no roles changed", content)
+
+
+    def test_application_short_kc_copy(self):
+        from cogs.application_cog import application_membership_requirements, APPLICATION_OPTIONS
+        text = application_membership_requirements(SimpleNamespace(emojis=[]))
+        self.assertIn("200+ KC", text)
+        self.assertIn("100+ KC", text)
+        self.assertNotIn("total raid", text)
+        self.assertEqual(APPLICATION_OPTIONS["standard"], "200+ KC")
+
+    def test_final_staff_card_uses_saved_approval_and_no_actions(self):
+        import discord
+        from unittest.mock import patch
+        from cogs.application_cog import ApplicationCog, ApplicationView
+        cog = SimpleNamespace(bot=SimpleNamespace(user=SimpleNamespace(
+            display_avatar=SimpleNamespace(url="https://example.com/current.png"))))
+        card = discord.Embed(title="✦ Novus Applicant Eligibility")
+        card.add_field(name="Application Status", value="KC requirement met\n▫️ Staff approval pending", inline=False)
+        channel = SimpleNamespace(id=123)
+        with patch("cogs.application_cog.final_approval", return_value=(456,"standard")):
+            final = ApplicationCog.final_staff_card(cog,card,channel,789)
+            self.assertIn("**Staff approval complete**", final.fields[0].value)
+            self.assertIn("<@456>",final.fields[0].value)
+            self.assertNotIn("pending",final.fields[0].value)
+        self.assertIn("pending",card.fields[0].value)
+
+
+class FinalStaffPanelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_approved_review_has_no_action_buttons(self):
+        from cogs.application_cog import ApplicationView
+        view=ApplicationView(SimpleNamespace(), "Test", verified=True, approved=True, submitted=True, private_report_id=123)
+        self.assertEqual(view.children, [])
