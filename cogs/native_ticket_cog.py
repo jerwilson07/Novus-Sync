@@ -214,8 +214,8 @@ def artwork_source_url(message):
 
 def public_panel_embed(panel,guild,artwork_url=None,config=None):
     embed=panel_embed(panel)
-    if config is not None and panel!="raid-elder":
-        key="branding.diary_color" if panel=="pvm-diary" else "branding.general_color"
+    if config is not None:
+        key="branding.diary_color" if panel in ("pvm-diary","raid-elder") else "branding.general_color"
         embed.colour=discord.Colour(int(config.values[key][1:],16))
     symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
     embed.title="NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
@@ -495,10 +495,14 @@ class PanelView(discord.ui.View):
                 # A modal must be the initial interaction response; reset the
                 # public menu separately after the original action is acknowledged.
                 message=interaction.message
-                if not self.cog.authorized(interaction,kind,getattr(message,"id",None)):
-                    return await self.choose(interaction,kind)
+                reset=self.cog.authorized(interaction,kind,getattr(message,"id",None)) or (
+                    message is not None and interaction.guild_id==GUILD_ID
+                    and self.cog.public_enabled
+                    and interaction.channel_id==panel_channel(self.panel)
+                    and self.cog.public_panels.get(self.panel)==(interaction.channel_id,message.id)
+                    and message.author.id==self.cog.bot.user.id and not message.webhook_id)
                 await self.choose(interaction,kind)
-                if message is not None:
+                if reset and message is not None:
                     try:
                         await message.edit(view=PanelView(self.cog,self.panel),
                             allowed_mentions=NO_MENTIONS)
