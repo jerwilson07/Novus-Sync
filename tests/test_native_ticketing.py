@@ -48,6 +48,8 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(panel_options("academy"),("tfa","cox","cmcox","tob","hmt","toa"))
         self.assertEqual(panel_channel("general"),SUPPORT_CHANNEL)
         self.assertEqual(panel_channel("academy"),ACADEMY_CHANNEL)
+        self.assertEqual(RED,0xFF626A)
+        self.assertEqual(CYAN,0x00A8E1)
         self.assertEqual(intro_color("report"),RED)
         self.assertEqual(intro_color("raid-elder"),RED)
         self.assertEqual(intro_color("support"),CYAN)
