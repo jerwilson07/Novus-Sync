@@ -20,7 +20,7 @@ ELDER_CATEGORY = 1560644228420341770
 ACADEMY_CATEGORY = 1560642906518331402
 TRANSCRIPT_CHANNEL = 1533185114593427627
 CYAN = NOVUS_ACCENT
-RED = 0xFF312D
+RED = 0xFF626A
 PING_STAFF = frozenset(ROLE_IDS[name] for name in ("council", "moderator", "trial moderator"))
 RAID_ELDER = ROLE_IDS["raid elder"]
 
@@ -63,7 +63,7 @@ ELDER_INTRO = (
     "**trial teaching runs** to evaluate your raid knowledge, communication, "
     "and teaching ability."
 )
-ELDER_INTRO_COLOR = 0xFF312D
+ELDER_INTRO_COLOR = RED
 ACADEMY_FIELDS = (
     ("Current Experience / KC", True),
     ("Learning Goals", True),
