@@ -148,3 +148,27 @@ class MembershipHTTPSRegistryTests(unittest.IsolatedAsyncioTestCase):
                 await cog.contributions_membership(Obj(headers={"Authorization":supplied}))
         with self.assertRaises(web.HTTPServiceUnavailable):
             await cog.contributions_membership(Obj(headers={"Authorization":"Bearer "+"a"*64}))
+
+
+class ExternalTrialRegistryTests(unittest.TestCase):
+    def test_external_trial_remains_separate_from_roster(self):
+        group={"id":GROUP_ID,"memberCount":1,"memberships":[{"player":{"id":1,"username":"Main"}}]}
+        members={11:member("member","verified"),14:member("trial member","verified")}
+        guild=Obj(id=GUILD_ID,chunked=True,get_member=members.get)
+        primary=[(11,"Main",1),(14,"Trial",5)]
+        profile={"discord_id":14,"wom_id":5,"rsn":"Trial"}
+        doc=build_contributions_snapshot(group,primary,[],guild,external_trial_profiles=[profile])
+        self.assertEqual(doc["roster"],[{"wom_id":1,"rsn":"Main"}])
+        self.assertEqual(doc["external_trial_accounts"],[{"wom_id":5,"rsn":"Trial"}])
+        self.assertEqual(doc["trial_discord_ids"],[14])
+        self.assertEqual(doc["active_discord_ids"],[11])
+        self.assertIn({"discord_id":14,"wom_id":5,"primary":True},doc["links"])
+        self.assertEqual(build_contributions_snapshot(group,primary,[],guild)["trial_discord_ids"],[])
+        members[14]=member("member","verified")
+        with self.assertRaises(ValueError):
+            build_contributions_snapshot(group,primary,[],guild,external_trial_profiles=[profile])
+        members[14]=member("trial member","verified")
+        with self.assertRaises(ValueError):
+            build_contributions_snapshot(group,primary,[(11,"Trial",5)],guild,external_trial_profiles=[profile])
+        with self.assertRaises(ValueError):
+            build_contributions_snapshot(group,primary,[],guild,external_trial_profiles=[dict(profile,rsn="Main")])
