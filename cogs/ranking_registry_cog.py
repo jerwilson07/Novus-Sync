@@ -166,7 +166,37 @@ class RankingRegistryCog(commands.Cog):
                             raise ValueError("Wrong configured WOM group")
                         snapshot=build_contributions_snapshot(group,primary,alts,guild,external_trial_profiles=external)
                         snapshot["rank_evidence"]=build_rank_evidence(snapshot,guild,group,tasks,db.cursor())
-                        self.contributions_cached=snapshot
+                    if os.environ.get("CP_TRIAL_COMPLETION_ENABLED")=="true":
+                        app=self.bot.get_cog("ApplicationCog")
+                        if app is not None:
+                            # Reuse current graduation verification. Export positive
+                            # evidence only, never turn absent/expired data into failure.
+                            trial_rows=[r for r in snapshot["rank_evidence"]
+                                        if r["discord_id"] in snapshot["trial_discord_ids"]
+                                        and r.get("trial_pathway") is not None
+                                        and r.get("trial_completed_months") is not None]
+                            if len(trial_rows)>32:
+                                raise ValueError("Trial evidence coverage exceeds safe bound")
+                            async def verify_completion(row):
+                                member=guild.get_member(row["discord_id"])
+                                if member is None:
+                                    return
+                                try:
+                                    result=await asyncio.wait_for(app.graduation_evidence(guild,member,fresh=True),timeout=12)
+                                except Exception:
+                                    return
+                                from ranking_rank_evidence import PATHWAYS
+                                if (result and result.get("graduation") is True
+                                        and PATHWAYS.get(result.get("pathway"))==row["trial_pathway"]
+                                        and result.get("episode_id") is not None):
+                                    row["trial_pathway_completed"]=True
+                            for row in trial_rows:
+                                if int(time.time())-snapshot["generated_at"]>=90:
+                                    break
+                                await verify_completion(row)
+                    if not 0<=int(time.time())-snapshot["generated_at"]<120:
+                        raise ValueError("Rank evidence expired during verification")
+                    self.contributions_cached=snapshot
                 else:
                     primary,alts=await asyncio.to_thread(read_links)
                     self.contributions_cached=build_contributions_snapshot(group,primary,alts,guild)
