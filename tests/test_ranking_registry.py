@@ -86,3 +86,18 @@ class RankingRegistryTests(unittest.TestCase):
         rejected=build_contributions_snapshot(self.group,self.primary,[],self.guild)
         self.assertNotIn(14,rejected["trial_discord_ids"])
         self.assertIn(5,rejected["ineligible_wom_ids"])
+
+    def test_existing_rsn_verification_precedes_cp_membership(self):
+        self.members[14]=member("verified")
+        verified=build_contributions_snapshot(self.group,self.primary,[],self.guild)
+        self.assertIn(5,verified["ineligible_wom_ids"])
+        self.assertNotIn(14,verified["trial_discord_ids"])
+        self.assertNotIn(14,verified["active_discord_ids"])
+        self.members[14]=member("verified","trial member")
+        trial=build_contributions_snapshot(self.group,self.primary,[],self.guild)
+        self.assertIn(14,trial["trial_discord_ids"])
+        self.members[14]=member("verified","member")
+        full=build_contributions_snapshot(self.group,self.primary,[],self.guild)
+        self.assertIn(14,full["active_discord_ids"])
+        self.assertNotIn(14,full["trial_discord_ids"])
+        self.assertEqual(trial["links"],full["links"])

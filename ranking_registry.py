@@ -56,6 +56,9 @@ def build_contributions_snapshot(group, primary_links, alt_links, guild, *, now=
     The original member-only ranking registry remains unchanged.
 
     The current WOM roster and a complete Discord member cache are required.
+    Existing /rsn verification precedes both Trial Member and Member roles.
+    Consume the existing primary and alt links; do not initiate a second verification.
+    Verified-only users are not CP-eligible until they enter a membership pathway.
     Only stable WOM IDs identify links; stale or missing IDs cannot be repaired here.
     An unlinked or ambiguous roster account remains unresolved, never a guest.
     """
