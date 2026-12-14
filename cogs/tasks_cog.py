@@ -6757,18 +6757,33 @@ class TasksCog(commands.Cog):
     # AUTOMATIC HISTORICAL TENURE BACKFILL
     # ========================================================
 
-    @tasks.loop(time=[datetime.time(hour=h, minute=0, tzinfo=ZoneInfo("America/New_York")) for h in (0, 12)])
+    @tasks.loop(time=[datetime.time(hour=h, minute=m, tzinfo=ZoneInfo("America/New_York"))
+                      for h in range(24) for m in (0, 15, 30, 45)])
     async def nickname_only_loop(self):
-        """Run at midnight and noon Eastern, including DST changes."""
+        """Run once per midnight/noon Eastern slot; recover missed runs on restart."""
         async with self._nickname_pass_lock:
             try:
-                await self.run_hourly_nickname_pass()
+                local = datetime.datetime.now(ZoneInfo("America/New_York"))
+                slot = f"{local.date().isoformat()}:{0 if local.hour < 12 else 12:02d}"
+                key = f"nickname_schedule_last_slot:{NOVUS_GUILD_ID}"
+                with closing(sqlite3.connect("wom_multi.db")) as conn:
+                    row = conn.execute("SELECT value FROM bot_stats WHERE key=?", (key,)).fetchone()
+                if row and row[0] == slot:
+                    return
+                outcomes = await self.run_hourly_nickname_pass()
+                if outcomes is None or any(outcomes.get(k, 0) for k in
+                        ("discord_error", "discord_denied", "nickname_permission_missing")):
+                    logger.warning("Novus nickname slot incomplete; retry scheduled slot=%s", slot)
+                    return
+                self._mark_one_time_delivery(key, slot)
+                logger.info("Novus nickname slot verified complete slot=%s", slot)
             except Exception:
-                logger.exception("Hourly Novus nickname-only pass failed")
+                logger.exception("Scheduled Novus nickname-only pass failed; retry scheduled")
 
     @nickname_only_loop.before_loop
     async def before_nickname_only_loop(self):
         await self.bot.wait_until_ready()
+        await self.nickname_only_loop()
 
     async def _run_requested_nickname_catchup(self):
         """Run until all eligible, verifiable nicknames pass a clean readback."""
