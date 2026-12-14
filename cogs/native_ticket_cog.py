@@ -1322,7 +1322,6 @@ class NativeTicketCog(commands.Cog):
         if not self.production or not self.public_enabled or not guild or guild.id!=GUILD_ID or not guild.chunked:
             return
         batches=(
-            ("rules",1532827531487477800,(("rules",1581168816539303987),)),
             ("join",panel_channel("application"),(("roster",1581168211603234849),("standard",1581168212425576450),("application",1581168215004946622))),
             ("support",SUPPORT_CHANNEL,tuple(zip(SUPPORT_PANEL_ORDER,(1581920232258281573,1581920234976055327,1581920236746186844,1581920239493447742)))),
         )
@@ -1626,10 +1625,7 @@ class NativeTicketCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
-        try:
-            await self.publish_community_rules(self.bot.get_guild(GUILD_ID))
-        except Exception:
-            logger.exception("Native rules publication withheld")
+        # Rules are served from Explore Novus; do not publish or touch the old rules channel.
         try:
             await self.republish_join_novus_batch(self.bot.get_guild(GUILD_ID))
         except Exception:
