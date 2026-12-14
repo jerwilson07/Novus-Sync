@@ -38,6 +38,19 @@ from native_ticket_archive import history_snapshot, archive_bytes, digest
 
 logger=logging.getLogger("WOMBot")
 REOPEN_KINDS=frozenset(GENERAL_OPTIONS)|frozenset(RAIDS)
+OWNER_SHAREABLE_KINDS=frozenset({"support","suggestions","feedback"})|frozenset(RAIDS)
+PARTICIPANT_KINDS=OWNER_SHAREABLE_KINDS|{"report"}
+
+def participant_actor_allowed(kind, *, staff, owner, public, add):
+    return kind in PARTICIPANT_KINDS and (staff or (add and public and owner and kind in OWNER_SHAREABLE_KINDS))
+
+def ticket_access_note(kind):
+    text="Provide relevant details, screenshots or clips here. Keep discussion constructive and allow reviewers time to respond."
+    if kind in OWNER_SHAREABLE_KINDS:
+        return text+"\n\nUse **Add Member** to invite someone involved. They can read previous messages. Only staff can remove participants."
+    if kind=="report":
+        return text+"\n\nStaff can invite relevant participants if needed. Ask staff before involving others."
+    return text
 PILOT_KINDS=frozenset(TYPES)
 NO_MENTIONS=discord.AllowedMentions.none()
 
@@ -221,7 +234,7 @@ def intro_title(kind):
 
 def intro_embed(kind,answers=()):
     spec=TYPES[kind]
-    embed=discord.Embed(title=intro_title(kind),description=spec.intro,color=intro_color(kind))
+    embed=discord.Embed(title=intro_title(kind),description=spec.intro+"\n\n**What happens next**\n"+ticket_access_note(kind),color=intro_color(kind))
     if kind in RAIDS:
         embed.add_field(name="Raid",value=RAIDS[kind],inline=False)
     for (label,_),answer in zip(spec.fields,answers):
@@ -570,7 +583,7 @@ class TicketControlView(discord.ui.View):
         if public_diary:
             self.archive.custom_id="novus:ticket:v1:public-diary:archive"
         # kind=None registers all persistent callbacks; actual ticket views are scoped.
-        if kind is not None and kind!="report":
+        if kind is not None and kind not in PARTICIPANT_KINDS:
             self.remove_item(self.add)
             self.remove_item(self.remove)
     @discord.ui.button(label="Add Member",style=discord.ButtonStyle.secondary,
@@ -1650,7 +1663,7 @@ class NativeTicketCog(commands.Cog):
             return None,None
         return owner,validate_answers(kind,answers)
 
-    async def verified_staff_context(self,interaction):
+    async def verified_staff_context(self,interaction,*,participant_access=False,add=False):
         """Require fresh staff membership, persisted ownership and actual privacy."""
         guild=interaction.guild
         if guild is None or guild.id!=GUILD_ID:
@@ -1662,7 +1675,10 @@ class NativeTicketCog(commands.Cog):
         channel=await guild.fetch_channel(record.channel_id)
         owner=await guild.fetch_member(record.owner_id)
         states=await asyncio.to_thread(self.store.participants,record.number)
-        if (not is_staff(actor) or not isinstance(channel,discord.TextChannel)
+        authorized=is_staff(actor) if not participant_access else participant_actor_allowed(
+            record.kind,staff=is_staff(actor),owner=actor.id==record.owner_id,
+            public=await asyncio.to_thread(self.store.is_public_ticket,record.number),add=add)
+        if (actor.bot or not authorized or not isinstance(channel,discord.TextChannel)
                 or not channel.permissions_for(actor).view_channel
                 or parse_topic(channel.topic,guild.id,channel.category_id)!=(record.kind,record.owner_id)
                 or any(v!="active" for v in states.values())
@@ -1673,11 +1689,9 @@ class NativeTicketCog(commands.Cog):
     async def open_participant_select(self,interaction,add):
         await interaction.response.defer(ephemeral=True,thinking=True)
         try:
-            record,*_=await self.verified_staff_context(interaction)
-            if record.kind!="report":
-                raise ValueError("Participant controls are restricted to reports")
+            record,*_=await self.verified_staff_context(interaction,participant_access=True,add=add)
         except Exception:
-            await interaction.followup.send("Staff only, inside a verified open report ticket.",ephemeral=True)
+            await interaction.followup.send("Ticket owners can invite members in eligible tickets. Only staff can remove participants or manage report access.",ephemeral=True)
             return
         await interaction.followup.send(
             "Choose a member. Added members can read previous messages." if add else "Choose a participant to remove.",
@@ -1686,15 +1700,15 @@ class NativeTicketCog(commands.Cog):
     async def change_participant(self,interaction,member_id,add):
         await interaction.response.defer(ephemeral=True,thinking=True)
         try:
-            record,actor,channel,owner,states=await self.verified_staff_context(interaction)
-            if record.kind!="report":
-                raise ValueError("Participant controls are restricted to reports")
+            record,actor,channel,owner,states=await self.verified_staff_context(interaction,participant_access=True,add=add)
             guild=channel.guild
             member=await guild.fetch_member(member_id)
             if (member.id in (owner.id,guild.owner_id,guild.me.id) or member.bot
                     or member.guild_permissions.administrator
                     or {r.id for r in member.roles}&reviewer_roles(record.kind)):
                 raise ValueError("Protected participant")
+            if add and not is_staff(actor) and not ({r.id for r in member.roles}&{ROLE_IDS["member"],ROLE_IDS["trial member"],ROLE_IDS["clan friend"]}):
+                raise ValueError("Owner invitations require a clan member, trial member or clan friend")
             if add and (member.id in states or channel.permissions_for(member).view_channel):
                 raise ValueError("Already has access")
             if not add and member.id not in states:
@@ -1702,7 +1716,7 @@ class NativeTicketCog(commands.Cog):
             if not await asyncio.to_thread(self.store.begin_participant,record.number,channel.id,member.id,add):
                 raise ValueError("Concurrent or uncertain access change")
             overwrite=participant_permissions() if add else discord.PermissionOverwrite(view_channel=False)
-            await channel.set_permissions(member,overwrite=overwrite,reason=f"Native ticket access by staff {actor.id}")
+            await channel.set_permissions(member,overwrite=overwrite,reason=f"Native ticket participant access by {actor.id}")
             fresh=await guild.fetch_channel(channel.id)
             expected=set(states)
             if add:
