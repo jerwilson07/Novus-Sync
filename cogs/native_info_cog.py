@@ -56,9 +56,11 @@ See you on 346!"""
 ASSET_KEYS = {"reqs": "NOVUS_REQS_ART", "trial": "NOVUS_TRIAL_ART",
               "icon": "NOVUS_ICON_ART", "banner": "NOVUS_BANNER_ART"}
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_ASSETS = {"reqs": "reqs.png", "trial": "rpp.png"}
+COMMANDS = frozenset({"reqs", "trial", "ranks", "welcome", "icon", "banner"})
 
 def asset_for(name):
-    raw = os.getenv(ASSET_KEYS.get(name, ""), "").strip()
+    raw = os.getenv(ASSET_KEYS.get(name, ""), DEFAULT_ASSETS.get(name, "")).strip()
     if not raw:
         return None
     path = Path(raw)
@@ -71,9 +73,9 @@ def build_embed(name):
         e = discord.Embed(title="NOVUS | Membership Requirements", color=COLOR,
             description=f"Meet **one** of the following:\n\n**1. 200+ raid KC** {RAIDS}\n\n**2.** <:infernal:1578239952813293618> or <:quiver:1578239642048798720> + **100+ raid KC** {RAIDS}")
         e.add_field(name="Trial Membership Pathways", value="\n".join(
-            f"**{title}:** {duration} to {action[0].lower()+action[1:]}"
+            f"**{title}:** {duration}. {action}"
             for title, duration, action in PATHWAYS), inline=False)
-        e.set_footer(text="Use !trial for additional information.")
+        e.description += "\n\nUse `!trial` for additional information."
         return e
     if name == "trial":
         e = discord.Embed(title="NOVUS | Trial Membership Pathways", color=COLOR,
@@ -103,10 +105,12 @@ class NativeInfo(commands.Cog):
         if os.getenv("NOVUS_NATIVE_INFO_ENABLED", "").lower() != "true":
             return
         name = message.content.strip().lower()
-        if name not in {"!reqs", "!trial", "!ranks", "!welcome", "!icon", "!banner"}:
+        if not name.startswith("!") or name[1:] not in COMMANDS:
             return
         name = name[1:]
         allowed = {x.strip() for x in os.getenv("NOVUS_NATIVE_INFO_CHANNELS", "").split(",") if x.strip()}
+        if not allowed and os.getenv("NOVUS_NATIVE_INFO_GLOBAL", "").lower() != "true":
+            return
         if allowed and str(message.channel.id) not in allowed:
             return
         path = asset_for(name)
@@ -122,4 +126,7 @@ class NativeInfo(commands.Cog):
         await message.channel.send(**kwargs)
 
 async def setup(bot):
+    if not bot.intents.message_content:
+        LOG.info("Native info commands inactive: message content intent disabled")
+        return
     await bot.add_cog(NativeInfo(bot))
