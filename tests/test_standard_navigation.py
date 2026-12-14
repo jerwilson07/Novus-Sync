@@ -25,7 +25,8 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
             interaction=NS(data={"values":values},response=NS(send_message=AsyncMock()))
             await menu.callback(interaction)
             interaction.response.send_message.assert_awaited_once()
-        self.assertEqual(view.show_info.await_count,4)
+        self.assertEqual(view.show_info.await_count,len(STANDARD_OPTIONS))
+        self.assertEqual(STANDARD_OPTIONS[:2], (("rules","Rules"),("requirements","Membership Requirements")))
 
     async def test_migration_edits_once_and_retains_message(self):
         embed=discord.Embed(title="✦ NOVUS | The Standard",description="Original text")
@@ -35,7 +36,8 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
                    components=rows(STANDARD_LEGACY_CONTROLS))
         async def edit(**kwargs):
             self.assertEqual(kwargs["allowed_mentions"].to_dict(),{"parse":[]})
-            message.components=rows([kwargs["view"].children[0].custom_id])
+            menu=kwargs["view"].children[0]
+            message.components=[NS(children=[NS(custom_id=menu.custom_id,options=menu.options)])]
             message.embeds=[kwargs["embed"]] if "embed" in kwargs else message.embeds
         message.edit=AsyncMock(side_effect=edit)
         async def history(**kwargs):
@@ -126,7 +128,7 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(description),4096)
         self.assertIn("file",interaction.followup.send.call_args.kwargs)
         self.assertEqual(interaction.followup.send.call_args.kwargs["embed"].image.url,"attachment://reqs.png")
-        self.assertEqual(application_membership_requirements(interaction.guild).removesuffix("\n\u200b"),format_membership_requirements(interaction.guild))
+        self.assertEqual(application_membership_requirements(interaction.guild).removesuffix("\n\u200b"),format_membership_requirements(interaction.guild).replace("200+ total raid KC","200+ KC").replace("100+ total raid KC","100+ KC"))
         self.assertIn("Infernal Cape or Dizana's Quiver",description)
         self.assertIn("Use `!trial`",description)
         interaction.response.send_message.assert_not_awaited()
@@ -169,3 +171,18 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("**one**",lines[0])
         self.assertIn("<:infernal:1578239952813293618> or <:quiver:1578239642048798720>",lines[2])
         self.assertTrue(all(line.endswith(" ".join(RAID_ICONS[k] for k in ("cox","tob","toa","tfa"))) for line in lines[1:]))
+
+
+    async def test_rules_dropdown_uses_exact_shared_code_of_conduct(self):
+        from cogs.native_ticket_cog import panel_channel, community_rules_embed
+        bot=NS(user=NS(id=42))
+        cog=NS(public_enabled=True,standard_message_id=123,bot=bot)
+        interaction=NS(guild_id=GUILD_ID,channel_id=panel_channel("application"),
+            guild=NS(emojis=[]),message=NS(id=123,author=bot.user),
+            response=NS(edit_message=AsyncMock()),followup=NS(send=AsyncMock()))
+        await StandardInfoView(cog).show_info(interaction,"rules")
+        kwargs=interaction.followup.send.call_args.kwargs
+        self.assertTrue(kwargs["ephemeral"])
+        self.assertEqual(kwargs["embed"].to_dict(),community_rules_embed().to_dict())
+        self.assertNotIn("file",kwargs)
+        self.assertEqual(interaction.response.edit_message.call_args.kwargs["view"].children[0].options[0].value,"rules")
