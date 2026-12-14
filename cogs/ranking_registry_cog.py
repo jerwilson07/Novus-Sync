@@ -182,13 +182,19 @@ class RankingRegistryCog(commands.Cog):
                                 if member is None:
                                     return
                                 try:
+                                    from cogs.trial_kc_eligibility_cog import episode
+                                    before=episode(member.id)
+                                    if before is None:
+                                        return
                                     result=await asyncio.wait_for(app.graduation_evidence(guild,member,fresh=True),timeout=12)
+                                    after=episode(member.id)
                                 except Exception:
                                     return
                                 from ranking_rank_evidence import PATHWAYS
                                 if (result and result.get("graduation") is True
                                         and PATHWAYS.get(result.get("pathway"))==row["trial_pathway"]
-                                        and result.get("episode_id") is not None):
+                                        and after is not None
+                                        and result.get("episode_id")==before["episode_id"]==after["episode_id"]):
                                     row["trial_pathway_completed"]=True
                             for row in trial_rows:
                                 if int(time.time())-snapshot["generated_at"]>=90:
@@ -199,7 +205,7 @@ class RankingRegistryCog(commands.Cog):
                     self.contributions_cached=snapshot
                 else:
                     primary,alts=await asyncio.to_thread(read_links)
-                    self.contributions_cached=build_contributions_snapshot(group,primary,alts,guild)
+                    self.contributions_cached=build_contributions_snapshot(group,primary,alts,guild,external_trial_profiles=external)
             except Exception:
                 logger.warning("Contributions membership unavailable; withholding snapshot")
                 raise web.HTTPServiceUnavailable() from None
