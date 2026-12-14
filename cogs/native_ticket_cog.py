@@ -47,7 +47,7 @@ def participant_actor_allowed(kind, *, staff, owner, public, add):
 def ticket_access_note(kind):
     text="Provide relevant details, screenshots or clips here. Keep discussion constructive and allow reviewers time to respond."
     if kind in OWNER_SHAREABLE_KINDS:
-        return text+"\n\nUse **Add Member** to invite someone involved. They can read previous messages. Only staff can remove participants."
+        return text+"\n\nUse **Add Member** to invite someone involved. They can read previous messages."
     if kind=="report":
         return text+"\n\nStaff can invite relevant participants if needed. Ask staff before involving others."
     return text
@@ -1684,7 +1684,7 @@ class NativeTicketCog(commands.Cog):
         try:
             record,*_=await self.verified_staff_context(interaction,participant_access=True,add=add)
         except Exception:
-            await interaction.followup.send("Ticket owners can invite members in eligible tickets. Only staff can remove participants or manage report access.",ephemeral=True)
+            await interaction.followup.send("You do not have permission to perform this participant action in this ticket.",ephemeral=True)
             return
         await interaction.followup.send(
             "Choose a member. Added members can read previous messages." if add else "Choose a participant to remove.",
