@@ -426,7 +426,7 @@ class VouchesCog(commands.Cog):
         try:
             embed = discord.Embed(
                 title="New Trial Vouch",
-                color=discord.Color.green() if total >= REQUIRED_VOUCHES else discord.Color.blurple(),
+                color=discord.Color.green() if total >= REQUIRED_VOUCHES else discord.Color(0x00A8E1),
                 timestamp=datetime.datetime.now(datetime.timezone.utc),
             )
             embed.add_field(name="Trial Member", value=trial.mention, inline=False)
@@ -620,7 +620,7 @@ class VouchesCog(commands.Cog):
             title="✦ Novus Trial Vouches",
             description=f"**Trial Member:** {member.mention}",
             color=discord.Color.green() if len(rows) >= REQUIRED_VOUCHES
-            else discord.Color.blurple(),
+            else discord.Color(0x00A8E1),
         )
         embed.add_field(
             name="Vouch Progress",
