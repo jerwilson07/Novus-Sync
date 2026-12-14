@@ -362,11 +362,25 @@ ROSTER_TITLES = frozenset(("NOVUS | Leadership & Staff", "✦ NOVUS | Leadership
 STANDARD_LEGACY_CONTROLS = {"novus:standard:v1:"+k for k in ("requirements","trials","ranks","diary")}
 STANDARD_SELECT_ID = "novus:standard:v2:navigate"
 STANDARD_OPTIONS = (
+    ("rules", "Rules"),
     ("requirements", "Membership Requirements"),
     ("trials", "Trial Pathways"),
     ("ranks", "Clan Ranks"),
     ("diary", "PvM Diary"),
 )
+
+
+COMMUNITY_RULES_DESCRIPTION = "Novus is a PvM-first, social-second clan built on high-quality gameplay, continuous improvement and mutual respect. We value skill, accountability and teamwork without ego or unnecessary drama.\n\n**Our Culture**\nLeave your ego at the door. Confidence and friendly banter are welcome; elitism, gatekeeping, belittling others and unnecessary drama are not. Accept constructive feedback, own your mistakes and respect your teammates' time.\n\n**Game Integrity**\nFollow Jagex's rules. Botting, RWT, cheating and promoting prohibited activities are not tolerated. Scamming, luring or intentionally deceiving members will result in **immediate removal**.\n\n**PvM & Splits**\nAll PvM is split by default. FFA requires unanimous agreement before the activity begins, including Ironmen. The requesting player must retain proof of agreement.\nArrive prepared, bring appropriate gear and play to the best of your ability. No intentional griefing, flaming, raging or excessive blaming.\n\n**Respect & Communication**\nNo harassment, discrimination, personal attacks, stalking or intimidation. Racism, slurs and hate speech may result in immediate removal or a permanent ban. Keep personal disputes and divisive political discussions out of Novus.\n\n**Discord & Voice Channels**\nUse designated channels for conversations, LFG and media. No spam, excessive pings or unapproved advertising. Respect others in voice chat; minimize background noise, talking over others and disruptions during PvM.\n\n**Item Loans**\nLoans are at the lender's own risk. Full-value collateral and supporting evidence are strongly encouraged.\n\n**Membership & Tenure**\nDepartures and returns are subject to our established membership and tenure policies. Reinstatement is at staff discretion.\n\n**Disciplinary Process**\nWarnings, temporary restrictions or removal may be issued based on the severity and recurrence of misconduct. Staff reserve the right to address behavior that negatively impacts the community, even if not explicitly listed above.\n\n**Earn your achievements. Respect your teammates. Enjoy the game.**"
+
+def community_rules_embed():
+    return discord.Embed(title=branded_title("NOVUS | Code of Conduct"),
+                         description=COMMUNITY_RULES_DESCRIPTION,color=CYAN)
+
+def standard_menu_current(message):
+    return any(
+        getattr(component,"custom_id",None)==STANDARD_SELECT_ID
+        and [(option.value,option.label) for option in getattr(component,"options",())] == list(STANDARD_OPTIONS)
+        for row in message.components for component in row.children)
 
 
 class StandardInfoView(discord.ui.View):
@@ -398,7 +412,9 @@ class StandardInfoView(discord.ui.View):
             matches=[e for e in guild.emojis if e.name.casefold()==name.casefold()]
             return (str(matches[0])+" ") if len(matches)==1 else ""
         filename=None
-        if kind=="requirements":
+        if kind=="rules":
+            embed=community_rules_embed()
+        elif kind=="requirements":
             embed=discord.Embed(title="NOVUS | Membership Requirements",color=CYAN,description=(
                 "**Raid Killcount**\n"
                 "Meet one of the following:\n"
@@ -1137,10 +1153,10 @@ class NativeTicketCog(commands.Cog):
             desired=message.embeds[0].copy()
             desired.description=STANDARD_INTRO
             desired.colour=discord.Colour(CYAN)
-            if controls(message)==STANDARD_LEGACY_CONTROLS or message.embeds[0].description!=STANDARD_INTRO or message.embeds[0].colour!=desired.colour:
+            if not standard_menu_current(message) or message.embeds[0].description!=STANDARD_INTRO or message.embeds[0].colour!=desired.colour:
                 await message.edit(embed=desired,view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
             fresh=await channel.fetch_message(message.id)
-            if not is_standard(fresh) or controls(fresh)!=expected or fresh.embeds[0].description!=STANDARD_INTRO or fresh.embeds[0].colour!=desired.colour:
+            if not is_standard(fresh) or controls(fresh)!=expected or not standard_menu_current(fresh) or fresh.embeds[0].description!=STANDARD_INTRO or fresh.embeds[0].colour!=desired.colour:
                 raise ValueError("Native Standard dropdown readback mismatch")
             self.standard_message_id=message.id
             logger.info("Native Standard verified message=%s",message.id)
@@ -1438,9 +1454,8 @@ class NativeTicketCog(commands.Cog):
             if (not isinstance(channel,discord.TextChannel) or
                     channel.id!=1532827531487477800 or channel.guild.id!=GUILD_ID):
                 raise ValueError("Rules channel identity mismatch")
-            title=branded_title("NOVUS | Code of Conduct")
-            description="Novus is a PvM-first, social-second clan built on high-quality gameplay, continuous improvement and mutual respect. We value skill, accountability and teamwork without ego or unnecessary drama.\n\n**Our Culture**\nLeave your ego at the door. Confidence and friendly banter are welcome; elitism, gatekeeping, belittling others and unnecessary drama are not. Accept constructive feedback, own your mistakes and respect your teammates' time.\n\n**Game Integrity**\nFollow Jagex's rules. Botting, RWT, cheating and promoting prohibited activities are not tolerated. Scamming, luring or intentionally deceiving members will result in **immediate removal**.\n\n**PvM & Splits**\nAll PvM is split by default. FFA requires unanimous agreement before the activity begins, including Ironmen. The requesting player must retain proof of agreement.\nArrive prepared, bring appropriate gear and play to the best of your ability. No intentional griefing, flaming, raging or excessive blaming.\n\n**Respect & Communication**\nNo harassment, discrimination, personal attacks, stalking or intimidation. Racism, slurs and hate speech may result in immediate removal or a permanent ban. Keep personal disputes and divisive political discussions out of Novus.\n\n**Discord & Voice Channels**\nUse designated channels for conversations, LFG and media. No spam, excessive pings or unapproved advertising. Respect others in voice chat; minimize background noise, talking over others and disruptions during PvM.\n\n**Item Loans**\nLoans are at the lender's own risk. Full-value collateral and supporting evidence are strongly encouraged.\n\n**Membership & Tenure**\nDepartures and returns are subject to our established membership and tenure policies. Reinstatement is at staff discretion.\n\n**Disciplinary Process**\nWarnings, temporary restrictions or removal may be issued based on the severity and recurrence of misconduct. Staff reserve the right to address behavior that negatively impacts the community, even if not explicitly listed above.\n\n**Earn your achievements. Respect your teammates. Enjoy the game.**"
-            embed=discord.Embed(title=title,description=description,color=CYAN)
+            embed=community_rules_embed()
+            title,description=embed.title,embed.description
             def receipt():
                 with self.store.transaction() as db:
                     db.execute("CREATE TABLE IF NOT EXISTS native_community_rules_v1 (id INTEGER PRIMARY KEY CHECK(id=1), message_id INTEGER NOT NULL)")
