@@ -58,6 +58,11 @@ ASSET_KEYS = {"reqs": "NOVUS_REQS_ART", "trial": "NOVUS_TRIAL_ART",
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ASSETS = {"reqs": "reqs.png", "trial": "rpp.png"}
 COMMANDS = frozenset({"reqs", "trial", "ranks", "welcome", "icon", "banner"})
+# Reuse the canonical animated artwork already hosted by Novus Apex.
+ARTWORK_URLS = {
+    "icon": "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets/Novus_Animated.webp",
+    "banner": "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets/Novus_Animated_Banner.webp",
+}
 
 def asset_for(name):
     raw = os.getenv(ASSET_KEYS.get(name, ""), DEFAULT_ASSETS.get(name, "")).strip()
@@ -114,7 +119,7 @@ class NativeInfo(commands.Cog):
         if allowed and str(message.channel.id) not in allowed:
             return
         path = asset_for(name)
-        if name in ASSET_KEYS and path is None:
+        if name in ASSET_KEYS and path is None and name not in ARTWORK_URLS:
             LOG.warning("Native info artwork not configured for %s; response withheld", name)
             return
         embed = build_embed(name)
@@ -123,6 +128,8 @@ class NativeInfo(commands.Cog):
             file = discord.File(path, filename=path.name)
             embed.set_image(url=f"attachment://{path.name}")
             kwargs["file"] = file
+        elif name in ARTWORK_URLS:
+            embed.set_image(url=ARTWORK_URLS[name])
         await message.channel.send(**kwargs)
 
 async def setup(bot):
