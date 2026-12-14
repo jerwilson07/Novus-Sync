@@ -8,6 +8,7 @@ from pathlib import Path
 import discord
 from discord.ext import commands
 from novus_emojis import EMOJIS
+from novus_artwork import ASSET_KEYS, ARTWORK_URLS, DEFAULT_ASSETS, ROOT, asset_for
 from novus_brand_palette import CHAMPAGNE
 from novus_channels import GUILD_ID, CREATE_LFG_CHANNEL, SUPPORT_CHANNEL, PB_LEADERBOARD_CHANNEL, TOB_GUIDE_CHANNEL, TOA_GUIDE_CHANNEL, TFA_GUIDE_CHANNEL
 from novus_roles import ROLE_IDS
@@ -56,25 +57,7 @@ Find teammates and select your activity notifications in <#{CREATE_LFG_CHANNEL}>
 -# PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.
 
 See you on 346!"""
-ASSET_KEYS = {"reqs": "NOVUS_REQS_ART", "trial": "NOVUS_TRIAL_ART",
-              "icon": "NOVUS_ICON_ART", "banner": "NOVUS_BANNER_ART"}
-ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_ASSETS = {"reqs": "reqs.png", "trial": "rpp.png"}
 COMMANDS = frozenset({"reqs", "trial", "ranks", "welcome", "icon", "banner"})
-# Reuse the canonical animated artwork already hosted by Novus Apex.
-ARTWORK_URLS = {
-    "icon": "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets/Novus_Animated.webp",
-    "banner": "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets/Novus_Animated_Banner.webp",
-}
-
-def asset_for(name):
-    raw = os.getenv(ASSET_KEYS.get(name, ""), DEFAULT_ASSETS.get(name, "")).strip()
-    if not raw:
-        return None
-    path = Path(raw)
-    if not path.is_absolute():
-        path = ROOT / path
-    return path if path.is_file() else None
 
 def build_embed(name):
     if name == "reqs":
