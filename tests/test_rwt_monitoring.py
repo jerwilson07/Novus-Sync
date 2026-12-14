@@ -194,3 +194,26 @@ class ReviewExampleTests(unittest.IsolatedAsyncioTestCase):
             store.record_example(123)
             self.assertTrue(Store(path).example_posted())
             self.assertEqual(store.adjustments(),{})
+
+
+class CompactReviewLayoutTests(unittest.IsolatedAsyncioTestCase):
+    async def test_live_layout(self):
+        from cogs.rwt_monitoring_cog import embed_for, view_for
+        row = {"author_id":123,"channel_id":456,"id":789,"content":"Anyone selling GP?",
+               "reason":"Direct request","score":95,"status":"pending","removed":0,
+               "reviewer_id":None,"restore_state":""}
+        embed = embed_for(row)
+        self.assertEqual([f.name for f in embed.fields],["Member","Message","Reason","Detection score","Status"])
+        self.assertEqual(embed.fields[0].value,"<@123>")
+        self.assertEqual(embed.fields[1].value,f"Anyone selling GP?\n[Jump to message](https://discord.com/channels/{GUILD_ID}/456/789)")
+        self.assertEqual([b.label for b in view_for(row).children],["Approve Message","Quarantine","Inconclusive"])
+        row["content"] = "a"*2000
+        self.assertLessEqual(len(embed_for(row).fields[1].value),1024)
+
+    async def test_example_layout(self):
+        from cogs.rwt_monitoring_cog import example_payload
+        embed,view = example_payload()
+        self.assertEqual([f.name for f in embed.fields],["Member","Message","Reason","Detection score","Status"])
+        self.assertEqual(embed.fields[0].value,"Example member")
+        self.assertIn("\nJump to message",embed.fields[1].value)
+        self.assertTrue(all(b.disabled for b in view.children))

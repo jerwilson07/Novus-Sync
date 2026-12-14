@@ -15,6 +15,7 @@ TITLE = "🟡 Novus | RWT Review"
 AREA51_CHANNEL_ID = 1580675660811206837
 NONE = discord.AllowedMentions.none()
 EXAMPLE_KEY = "rwt_staff_review_example_20261213_v1"
+EXAMPLE_LAYOUT_KEY = EXAMPLE_KEY + ":compact_v2"
 EXAMPLE_FOOTER = "Example only · No moderation action or learning"
 DECISIONS = {"dismiss": "Approved message", "confirm": "Confirmed violation", "unclear": "Inconclusive"}
 
@@ -32,15 +33,19 @@ class Store:
                 pattern TEXT PRIMARY KEY, confirmed INTEGER NOT NULL DEFAULT 0,
                 dismissed INTEGER NOT NULL DEFAULT 0)""")
 
-    def example_posted(self):
+    def example_posted(self, key=EXAMPLE_KEY):
+        return self.example_message_id(key) is not None
+
+    def example_message_id(self, key=EXAMPLE_KEY):
         with closing(self.connect()) as db:
             db.execute("CREATE TABLE IF NOT EXISTS rwt_demo_delivery (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
-            return db.execute("SELECT message_id FROM rwt_demo_delivery WHERE key=?", (EXAMPLE_KEY,)).fetchone() is not None
+            row = db.execute("SELECT message_id FROM rwt_demo_delivery WHERE key=?", (key,)).fetchone()
+            return row["message_id"] if row else None
 
-    def record_example(self, message_id):
+    def record_example(self, message_id, key=EXAMPLE_KEY):
         with closing(self.connect()) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS rwt_demo_delivery (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
-            db.execute("INSERT OR IGNORE INTO rwt_demo_delivery VALUES (?,?)", (EXAMPLE_KEY,message_id))
+            db.execute("INSERT OR IGNORE INTO rwt_demo_delivery VALUES (?,?)", (key,message_id))
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5)
@@ -129,15 +134,19 @@ def private_staff_channel(guild):
     perms = channel.permissions_for(guild.me)
     return channel if perms.view_channel and perms.send_messages and perms.embed_links else None
 
-def embed_for(row):
+def embed_for(row, example=False):
     status = DECISIONS.get(row["status"], "Pending staff review")
     embed = discord.Embed(title=TITLE, color=0xF0B232)
-    embed.add_field(name="Member",value=f'<@{row["author_id"]}>',inline=True)
-    embed.add_field(name="Channel",value=f'<#{row["channel_id"]}>',inline=True)
+    embed.add_field(name="Member",value="Example member" if example else f'<@{row["author_id"]}>',inline=False)
     # Escape formatting and mentions; original text is retained in SQLite.
     body = discord.utils.escape_mentions(discord.utils.escape_markdown(row["content"]))
-    embed.add_field(name="Message",value=body[:1000] or "(empty)",inline=False)
-    embed.add_field(name="Original Message",value=f'[Jump to message](https://discord.com/channels/{GUILD_ID}/{row["channel_id"]}/{row["id"]})' + (" (deleted; evidence above)" if row["removed"] else ""),inline=False)
+    link = "Jump to message (shown on real alerts)" if example else (
+        f'[Jump to message](https://discord.com/channels/{GUILD_ID}/{row["channel_id"]}/{row["id"]})'
+        + (" (deleted; evidence above)" if row["removed"] else ""))
+    available = 1024 - len(link) - 1
+    if len(body) > available:
+        body = body[:available-1] + "…"
+    embed.add_field(name="Message",value=(body or "(empty)")+"\n"+link,inline=False)
     embed.add_field(name="Reason",value=row["reason"],inline=False)
     embed.add_field(name="Detection score",value=str(row["score"]),inline=True)
     visibility = "Quarantined" if row["removed"] else "Not removed"
@@ -172,8 +181,6 @@ class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:r
 
 def view_for(row):
     view = discord.ui.View(timeout=None)
-    if not row["removed"]:
-        view.add_item(discord.ui.Button(label="View Message",url=f'https://discord.com/channels/{GUILD_ID}/{row["channel_id"]}/{row["id"]}'))
     if row["status"] == "pending":
         for decision in DECISIONS:
             view.add_item(ReviewButton(row["id"],decision))
@@ -183,11 +190,8 @@ def example_payload():
     row = {"author_id":0,"channel_id":0,"content":"Anyone looking to get rid of some GP?",
            "reason":"Possible GP transaction using indirect disposal language; payment is not explicit.",
            "score":74,"status":"pending","removed":0,"reviewer_id":None,"restore_state":"","id":0}
-    embed = embed_for(row)
+    embed = embed_for(row, example=True)
     embed.title = TITLE + " · Example"
-    embed.set_field_at(0,name="Member",value="Example member",inline=True)
-    embed.set_field_at(1,name="Channel",value="Community channel (example)",inline=True)
-    embed.set_field_at(3,name="Original Message",value="Jump to message (shown on real alerts)",inline=False)
     embed.set_footer(text=EXAMPLE_FOOTER)
     view = discord.ui.View(timeout=None)
     for decision in DECISIONS:
@@ -219,7 +223,7 @@ class RWTMonitoring(commands.Cog):
     async def on_ready(self):
         # One demonstration in private mod-chat, not a recurring post.
         async with self.lock:
-            if self.store.example_posted():
+            if self.store.example_posted(EXAMPLE_LAYOUT_KEY):
                 return
             guild = self.bot.get_guild(GUILD_ID)
             channel = private_staff_channel(guild) if guild else None
@@ -227,16 +231,35 @@ class RWTMonitoring(commands.Cog):
                 log.warning("RWT review example not posted: private staff channel or history access unavailable")
                 return
             try:
-                async for message in channel.history(limit=100):
-                    if message.author.id == self.bot.user.id and any(
-                            e.title == TITLE + " · Example" and e.footer.text == EXAMPLE_FOOTER
-                            for e in message.embeds):
-                        self.store.record_example(message.id)
-                        return
+                message = None
+                prior_id = self.store.example_message_id()
+                if prior_id:
+                    try:
+                        candidate = await channel.fetch_message(prior_id)
+                        if candidate.author.id == self.bot.user.id and any(
+                                e.title == TITLE + " · Example" and e.footer.text == EXAMPLE_FOOTER
+                                for e in candidate.embeds):
+                            message = candidate
+                    except discord.NotFound:
+                        pass
+                if message is None:
+                    async for candidate in channel.history(limit=100):
+                        if candidate.author.id == self.bot.user.id and any(
+                                e.title == TITLE + " · Example" and e.footer.text == EXAMPLE_FOOTER
+                                for e in candidate.embeds):
+                            message = candidate
+                            break
                 embed,view = example_payload()
-                message = await channel.send(embed=embed,view=view,allowed_mentions=NONE)
+                if message is not None:
+                    await message.edit(embed=embed,view=view,allowed_mentions=NONE)
+                    log.info("RWT staff review example updated: %s",message.jump_url)
+                elif prior_id:
+                    return
+                else:
+                    message = await channel.send(embed=embed,view=view,allowed_mentions=NONE)
+                    log.info("RWT staff review example posted: %s",message.jump_url)
                 self.store.record_example(message.id)
-                log.info("RWT staff review example posted: %s",message.jump_url)
+                self.store.record_example(message.id, EXAMPLE_LAYOUT_KEY)
             except discord.HTTPException:
                 log.exception("RWT staff review example delivery failed")
 
