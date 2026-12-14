@@ -41,3 +41,15 @@ class DeploymentManifestTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             self.apply(data)
         self.assertEqual(self.store.snapshot().revision,0)
+
+
+    def test_admin_champagne_preserves_general_and_diary(self):
+        before=dict(self.store.snapshot().values)
+        data=self.request()
+        data["changes"]={"branding.admin_color":"#D2AA7A"}
+        snapshot,status=self.apply(data)
+        self.assertEqual(status,"applied")
+        self.assertEqual(snapshot.values["branding.admin_color"],"#D2AA7A")
+        for key in ("branding.general_color","branding.diary_color"):
+            self.assertEqual(snapshot.values[key],before[key])
+        self.assertEqual(self.apply(data)[1],"already applied")

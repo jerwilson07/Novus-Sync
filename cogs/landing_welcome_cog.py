@@ -15,8 +15,8 @@ from novus_roles import GUILD_ID
 
 log = logging.getLogger("WOMBot")
 CYAN = "#00A8E1"
-GOLD = "#C5A059"
-NAVY = "#0D1420"
+GOLD = "#D2AA7A"
+NAVY = "#111314"
 TEST_CHANNEL_ID = 1580675660811206837
 TEST_KEY = "landing-welcome-preview-vecs-20261213-v1"
 DB = os.path.join(os.environ.get("NOVUS_DATA_DIR") or ".", "wom_multi.db")
@@ -49,7 +49,7 @@ def render_card(icon_bytes, display_name, member_count, avatar_bytes=None):
     d = ImageDraw.Draw(im)
     for y in range(h):
         t = y / (h - 1)
-        d.line((0, y, w, y), fill=(int(16-7*t), int(25-12*t), int(39-20*t)))
+        d.line((0, y, w, y), fill=(int(30-13*t), int(32-13*t), int(35-15*t)))
     d.rounded_rectangle((12, 12, w-13, h-13), radius=28, outline=GOLD, width=2)
     d.line((350, 70, 350, 410), fill="#675739", width=2)
     # Preserve the original seasonal artwork in a softly rounded square.

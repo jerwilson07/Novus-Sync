@@ -1,1 +1,8 @@
-{"enabled":false}
+{
+  "enabled": true,
+  "request_id": "champagne-admin-20261214",
+  "expected_revision": 0,
+  "changes": {
+    "branding.admin_color": "#D2AA7A"
+  }
+}

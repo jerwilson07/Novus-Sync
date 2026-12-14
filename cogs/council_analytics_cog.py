@@ -1247,8 +1247,8 @@ def render_dashboards(d):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import math
-    BG="#10151f"; PANEL="#192231"; FG="#f0f4fc"; MUTED="#a5b2c5"
-    BLUE="#8197fa"; GREEN="#4ad6a1"; GOLD="#e7bb68"; RED="#e8828a"
+    BG="#111314"; PANEL="#1e2023"; FG="#f0f4fc"; MUTED="#a5b2c5"
+    BLUE="#8197fa"; GREEN="#4ad6a1"; GOLD="#d2aa7a"; RED="#e8828a"
     images=[]
     def bar(title,pairs,color=BLUE,share=False):
         pairs=[(k,v) for k,v in pairs if v is not None]

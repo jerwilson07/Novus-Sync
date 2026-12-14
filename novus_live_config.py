@@ -23,7 +23,7 @@ class ConfigConflict(ConfigError):
 DEFAULTS = MappingProxyType({
     "branding.general_color": "#00A8E1",
     "branding.diary_color": "#FF626A",
-    "branding.admin_color": "#EAC17B",
+    "branding.admin_color": "#D2AA7A",
 })
 
 
@@ -164,7 +164,7 @@ class LiveConfig:
             raise ConfigError("Invalid deployment request ID")
         if type(expected) is not int or expected < 0:
             raise ConfigError("Invalid deployment revision")
-        if not isinstance(changes,dict) or not changes or set(changes)-{"branding.general_color","branding.diary_color"}:
+        if not isinstance(changes,dict) or not changes or set(changes)-{"branding.general_color","branding.diary_color","branding.admin_color"}:
             raise ConfigError("Unsupported deployment changes")
         changes = {key:validate(key,value) for key,value in changes.items()}
         payload = self._encode({"expected_revision":expected,"changes":changes})
