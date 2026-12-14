@@ -573,7 +573,7 @@ class CouncilAnalyticsCog(commands.Cog):
         title=("✦ Monthly Novus Report | Lifetime Edition" if lifetime else
                f"✦ Monthly Novus Report | {start.astimezone(ET):%B %Y}" if preview else
                f"✦ {report_date:%B} {report_date.day} Council Report | {review_label}")
-        embed=discord.Embed(title=title,description=f"**{period}**\n{'Earliest verified WOM/clan records to date.' if lifetime else 'Previous calendar month.'}\nCouncil only • Aggregate metrics",color=discord.Color.blurple(),timestamp=now())
+        embed=discord.Embed(title=title,description=f"**{period}**\n{'Earliest verified WOM/clan records to date.' if lifetime else 'Previous calendar month.'}\nCouncil only • Aggregate metrics",color=discord.Color(0xD2AA7A),timestamp=now())
         if preview:
             embed.title += " | Preview"
         embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
@@ -777,7 +777,7 @@ class CouncilAnalyticsCog(commands.Cog):
         try:
             for name,data in recovered:
                 files.append(discord.File(io.BytesIO(data),filename=name))
-                cards.append(discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+name))
+                cards.append(discord.Embed(color=discord.Color(0xD2AA7A)).set_image(url="attachment://"+name))
             ordered=place_monthly_pvm_card(cards,files,leader)
             if self.council_channel(guild)!=channel:
                 raise RuntimeError("Council privacy changed")
@@ -977,7 +977,7 @@ class CouncilAnalyticsCog(commands.Cog):
         try:
             for filename,data in await self.recover_november_dashboard_files(message):
                 files.append(discord.File(io.BytesIO(data),filename=filename))
-                cards.append(discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+filename))
+                cards.append(discord.Embed(color=discord.Color(0xD2AA7A)).set_image(url="attachment://"+filename))
             if self.council_channel(guild)!=channel:
                 raise RuntimeError("Council channel privacy changed")
             filenames=[f.filename for f in files]
@@ -1114,7 +1114,7 @@ class CouncilAnalyticsCog(commands.Cog):
                 if not content.startswith(b"\x89PNG\r\n\x1a\n"):
                     raise RuntimeError("Dashboard is not a PNG")
                 files.append(discord.File(io.BytesIO(content),filename=attachment.filename))
-                cards.append(discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+attachment.filename))
+                cards.append(discord.Embed(color=discord.Color(0xD2AA7A)).set_image(url="attachment://"+attachment.filename))
             if not cards or self.council_channel(guild)!=channel:
                 return
             filenames=[f.filename for f in files]
@@ -1414,7 +1414,7 @@ def remove_monthly_pvm_fields(embed):
             embed.remove_field(i)
 
 def monthly_pvm_card(metrics,backfill=False,guild=None):
-    embed=discord.Embed(title="Monthly PvM Leaders",color=discord.Color.blurple())
+    embed=discord.Embed(title="Monthly PvM Leaders",color=discord.Color(0xD2AA7A))
     weighted=metrics.get("pvm_score_version")==PVM_SCORE_VERSION
     def lines(rows,composite=False):
         result=[]
@@ -1465,7 +1465,7 @@ def dashboard_message(embed,images,d,guild=None):
     charts=[];files=[]
     for name,img in images:
         filename=f"novus-{name}-v3.png"
-        card=discord.Embed(color=discord.Color.blurple()).set_image(url="attachment://"+filename)
+        card=discord.Embed(color=discord.Color(0xD2AA7A)).set_image(url="attachment://"+filename)
         charts.append(card)
         files.append(discord.File(img,filename=filename))
     return embed,place_monthly_pvm_card(charts,files,leader),files
