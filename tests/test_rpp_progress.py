@@ -5,13 +5,21 @@ class RPPTests(unittest.TestCase):
     def test_exact_task_ids_and_identity(self):
         tasks=[{"index":i,"name":n,"monster":m,"completed":True,"exempt":False} for i,n,m in RPP_CA]
         result=rpp_progress({},{"data":tasks})
-        self.assertEqual(result["ca_completed"],8)
+        self.assertEqual(result["ca_completed"],11)
         self.assertTrue(result["staff_approval_required"])
         self.assertFalse(result["manual_proof_required"])
         tasks[0]["monster"]="Wrong"
         self.assertEqual(ca_progress({"data":tasks})[0]["status"],"unverified")
         tasks[1]["exempt"]=True
         self.assertEqual(ca_progress({"data":tasks})[1]["status"],"exempt_needs_review")
+
+    def test_current_whisperer_and_leviathan_tasks(self):
+        from rpp_progress import ca_boss_counts
+        self.assertEqual(ca_boss_counts(), {"Mad Angel":3,"Whisperer":2,"Leviathan":2,"Corrupted Gauntlet":2,"Yama":2})
+        tasks=[{"index":i,"name":n,"monster":m.removeprefix("The "),"completed":True,"exempt":False} for i,n,m in RPP_CA]
+        self.assertEqual(rpp_progress({},{"data":tasks})["ca_completed"],11)
+        values={key:low for _,key,low,_ in RPP_KC}
+        self.assertFalse(rpp_complete(rpp_progress(values,{"data":[t for t in tasks if t["index"] not in (501,509,510)]})))
 
     def test_final_raid_stage_requires_kc_only(self):
         result=rpp_progress({"chambers_of_xeric":5,"theatre_of_blood":5,"tombs_of_amascut_expert":10},None)
