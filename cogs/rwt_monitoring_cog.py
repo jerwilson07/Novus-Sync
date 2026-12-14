@@ -14,6 +14,8 @@ log = logging.getLogger("WOMBot")
 TITLE = "🟡 Novus | RWT Review"
 AREA51_CHANNEL_ID = 1580675660811206837
 NONE = discord.AllowedMentions.none()
+EXAMPLE_KEY = "rwt_staff_review_example_20261213_v1"
+EXAMPLE_FOOTER = "Example only · No moderation action or learning"
 DECISIONS = {"dismiss": "Approved message", "confirm": "Confirmed violation", "unclear": "Inconclusive"}
 
 class Store:
@@ -29,6 +31,16 @@ class Store:
             db.execute("""CREATE TABLE IF NOT EXISTS rwt_feedback (
                 pattern TEXT PRIMARY KEY, confirmed INTEGER NOT NULL DEFAULT 0,
                 dismissed INTEGER NOT NULL DEFAULT 0)""")
+
+    def example_posted(self):
+        with closing(self.connect()) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS rwt_demo_delivery (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
+            return db.execute("SELECT message_id FROM rwt_demo_delivery WHERE key=?", (EXAMPLE_KEY,)).fetchone() is not None
+
+    def record_example(self, message_id):
+        with closing(self.connect()) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS rwt_demo_delivery (key TEXT PRIMARY KEY, message_id INTEGER NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO rwt_demo_delivery VALUES (?,?)", (EXAMPLE_KEY,message_id))
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5)
@@ -167,6 +179,24 @@ def view_for(row):
             view.add_item(ReviewButton(row["id"],decision))
     return view
 
+def example_payload():
+    row = {"author_id":0,"channel_id":0,"content":"Anyone looking to get rid of some GP?",
+           "reason":"Possible GP transaction using indirect disposal language; payment is not explicit.",
+           "score":74,"status":"pending","removed":0,"reviewer_id":None,"restore_state":"","id":0}
+    embed = embed_for(row)
+    embed.title = TITLE + " · Example"
+    embed.set_field_at(0,name="Member",value="Example member",inline=True)
+    embed.set_field_at(1,name="Channel",value="Community channel (example)",inline=True)
+    embed.set_field_at(3,name="Original Message",value="Jump to message (shown on real alerts)",inline=False)
+    embed.set_footer(text=EXAMPLE_FOOTER)
+    view = discord.ui.View(timeout=None)
+    for decision in DECISIONS:
+        button = ReviewButton(0,decision).item
+        view.add_item(discord.ui.Button(label=button.label,style=button.style,disabled=True,
+                                       custom_id="rwt-example:"+decision))
+    return embed,view
+
+
 class RWTMonitoring(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -184,6 +214,31 @@ class RWTMonitoring(commands.Cog):
 
     async def cog_unload(self):
         self.bot.remove_dynamic_items(ReviewButton)
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        # One demonstration in private mod-chat, not a recurring post.
+        async with self.lock:
+            if self.store.example_posted():
+                return
+            guild = self.bot.get_guild(GUILD_ID)
+            channel = private_staff_channel(guild) if guild else None
+            if not channel or not channel.permissions_for(guild.me).read_message_history:
+                log.warning("RWT review example not posted: private staff channel or history access unavailable")
+                return
+            try:
+                async for message in channel.history(limit=100):
+                    if message.author.id == self.bot.user.id and any(
+                            e.title == TITLE + " · Example" and e.footer.text == EXAMPLE_FOOTER
+                            for e in message.embeds):
+                        self.store.record_example(message.id)
+                        return
+                embed,view = example_payload()
+                message = await channel.send(embed=embed,view=view,allowed_mentions=NONE)
+                self.store.record_example(message.id)
+                log.info("RWT staff review example posted: %s",message.jump_url)
+            except discord.HTTPException:
+                log.exception("RWT staff review example delivery failed")
 
     @commands.Cog.listener()
     async def on_message(self, message):
