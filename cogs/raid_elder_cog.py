@@ -136,7 +136,7 @@ def rubric_marker_matches(footer,raid):
 
 def rubric(raid):
     title,groups=TEMPLATES[raid]
-    e=discord.Embed(title="NOVUS | Raid Elder Trial Report",color=0xDA373C,description=f"**{title}**\n\nIf selected for a trial teaching run, staff will evaluate you using these {len(criteria(raid))} criteria. N/A is available only where indicated.")
+    e=discord.Embed(title="NOVUS | Raid Elder Trial Report",color=0xFF626A,description=f"**{title}**\n\nIf selected for a trial teaching run, staff will evaluate you using these {len(criteria(raid))} criteria. N/A is available only where indicated.")
     for section,items in groups:
         e.add_field(name=section.upper(),value="\n".join("• "+item.rstrip("*")+(" (N/A allowed)" if item.endswith("*") else "") for item in items),inline=False)
     e.add_field(name="SCORING",value=scoring_for(raid),inline=False)
@@ -147,7 +147,7 @@ def overview(raid):
     title,_=TEMPLATES[raid]
     e=discord.Embed(
         title="✦ Novus Raid Elder • Teaching Trial",
-        color=0xDA373C,
+        color=0xFF626A,
         description=f"Thanks for your interest in teaching **{title}**!\n\n"
                     "Staff will review your application and, if selected, coordinate a trial teaching run. "
                     "You'll be evaluated on raid mechanics, role proficiency, communication and teaching ability.\n\n"
@@ -431,7 +431,7 @@ class Editor(discord.ui.View):
     def embed(self):
         section_indices=[idx for idx,(section,_,_) in enumerate(self.items) if section==self.section]
         section_done=sum(str(idx) in self.values for idx in section_indices)
-        e=discord.Embed(title="NOVUS | Staff Evaluation",color=0xDA373C,
+        e=discord.Embed(title="NOVUS | Staff Evaluation",color=0xFF626A,
             description=f"**{TEMPLATES[self.raid][0]}** · Trial {self.attempt}\n**{self.section.upper()}** · Part {self.part}/{self.parts}\n"
                         f"Encounter: {section_done}/{len(section_indices)} rated · Overall: **{len(self.values)}/{len(self.items)}**\n"
                         "Progress saves automatically.")
@@ -613,7 +613,7 @@ class ElderCog(commands.Cog):
                 existing=m
                 break
         if not existing:
-            e=discord.Embed(title="NOVUS | "+prefix+"Raid Elder Trial Result",color=0x248046 if r["decision"]=="Approve" else 0xF0B232 if r["decision"]=="Additional Trial" else 0xDA373C,
+            e=discord.Embed(title="NOVUS | "+prefix+"Raid Elder Trial Result",color=0x248046 if r["decision"]=="Approve" else 0xF0B232 if r["decision"]=="Additional Trial" else 0xFF626A,
                 description=f"**{TEMPLATES[raid][0]}** · Trial {r['attempt']}\nApplicant: <@{r['applicant']}>\nEvaluator: <@{d['evaluator']}>\nRole / KC: {d['role']}\nRaiders: {d['raiders'] or 'Not specified'}\n\n**{score[0]:g}/{score[1]} · {score[2]:.2f}%**\nCalculated recommendation: {score[3]}\n**Final decision: {r['decision']}**")
             index=0
             for section,items in TEMPLATES[raid][1]:
