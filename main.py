@@ -1333,7 +1333,10 @@ class WOMBot(
                 )
                 and filename != "__init__.py"
                 # Do not load completed startup migrations or retired dashboard code if restored.
-                and filename not in {"api_cog.py", "approved_channel_migration.py"}
+                and filename not in {
+                    "api_cog.py", "approved_channel_migration.py",
+                    "council_server_cleanup_cog.py", "legacy_bingo_cleanup_cog.py",
+                }
                 # Historical harnesses are retired; do not load if accidentally restored.
                 and filename not in {"winner_test_claims.py", "winner_test_cog.py"}
                 # Imported by trial_progress_cog; not a standalone Discord cog.
