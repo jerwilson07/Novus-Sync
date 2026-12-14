@@ -66,7 +66,12 @@ def promotion_entry_label(entry):
 
 
 def upcoming_promotion_label(entry):
-    return f"{promotion_entry_label(entry)} on <t:{int(entry['eligible_at'].timestamp())}:D> ({entry['days_until']}d)"
+    # The countdown is based on the eligibility calendar date, not the join hour.
+    # A midnight UTC timestamp may display the preceding date in Discord.
+    day = entry["eligible_at"].date()
+    date_label = f"{day.strftime('%B')} {day.day}, {day.year}"
+    remaining = entry["days_until"]
+    return f"{promotion_entry_label(entry)} on {date_label} ({'Today' if remaining == 0 else f'{remaining}d'})"
 
 
 def render_promotion_names(value, guild):
@@ -129,6 +134,17 @@ def automatic_promotion_line(heading, line, guild):
             status = check() if match["state"].lower() == "awarded" else "🟡"
             return f"{status} {match['mention']} → {rank_icon}**{tier} CA** ({match['state']})"
     return line
+
+
+def manual_tenure_promotion_line(line, guild):
+    formatted = automatic_promotion_line(AUTO_TENURE_HEADING, line, guild)
+    match = re.match(r"^([-•] )<@!?(\d+)>: ", formatted)
+    if not match:
+        return formatted
+    member_id = int(match.group(2))
+    member = guild.get_member(member_id)
+    name = getattr(member, "display_name", None) or f"Member …{str(member_id)[-6:]}"
+    return match.group(1) + inline_audit_name(" ".join(name.split())) + ": " + formatted[match.end():]
 
 
 def mobile_staff_promotion_embed(embed, guild):
@@ -5194,7 +5210,7 @@ class TasksCog(commands.Cog):
         if automatic_promotions:
             sections.append(
                 "**Automatic Discord Tenure Promotions**\n"
-                + "\n".join(automatic_promotions)
+                + "\n".join(manual_tenure_promotion_line(line, guild) for line in automatic_promotions)
             )
 
         if due_today_promotions:
