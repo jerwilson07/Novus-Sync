@@ -206,7 +206,7 @@ class CompactReviewLayoutTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([f.name for f in embed.fields],["Member","Message","Reason","Detection score","Status"])
         self.assertEqual(embed.fields[0].value,"<@123>")
         self.assertEqual(embed.fields[1].value,f"Anyone selling GP?\n[Jump to message](https://discord.com/channels/{GUILD_ID}/456/789)")
-        self.assertEqual([b.label for b in view_for(row).children],["Approve Message","Quarantine","Inconclusive"])
+        self.assertEqual([b.item.label for b in view_for(row).children],["Approve Message","Quarantine","Inconclusive"])
         row["content"] = "a"*2000
         self.assertLessEqual(len(embed_for(row).fields[1].value),1024)
 
