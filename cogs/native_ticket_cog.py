@@ -528,7 +528,7 @@ class PanelView(discord.ui.View):
             self.add_item(menu)
         else:
             button=discord.ui.Button(label=PANEL_TEXT[panel][2],
-                style=discord.ButtonStyle.danger if panel=="raid-elder" else discord.ButtonStyle.success,
+                style=discord.ButtonStyle.success,
                 custom_id=f"novus:ticket:v1:{panel}",emoji=TYPES[options[0]].emoji or None)
             async def apply(interaction):
                 await self.choose(interaction,options[0])
@@ -948,11 +948,18 @@ class NativeTicketCog(commands.Cog):
                     refresh_application_button = panel=="application" and any(
                         str(getattr(c,"emoji",""))=="📋" for row in message.components for c in row.children
                         if getattr(c,"custom_id",None)=="novus:ticket:v1:application")
+                    def application_control_current(msg):
+                        controls=[c for row in msg.components for c in row.children
+                                  if getattr(c,"custom_id",None)==f"novus:ticket:v1:{panel}"]
+                        return (len(controls)==1 and getattr(controls[0],"label",None)==PANEL_TEXT[panel][2]
+                                and getattr(controls[0],"style",None)==discord.ButtonStyle.success)
+                    refresh_prestige_button = panel in ("pvm-diary","raid-elder") and not application_control_current(message)
+                    refresh_button = refresh_application_button or refresh_prestige_button
                     remove_application_art = panel=="application" and (current.image.url or message.attachments)
                     artwork=None
                     if panel in PANEL_ARTWORK and panel!="application":
                         artwork=await asyncio.to_thread(panel_artwork,panel)
-                    if not remove_application_art and not refresh_application_button and (current.title,current.description,current.colour,current.thumbnail.url)==(desired.title,desired.description,desired.colour,desired.thumbnail.url):
+                    if not remove_application_art and not refresh_button and (current.title,current.description,current.colour,current.thumbnail.url)==(desired.title,desired.description,desired.colour,desired.thumbnail.url):
                         if artwork is None:
                             results[panel]="unchanged"
                             continue
@@ -974,8 +981,8 @@ class NativeTicketCog(commands.Cog):
                     elif artwork is not None:
                         current.set_image(url="attachment://"+PANEL_ARTWORK[panel][0])
                         kwargs["attachments"]=[panel_artwork_file(panel,artwork)]
-                    if refresh_application_button:
-                        view=PanelView(self,"application")
+                    if refresh_button:
+                        view=PanelView(self,panel)
                         kwargs["view"]=view
                     await message.edit(embed=current,allowed_mentions=NO_MENTIONS,**kwargs)
                     verified=await channel.fetch_message(message_id)
@@ -987,6 +994,9 @@ class NativeTicketCog(commands.Cog):
                         if not any(str(getattr(c,"emoji",""))=="📝" for row in verified.components for c in row.children
                                    if getattr(c,"custom_id",None)=="novus:ticket:v1:application"):
                             raise ValueError("Application button icon readback mismatch")
+                    if refresh_prestige_button and not application_control_current(verified):
+                        raise ValueError("Prestige application button readback mismatch")
+                    if refresh_button:
                         self.bot.add_view(view,message_id=message_id)
                         self.views.append(view)
                     if panel=="application" and (verified.embeds[0].image.url or verified.attachments):
