@@ -24,6 +24,7 @@ from discord.ext import commands, tasks
 from native_ticket_policy import CYAN, MEMBERSHIP_COMPLETE_PROMPT, format_membership_requirements, format_membership_trial_pathways
 from novus_emojis import EMOJIS
 from novus_brand_palette import CHAMPAGNE
+from novus_artwork import ARTWORK_URLS
 from novus_channels import TRANSCRIPT_CHANNEL, WELCOME_CHANNELS, AREA51_CHANNEL
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
@@ -1371,7 +1372,8 @@ class ApplicationCog(commands.Cog):
         if not self.uses_native_ticket_marker(channel):
             return card
         card.color=discord.Color(CYAN)
-        card.set_thumbnail(url=self.bot.user.display_avatar.url)
+        guild_icon = getattr(channel.guild, "icon", None)
+        card.set_thumbnail(url=guild_icon.url if guild_icon else ARTWORK_URLS["icon"])
         if submitted or approved:
             # Keep the meaningful approved/trial state, but remove the redundant
             # neutral submitted status; staff eligibility stays private and intact.
@@ -1380,7 +1382,7 @@ class ApplicationCog(commands.Cog):
                     f=card.fields[i]
                     if f.name=="Application Status" and f.value=="Thanks! Your application is ready for staff review.":
                         card.remove_field(i)
-                        card.description=(card.description or "").rstrip()+"\n\n"+f"{check()} **Ready for review**"
+                        card.description="\n".join(filter(None, [(card.description or "").rstrip(), f"{check()} **Ready for review**"]))
             return card
         if not any(f.name=="Application Status" and f.value==APPLICATION_PENDING_TEXT for f in card.fields):
             return card
