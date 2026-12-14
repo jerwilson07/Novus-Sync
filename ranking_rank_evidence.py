@@ -32,6 +32,8 @@ def build_rank_evidence(snapshot, guild, group, tasks, cursor):
     linked={}
     for link in snapshot["links"]:
         linked.setdefault(link["discord_id"],set()).add(link["wom_id"])
+    primary={link["discord_id"]:link["wom_id"] for link in snapshot["links"] if link.get("primary") is True}
+    usernames={row["wom_id"]:row["rsn"] for row in snapshot.get("roster",[])}
     result=[]
     for did in sorted(active|trials):
         member=guild.get_member(did)
@@ -53,6 +55,63 @@ def build_rank_evidence(snapshot, guild, group, tasks, cursor):
             # Existing Sync rank checks accept independently earned tenure on
             # any linked active account. Never sum multiple accounts.
             months=max(valid) if valid else None
+        extra={}
+        if did in trials and did in primary:
+            import sqlite3
+            try:
+                trial_months,pathway=trial_evidence(cursor,did,primary[did],now)
+            except sqlite3.OperationalError:
+                trial_months,pathway=None,None
+            extra.update(trial_completed_months=trial_months,trial_pathway=pathway)
+        if did in active and primary.get(did) in usernames:
+            import sqlite3
+            wid=primary[did]
+            try:
+                tier=ca_evidence(cursor,wid,usernames[wid],now)
+            except sqlite3.OperationalError:
+                tier=None
+            if tier:
+                extra.update(ca_tier=tier,prestige_wom_id=wid)
         result.append({"discord_id":did,"current_rank":actual,"completed_months":months,
-                       "held_skill_ranks":[rank for rank in SKILL_NAMES if ROLE_IDS[rank] in roles]})
+                       "held_skill_ranks":[rank for rank in SKILL_NAMES if ROLE_IDS[rank] in roles],**extra})
     return result
+
+
+PATHWAYS={"kc":"kc_requirements","rpp":"raid_prep_program","raidtrial":"raid_trial"}
+
+def trial_evidence(cursor,did,primary_wid,now):
+    """Only recorded role-add or staff-confirmed timing; no inferred completion."""
+    rows=cursor.execute("""SELECT e.wom_id,e.started_at,e.entry_source,s.started_at,p.pathway
+        FROM trial_analytics_episodes e LEFT JOIN trial_kc_start_dates s ON s.episode_id=e.episode_id
+        LEFT JOIN trial_kc_pathways p ON p.episode_id=e.episode_id
+        WHERE e.guild_id=? AND e.discord_id=? AND e.ended_at IS NULL""",(GUILD_ID,did)).fetchall()
+    if len(rows)!=1:
+        return None,None
+    wid,started,source,override,pathway=rows[0]
+    if wid is not None and wid!=primary_wid:
+        return None,None
+    raw=override or (started if source=="role_event" else None)
+    try:
+        date=datetime.fromisoformat(raw) if raw else None
+        months=completed_months(date,now)
+    except (TypeError,ValueError):
+        months=None
+    return months,PATHWAYS.get(pathway)
+
+def ca_evidence(cursor,primary_wid,username,now):
+    """Reuse the same current-day tracked primary RuneProfile check as Sync."""
+    from common import sanitize_rsn
+    row=cursor.execute("""SELECT rsn,tier,points,checked_at FROM runeprofile_snapshots
+        WHERE wom_id=? AND status='tracked'""",(primary_wid,)).fetchone()
+    if not row:
+        return None
+    name,tier,points,checked=row
+    try:
+        when=datetime.fromisoformat(checked)
+        if (when.tzinfo is None or when>now or when.astimezone(ET).date()!=now.astimezone(ET).date()
+                or sanitize_rsn(name).casefold()!=sanitize_rsn(username).casefold()
+                or type(points) is not int or points<=0):
+            return None
+    except (TypeError,ValueError,AttributeError):
+        return None
+    return tier.casefold() if tier in ("Easy","Medium","Hard","Elite","Master","Grandmaster") else None
