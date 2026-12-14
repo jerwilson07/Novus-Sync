@@ -99,8 +99,8 @@ class EventStartTests(unittest.IsolatedAsyncioTestCase):
                 send.assert_awaited_once()
                 self.assertIs(send.await_args.args[2],event)
                 content = send.await_args.args[3]
-                self.assertIn("[The Corrupted Gauntlet](https://wiseoldman.net/competitions/123)",content)
-                self.assertIn("[Theatre of Blood](https://wiseoldman.net/competitions/456)",content)
+                self.assertIn("[The Corrupted Gauntlet](<https://wiseoldman.net/competitions/123>)",content)
+                self.assertIn("[Theatre of Blood](<https://wiseoldman.net/competitions/456>)",content)
                 self.assertIn(event.url,content)
                 self.assertTrue(content.startswith("## NOVUS | Weekly Competitions Are Live!\n\n"))
                 self.assertIn("\n**BOTW:** ",content)
@@ -157,6 +157,6 @@ class EventStartTests(unittest.IsolatedAsyncioTestCase):
                 message.edit.assert_awaited_once()
                 content = message.edit.await_args.kwargs["content"]
                 self.assertIn("## NOVUS | Weekly Competitions Are Live!",content)
-                self.assertIn("[The Corrupted Gauntlet](https://wiseoldman.net/competitions/123)",content)
-                self.assertIn("[Theatre of Blood](https://wiseoldman.net/competitions/456)",content)
+                self.assertIn("[The Corrupted Gauntlet](<https://wiseoldman.net/competitions/123>)",content)
+                self.assertIn("[Theatre of Blood](<https://wiseoldman.net/competitions/456>)",content)
                 self.assertEqual(message.edit.await_args.kwargs["allowed_mentions"].to_dict(),{"parse":[]})
