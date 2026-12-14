@@ -32,7 +32,7 @@ def is_recruitment(message,bot_id):
 def recruitment_payload(guild,bot_user,verify_url,app_url,req_url):
     embed=discord.Embed(title=TITLE,
         description="Looking for a PvM clan or just here to hang out? You're welcome at Novus.",
-        color=discord.Color.blurple())
+        color=discord.Color(0x00A8E1))
     embed.set_thumbnail(url=(guild.icon or bot_user.display_avatar).url)
     embed.add_field(name="Getting Started",
         value="1. Verify your RuneScape account.\n2. Review our membership requirements.\n3. Apply for membership.",inline=False)
