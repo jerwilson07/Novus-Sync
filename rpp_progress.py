@@ -27,6 +27,22 @@ RPP_KC = (
     ("Expert ToA", "tombs_of_amascut_expert", 10, 10),
 )
 MANUAL_PROOF = ()
+# Version aggregate milestones independently of individual task notices.
+RPP_REQUIREMENTS_REVISION = "90kc-11ca-v1"
+RPP_ALL_CA_KEY = "allca:" + RPP_REQUIREMENTS_REVISION
+RPP_REVIEW_KEY = "review:" + RPP_REQUIREMENTS_REVISION
+
+def current_completion_notice_keys(keys, description):
+    """Recover earlier unversioned notices only if they prove current CA count."""
+    result = set(keys)
+    count = len(RPP_CA)
+    if f"**{count}/{count} required CAs**" in (description or ""):
+        if "allca" in result:
+            result.add(RPP_ALL_CA_KEY)
+        if "review" in result:
+            result.add(RPP_REVIEW_KEY)
+    return result
+
 
 def ca_progress(payload):
     rows = payload.get("data",[]) if isinstance(payload,dict) else []
