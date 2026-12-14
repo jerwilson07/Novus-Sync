@@ -125,6 +125,7 @@ def embed_for(row):
     # Escape formatting and mentions; original text is retained in SQLite.
     body = discord.utils.escape_mentions(discord.utils.escape_markdown(row["content"]))
     embed.add_field(name="Message",value=body[:1000] or "(empty)",inline=False)
+    embed.add_field(name="Original Message",value=f'[Jump to message](https://discord.com/channels/{GUILD_ID}/{row["channel_id"]}/{row["id"]})' + (" (deleted; evidence above)" if row["removed"] else ""),inline=False)
     embed.add_field(name="Reason",value=row["reason"],inline=False)
     embed.add_field(name="Detection score",value=str(row["score"]),inline=True)
     embed.add_field(name="Status",value=status + (" · Quarantined" if row["removed"] else " · Not removed"),inline=False)
@@ -248,7 +249,15 @@ class RWTMonitoring(commands.Cog):
         if match:
             embed.add_field(name="Score",value=str(score))
             embed.add_field(name="Reason",value=match.reason,inline=False)
+        embed.add_field(name="Original Message",value=f"[Jump to message]({message.jump_url})",inline=False)
         embed.set_footer(text="Simulation only · No learning or deletion")
+        if action != "ignore":
+            channel = private_staff_channel(message.guild)
+            if channel:
+                try:
+                    await channel.send(embed=embed,allowed_mentions=NONE)
+                except discord.HTTPException:
+                    log.warning("RWT Area 51 test alert delivery failed")
         try:
             await message.reply(embed=embed,mention_author=False,allowed_mentions=NONE)
             log.info("RWT Area 51 test: message_id=%s action=%s score=%s",message.id,action,score)
