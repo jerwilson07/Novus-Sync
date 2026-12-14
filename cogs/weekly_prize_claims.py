@@ -635,10 +635,10 @@ class WeeklyPrizeClaims(commands.Cog):
         headers = {}
         if os.getenv("WOM_API_KEY"):
             headers["x-api-key"] = os.environ["WOM_API_KEY"]
-        async with self.bot.http_session.get(API+path, params=params, headers=headers,
-                                             timeout=aiohttp.ClientTimeout(total=30)) as response:
-            response.raise_for_status()
-            return await response.json()
+        from wom_read_retry import get_json
+        _, data = await get_json(self.bot.http_session, API+path, params=params, headers=headers,
+                                 timeout=aiohttp.ClientTimeout(total=30), raise_status=True)
+        return data
 
     async def review_competition(self, guild, row, now, *, ended_notice=None):
         category = kind(row)
