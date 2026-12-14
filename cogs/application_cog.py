@@ -3020,6 +3020,48 @@ class ApplicationCog(commands.Cog):
             view=ApprovalChoice(self, interaction.user.id, row[2], interaction, graduation=graduating), ephemeral=True,
         )
 
+    async def capture_recruitment_candidate(self,channel,report_id,applicant_id,reviewer_id):
+        """Optional observation only. Failure must never block membership approval."""
+        from ranking_recruitment import explicit_referrer,eligible_recruiter,record_candidate
+        if (channel.guild.id!=GUILD or channel.id==TEST_CHANNEL
+                or channel.permissions_for(channel.guild.default_role).view_channel):
+            return
+        submitted=form_submission(channel.id,report_id)
+        if not submitted or submitted[0]!=applicant_id:
+            return
+        message=await channel.fetch_message(submitted[1])
+        if message.author.id!=self.bot.user.id or message.webhook_id:
+            return
+        details=[e for e in message.embeds if e.title in DETAILS_TITLES]
+        if len(details)!=1:
+            return
+        fields=[f.value for f in details[0].fields if f.name=="How They Found Us"]
+        if len(fields)!=1:
+            return
+        recruiter_id=explicit_referrer(fields[0])
+        if not recruiter_id or recruiter_id==applicant_id:
+            return
+        applicant,recruiter=await asyncio.gather(channel.guild.fetch_member(applicant_id),channel.guild.fetch_member(recruiter_id))
+        if not eligible_recruiter(applicant) or not eligible_recruiter(recruiter):
+            return
+        with closing(db()) as conn,conn:
+            approval=conn.execute("SELECT reviewer_id,approved_at FROM application_final_approvals WHERE channel_id=? AND message_id=?",(channel.id,report_id)).fetchone()
+            if not approval or approval[0]!=reviewer_id:
+                return
+            def primary(did):
+                rows=conn.execute("SELECT wom_id FROM links WHERE guild_id=? AND discord_id=?",(GUILD,did)).fetchall()
+                if len(rows)!=1 or type(rows[0][0]) is not int or rows[0][0]<=0:
+                    return None
+                wid=rows[0][0]
+                owners=conn.execute("SELECT discord_id FROM links WHERE guild_id=? AND wom_id=? UNION ALL SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?",(GUILD,wid,GUILD,wid)).fetchall()
+                return wid if owners==[(did,)] else None
+            aw,rw=primary(applicant_id),primary(recruiter_id)
+            if aw is None or rw is None:
+                return
+            record_candidate(conn,applicant_id=applicant_id,recruiter_id=recruiter_id,
+                channel_id=channel.id,report_id=report_id,response_id=submitted[1],reviewer_id=reviewer_id,
+                approved_at=approval[1],applicant_wom_id=aw,recruiter_wom_id=rw)
+
     async def complete_approval(self, interaction, message_id, pathway):
         if not await self.native_production_approval_allowed(interaction.channel,interaction.user,message_id):
             return await notice(interaction,False,"Native membership approval is not authorized for this ticket.",ephemeral=True)
@@ -3100,6 +3142,11 @@ class ApplicationCog(commands.Cog):
                     member, already, logged = await verify.approve_member(channel.guild, interaction.user, member, pathway=PATHWAYS[pathway])
                 save_final_approval(channel.id, message_id, interaction.user.id, pathway,
                                     trial_episode_id=trial_episode_id, applicant_id=applicant_id)
+                if not test and not already and os.getenv("CP_RECRUITMENT_OBSERVATION_ENABLED")=="true":
+                    try:
+                        await asyncio.wait_for(self.capture_recruitment_candidate(channel,message_id,applicant_id,interaction.user.id),timeout=8)
+                    except Exception:
+                        logger.warning("Recruitment claim capture unavailable; existing membership approval retained")
                 try:
                     await self.finish_approved_application(channel, message_id)
                     welcome_status = "Welcome message posted."
