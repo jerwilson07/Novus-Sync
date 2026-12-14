@@ -43,6 +43,13 @@ def verified_result(claim,detail,*,now):
     all_ids=[p["playerId"] for p in detail["participations"]]
     if any(type(wid) is not int or wid<=0 for wid in all_ids) or len(all_ids)!=len(set(all_ids)):
         raise ValueError("Invalid or duplicate participant IDs")
+    ranked_metric="total" if len(metrics)>1 else metrics[0]
+    for participant in detail["participations"]:
+        if participant["player"]["id"]!=participant["playerId"]:
+            raise ValueError("Mismatched participant identity")
+        values=[d["values"]["gained"] for d in participant["deltas"] if d["metric"]==ranked_metric]
+        if len(values)!=1 or type(values[0]) not in (int,float) or not float(values[0]).is_integer() or values[0]<0:
+            raise ValueError("Unverified participant gain")
     ranked=ranked_players(detail)
     return {"competition_id":cid,"activity":category.lower(),"ended_at":end.isoformat(),
             "metrics":metrics,"participants":[[wid,gain] for gain,wid,_ in ranked],
