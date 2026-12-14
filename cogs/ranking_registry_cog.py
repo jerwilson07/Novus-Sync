@@ -162,6 +162,26 @@ class RankingRegistryCog(commands.Cog):
             return web.json_response(self.competition_cached,headers={"Cache-Control":"no-store"})
 
     async def contributions_membership(self,request):
+        # The Apex client has a 35-second HTTP timeout. Bound the entire
+        # server operation, including lock wait and upstream retries.
+        try:
+            return await asyncio.wait_for(self._contributions_membership(request),timeout=28)
+        except asyncio.TimeoutError:
+            logger.warning("CP membership response exceeded transport budget")
+            raise web.HTTPServiceUnavailable() from None
+
+    def _cached_membership_current(self,snapshot,guild,primary,alts):
+        # Rebuild the identity view from the cached WOM roster and current
+        # Discord roles/links. Never advance the original WOM observation time.
+        group={"id":GROUP_ID,"memberCount":len(snapshot["roster"]),
+               "memberships":[{"player":{"id":r["wom_id"],"username":r["rsn"]}} for r in snapshot["roster"]]}
+        owners={r["wom_id"]:r["discord_id"] for r in snapshot["links"] if r["primary"]}
+        external=[dict(r,discord_id=owners[r["wom_id"]]) for r in snapshot.get("external_trial_accounts",[])]
+        current=build_contributions_snapshot(group,primary,alts,guild,
+            now=snapshot["generated_at"],external_trial_profiles=external)
+        return all(current[k]==snapshot[k] for k in current)
+
+    async def _contributions_membership(self,request):
         supplied=request.headers.get("Authorization","")
         if not self.contributions_enabled or not hmac.compare_digest(supplied.encode(),("Bearer "+self.token).encode()):
             raise web.HTTPNotFound()
@@ -170,19 +190,27 @@ class RankingRegistryCog(commands.Cog):
         async with self.lock:
             cached=self.contributions_cached
             if cached and 0<=int(time.time())-cached["generated_at"]<60:
-                return web.json_response(cached,headers={"Cache-Control":"no-store"})
+                try:
+                    guild=self.bot.get_guild(GUILD_ID)
+                    primary,alts=await asyncio.to_thread(read_links)
+                    if guild is None or not guild.chunked or not self._cached_membership_current(cached,guild,primary,alts):
+                        raise ValueError("Cached eligibility changed")
+                    return web.json_response(cached,headers={"Cache-Control":"no-store"})
+                except Exception:
+                    self.contributions_cached=None
             try:
                 guild=self.bot.get_guild(GUILD_ID)
                 tasks=self.bot.get_cog("TasksCog")
                 if guild is None or tasks is None or not guild.chunked:
                     raise ValueError("Membership cache unavailable")
-                group,status=await tasks.get_wom_group(GROUP_ID)
+                deadline=time.monotonic()+24
+                group,status=await asyncio.wait_for(tasks.get_wom_group(GROUP_ID),timeout=16)
                 if status!=200:
                     raise ValueError("WOM unavailable")
                 external=[]
                 if os.environ.get("CP_EXTERNAL_TRIALS_ENABLED")=="true":
                     primary,alts=await asyncio.to_thread(read_links)
-                    external=await verified_external_trial_profiles(self.bot,guild,group,primary)
+                    external=await asyncio.wait_for(verified_external_trial_profiles(self.bot,guild,group,primary),timeout=max(0.1,deadline-time.monotonic()))
                 if os.environ.get("CP_RANK_EVIDENCE_ENABLED")=="true" and self.rank_evidence_allowed:
                     # Opt-in private listener only. Do not disclose ranks/tenure
                     # through the membership-only HTTPS or Dink endpoint.
@@ -202,7 +230,7 @@ class RankingRegistryCog(commands.Cog):
                         if not hasattr(self,"prestige_loader"):
                             self.prestige_loader=PrestigeEvidenceLoader(self.bot.http_session)
                         try:
-                            await asyncio.wait_for(self.prestige_loader.enrich(snapshot),timeout=12)
+                            await asyncio.wait_for(self.prestige_loader.enrich(snapshot),timeout=min(8,max(0.1,deadline-time.monotonic()-2)))
                         except asyncio.TimeoutError:
                             pass
                     if os.environ.get("CP_TRIAL_COMPLETION_ENABLED")=="true":
@@ -225,7 +253,7 @@ class RankingRegistryCog(commands.Cog):
                                     before=episode(member.id)
                                     if before is None:
                                         return
-                                    result=await asyncio.wait_for(app.graduation_evidence(guild,member,fresh=True),timeout=12)
+                                    result=await asyncio.wait_for(app.graduation_evidence(guild,member,fresh=True),timeout=min(5,max(0.1,deadline-time.monotonic()-2)))
                                     after=episode(member.id)
                                 except Exception:
                                     return
@@ -236,7 +264,7 @@ class RankingRegistryCog(commands.Cog):
                                         and result.get("episode_id")==before["episode_id"]==after["episode_id"]):
                                     row["trial_pathway_completed"]=True
                             for row in trial_rows:
-                                if int(time.time())-snapshot["generated_at"]>=90:
+                                if time.monotonic()>=deadline-2:
                                     break
                                 await verify_completion(row)
                     if not 0<=int(time.time())-snapshot["generated_at"]<120:
@@ -261,6 +289,9 @@ class RankingRegistryCog(commands.Cog):
                             raise ValueError("Linked identities changed during observation")
                         await asyncio.to_thread(record_observation,root/"cp_membership_observations.sqlite3",
                                                 snapshot,now=int(time.time()))
+                    current_primary,current_alts=await asyncio.to_thread(read_links)
+                    if not self._cached_membership_current(snapshot,guild,current_primary,current_alts):
+                        raise ValueError("Eligibility changed during rank evidence refresh")
                     self.contributions_cached=snapshot
                 else:
                     primary,alts=await asyncio.to_thread(read_links)
