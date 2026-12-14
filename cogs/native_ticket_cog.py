@@ -367,36 +367,44 @@ class StandardInfoView(discord.ui.View):
                 or not interaction.message or interaction.message.id!=self.cog.standard_message_id
                 or interaction.message.author.id!=self.cog.bot.user.id):
             return await interaction.response.send_message("This panel is unavailable.",ephemeral=True)
-        from native_ticket_policy import format_membership_requirements,format_membership_trial_pathways
         guild=interaction.guild
         def icon(name):
             matches=[e for e in guild.emojis if e.name.casefold()==name.casefold()]
             return (str(matches[0])+" ") if len(matches)==1 else ""
         filename=None
         if kind=="requirements":
-            text=format_membership_requirements(guild)
-            equipment=(
+            embed=discord.Embed(title="NOVUS | Membership Requirements",color=CYAN,description=(
+                "**Raid Killcount**\n"
+                "Meet one of the following:\n"
+                "• 200+ total raid KC\n"
+                "• Infernal Cape or Dizana's Quiver + 100+ total raid KC\n"
+                "\n"
                 "**Main Account Equipment**\n"
-                "• **Armour (1/2):** Full Oathplate or Torva Armour\n"
-                "• **Special Attack (2/4):** Dragon Claws, Zaryte Crossbow, Voidwaker, Burning Claws\n"
-                "• **Defence Reduction (2/4):** Elder Maul, Tonalztics of Ralos, Dragon Warhammer + Avernic Defender, Bandos Godsword\n"
-                "• **Mega-Rares (1/4):** Twisted Bow, Scythe of Vitur, Tumeken's Shadow, Obligator\n"
-                "• **Ranged (1/2):** Toxic Blowpipe or Ascension Crossbows\n"
-                "• **Untradeables:** Full Elite Void with all three helmets\n"
-                "• **Jewellery:** Necklace of Anguish, Amulet of Torture, Tormented Bracelet, Ultor Ring\n"
-                "• **Unlocks:** Rigour, Augury, Double Death Charge\n\n"
+                "• **(1/2):** Full Oathplate or Torva Armour\n"
+                "• **(2/4):** Dragon Claws, Zaryte Crossbow, Voidwaker, Burning Claws\n"
+                "• **(2/4):** Elder Maul, Tonalztics of Ralos, Dragon Warhammer + Avernic Defender, Bandos Godsword\n"
+                "• **(1/4):** Twisted Bow, Scythe of Vitur, Tumeken's Shadow, Obligator\n"
+                "• **(1/2):** Toxic Blowpipe or Ascension Crossbows\n"
+                "• Full Elite Void with all three helmets\n"
+                "• Necklace of Anguish, Amulet of Torture, Tormented Bracelet, Ultor Ring\n"
+                "• Rigour, Augury, Double Death Charge\n"
+                "\n"
                 "**Ironman Equipment**\n"
-                "• **Armour (1/3):** Full Torva, Bandos or Blood Moon Armour\n"
-                "• **Special Attack (1/4):** Dragon Claws, Zaryte Crossbow, Voidwaker, Burning Claws\n"
-                "• **Defence Reduction (1/4):** Elder Maul, Tonalztics of Ralos, Dragon Warhammer, Bandos Godsword\n"
-                "• **Magic (1/4):** Trident of the Swamp, Sanguinesti Staff, Eye of Ayak, Zorya's Tome\n"
-                "• **Ranged (1/2):** Toxic Blowpipe or Ascension Crossbows\n"
-                "• **Untradeables:** Full Elite Void with all three helmets, Imbued Mage Arena II Cape\n"
-                "• **Jewellery:** Necklace of Anguish, Amulet of Torture, Tormented Bracelet, Lightbearer"
-            )
-            embed=discord.Embed(title="NOVUS | Membership Requirements",color=CYAN,
-                description=text+"\n\n"+equipment+"\n\n**Trial Membership Pathways**\n"+format_membership_trial_pathways()+
-                "\n\nUse `!trial` for more information.")
+                "• **(1/3):** Full Torva, Bandos or Blood Moon Armour\n"
+                "• **(1/4):** Dragon Claws, Zaryte Crossbow, Voidwaker, Burning Claws\n"
+                "• **(1/4):** Elder Maul, Tonalztics of Ralos, Dragon Warhammer, Bandos Godsword\n"
+                "• **(1/4):** Trident of the Swamp, Sanguinesti Staff, Eye of Ayak, Zorya's Tome\n"
+                "• **(1/2):** Toxic Blowpipe or Ascension Crossbows\n"
+                "• Full Elite Void with all three helmets, Imbued Mage Arena II Cape\n"
+                "• Necklace of Anguish, Amulet of Torture, Tormented Bracelet, Lightbearer\n"
+                "\n"
+                "**Trial Membership Pathways**\n"
+                "• **KC Requirements:** 1 month to meet membership requirements.\n"
+                "• **Raid Prep Program:** 1 month to complete the mentorship program.\n"
+                "• **Raid Trial:** 2 weeks to obtain 3 unique member vouches.\n"
+                "\n"
+                "Use `!trial` for additional information."
+            ))
         elif kind=="trials":
             embed=discord.Embed(title="NOVUS | Trial Membership Pathways",color=CYAN,
                 description="Applicants may satisfy entry requirements by completing **one** of the following pathways:")

@@ -84,11 +84,43 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         interaction.followup.send.assert_awaited_once()
         self.assertTrue(interaction.followup.send.call_args.kwargs["ephemeral"])
         self.assertIn("Membership Requirements",interaction.followup.send.call_args.kwargs["embed"].title)
-        from native_ticket_policy import format_membership_requirements, format_membership_trial_pathways
+        from native_ticket_policy import format_membership_requirements
         from cogs.application_cog import application_membership_requirements
         description=interaction.followup.send.call_args.kwargs["embed"].description
-        self.assertIn(format_membership_requirements(interaction.guild),description)
-        self.assertIn(format_membership_trial_pathways(),description)
+        self.assertEqual(description, (
+                "**Raid Killcount**\n"
+                "Meet one of the following:\n"
+                "• 200+ total raid KC\n"
+                "• Infernal Cape or Dizana's Quiver + 100+ total raid KC\n"
+                "\n"
+                "**Main Account Equipment**\n"
+                "• **(1/2):** Full Oathplate or Torva Armour\n"
+                "• **(2/4):** Dragon Claws, Zaryte Crossbow, Voidwaker, Burning Claws\n"
+                "• **(2/4):** Elder Maul, Tonalztics of Ralos, Dragon Warhammer + Avernic Defender, Bandos Godsword\n"
+                "• **(1/4):** Twisted Bow, Scythe of Vitur, Tumeken's Shadow, Obligator\n"
+                "• **(1/2):** Toxic Blowpipe or Ascension Crossbows\n"
+                "• Full Elite Void with all three helmets\n"
+                "• Necklace of Anguish, Amulet of Torture, Tormented Bracelet, Ultor Ring\n"
+                "• Rigour, Augury, Double Death Charge\n"
+                "\n"
+                "**Ironman Equipment**\n"
+                "• **(1/3):** Full Torva, Bandos or Blood Moon Armour\n"
+                "• **(1/4):** Dragon Claws, Zaryte Crossbow, Voidwaker, Burning Claws\n"
+                "• **(1/4):** Elder Maul, Tonalztics of Ralos, Dragon Warhammer, Bandos Godsword\n"
+                "• **(1/4):** Trident of the Swamp, Sanguinesti Staff, Eye of Ayak, Zorya's Tome\n"
+                "• **(1/2):** Toxic Blowpipe or Ascension Crossbows\n"
+                "• Full Elite Void with all three helmets, Imbued Mage Arena II Cape\n"
+                "• Necklace of Anguish, Amulet of Torture, Tormented Bracelet, Lightbearer\n"
+                "\n"
+                "**Trial Membership Pathways**\n"
+                "• **KC Requirements:** 1 month to meet membership requirements.\n"
+                "• **Raid Prep Program:** 1 month to complete the mentorship program.\n"
+                "• **Raid Trial:** 2 weeks to obtain 3 unique member vouches.\n"
+                "\n"
+                "Use `!trial` for additional information."
+        ))
+        self.assertLessEqual(len(description),4096)
+        self.assertNotIn("file",interaction.followup.send.call_args.kwargs)
         self.assertEqual(application_membership_requirements(interaction.guild).removesuffix("\n\u200b"),format_membership_requirements(interaction.guild))
         self.assertIn("Infernal Cape or Dizana's Quiver",description)
         self.assertIn("Use `!trial`",description)
