@@ -1,55 +1,31 @@
-"""One-time retirement of the explicitly approved old Bingo channels."""
+"""Restore the staff Bingo planning channel; former deletion routine is retired."""
 import asyncio
 import logging
-
 import discord
 from discord.ext import commands
 from novus_channels import GUILD_ID
 from cogs.council_server_cleanup_cog import SYNC, done, finish
 
 log = logging.getLogger("WOMBot")
-VERSION = "legacy-bingo-channel-retirement-20261214-v1"
-REASON = "Retire old Novus Bingo setup at owner's request"
-BINGO_CATEGORY = 1577114838679818453
+VERSION = "restore-bingo-planning-20261214-v1"
+NAME = "🎲│bingo-planning"
 STAFF_CATEGORY = 1532825689299091697
-TARGETS = {
-    1577114846615310481: ("team-onyx-board", 0, BINGO_CATEGORY),
-    1577114844308447293: ("team-onyx-chat", 0, BINGO_CATEGORY),
-    1567971718260326621: ("🎲│bingo-planning", 0, STAFF_CATEGORY),
-    BINGO_CATEGORY: ("bingo 2027", 4, None),
+POSITION = 25
+# Explicit role overwrites from the 2026-12-14 09:32 UTC server export.
+ROLE_PERMISSIONS = {
+    GUILD_ID: {"view_channel": False},
+    1532830960062693396: {"view_channel": True},
+    1533587986204069908: {"view_channel": True},
+    1555579727031435436: {"view_channel": True, "manage_messages": True,
+                         "manage_threads": True, "mention_everyone": True,
+                         "pin_messages": True},
 }
 
+def expected_overwrites():
+    return {ident: discord.PermissionOverwrite(**perms) for ident, perms in ROLE_PERMISSIONS.items()}
 
-def validate_inventory(raw):
-    """Fail closed on renamed, moved, retyped or unexpected category children."""
-    channels = {}
-    for item in raw:
-        ident = int(item["id"])
-        if ident in channels:
-            raise ValueError("Duplicate channel ID")
-        channels[ident] = item
-    for ident, item in channels.items():
-        parent = int(item["parent_id"]) if item.get("parent_id") else None
-        if parent == BINGO_CATEGORY and ident not in TARGETS:
-            raise ValueError("Unrecognized child in old Bingo category")
-        if ident not in TARGETS:
-            continue
-        name, kind, expected_parent = TARGETS[ident]
-        if (item["name"].casefold() != name or item["type"] != kind
-                or parent != expected_parent):
-            raise ValueError("Bingo channel identity changed: %s name=%r type=%r parent=%r" % (ident, item["name"], item["type"], parent))
-    return channels
-
-
-def overwrite_identity(item):
-    """Compare actual permission masks, not Discord's array ordering."""
-    return sorted((int(ow["id"]), int(ow["type"]), int(ow["allow"]), int(ow["deny"]))
-                  for ow in (item.get("permission_overwrites") or []))
-
-
-async def inventory(guild):
-    return validate_inventory(await guild._state.http.get_all_guild_channels(guild.id))
-
+def snapshot(overwrites):
+    return {int(ident): tuple(p.value for p in ow.pair()) for ident, ow in overwrites.items()}
 
 class LegacyBingoCleanup(commands.Cog):
     def __init__(self, bot):
@@ -67,46 +43,39 @@ class LegacyBingoCleanup(commands.Cog):
             if not guild or not guild.me or not guild.me.guild_permissions.administrator:
                 return
             try:
-                await self.retire(guild)
+                await self.restore(guild)
             except Exception:
-                log.exception("Legacy Bingo channel cleanup stopped; no completion receipt")
+                log.exception("Bingo planning restoration failed; no completion receipt")
 
-    async def retire(self, guild):
-        before = await inventory(guild)
-        removed = []
-        for ident in TARGETS:
-            live = await inventory(guild)
-            if ident not in live:
-                continue
-            if ident == BINGO_CATEGORY and any(
-                int(item.get("parent_id") or 0) == BINGO_CATEGORY for item in live.values()
-            ):
-                raise ValueError("Old Bingo category is not empty")
-            channel = await guild.fetch_channel(ident)
-            name, kind, parent = TARGETS[ident]
-            expected_type = discord.CategoryChannel if kind == 4 else discord.TextChannel
-            if (not isinstance(channel, expected_type) or channel.guild.id != GUILD_ID
-                    or channel.name.casefold() != name or getattr(channel, "category_id", None) != parent):
-                raise ValueError("Bingo channel readback mismatch")
-            await channel.delete(reason=REASON)
-            if ident in await inventory(guild):
-                raise ValueError("Bingo deletion not confirmed")
-            removed.append(ident)
-        after = await inventory(guild)
-        if set(TARGETS) & set(after):
-            raise ValueError("Bingo retirement incomplete")
-        # No edits to shared staff categories, roles or surviving channel overwrites.
-        changed = [ident for ident in (set(before) & set(after)) - set(TARGETS)
-                   if overwrite_identity(before[ident]) != overwrite_identity(after[ident])]
-        if changed:
-            log.warning("Legacy Bingo targets absent; concurrent overwrite changes on channel IDs %s", sorted(changed))
-            raise ValueError("Unrelated channel overwrite changed concurrently")
-        # When all targets were already absent, this verifies current inventory only;
-        # it does not establish whether overwrites changed during an earlier attempt.
+    async def restore(self, guild):
+        channels = await guild.fetch_channels()
+        category = next((c for c in channels if c.id == STAFF_CATEGORY), None)
+        if not isinstance(category, discord.CategoryChannel) or category.guild.id != GUILD_ID:
+            raise ValueError("Original staff category unavailable")
+        expected = expected_overwrites()
+        roles = {role.id: role for role in await guild.fetch_roles()}
+        if not set(expected) <= set(roles):
+            raise ValueError("Original channel roles unavailable")
+        matches = [c for c in channels if c.name.casefold() == NAME.casefold()]
+        if len(matches) > 1:
+            raise ValueError("Ambiguous existing planning channels")
+        if matches:
+            channel = matches[0]
+        else:
+            channel = await guild.create_text_channel(
+                NAME, category=category, position=POSITION,
+                overwrites={roles[ident]: ow for ident, ow in expected.items()},
+                reason="Restore staff Bingo planning channel mistakenly included in retirement"
+            )
+        fresh = await guild.fetch_channel(channel.id)
+        if not isinstance(fresh, discord.TextChannel) or fresh.category_id != STAFF_CATEGORY or fresh.name != NAME:
+            raise ValueError("Restored channel identity mismatch")
+        if snapshot({r.id: ow for r, ow in fresh.overwrites.items()}) != snapshot(expected):
+            raise ValueError("Restored channel permission mismatch")
+        if fresh.permissions_for(guild.default_role).view_channel:
+            raise ValueError("Restored channel must not be public")
         await asyncio.to_thread(finish, VERSION)
-        log.info("Legacy Bingo retirement verified removed=%s already_absent=%s unrelated_overwrites_preserved_this_pass=True",
-                 len(removed), len(TARGETS)-len(removed))
-
+        log.info("Bingo planning restored and verified channel_id=%s category_id=%s original_overwrites=True", fresh.id, STAFF_CATEGORY)
 
 async def setup(bot):
     await bot.add_cog(LegacyBingoCleanup(bot))
