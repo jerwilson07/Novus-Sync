@@ -61,7 +61,7 @@ class ApplicantCAContextTests(unittest.TestCase):
         tasks=[{"index":i,"name":n,"monster":m,"completed":True,"exempt":False} for i,n,m in RPP_CA]
         evidence={"status":"verified","tier":"Hard","points":500,"completed_tasks":150,"tasks":{"data":tasks}}
         ca,guide=applicant_ca_context(values,evidence)
-        self.assertIn("8/8 complete",ca)
+        self.assertIn("11/11 complete",ca)
         self.assertIn("**Suggested:** RPP",guide)
         self.assertIn("Staff approval pending",next(f.value for f in report_embed("test",{"values":values,"runeprofile":evidence}).fields if f.name=="Application Status"))
     def test_recommended_commands_are_role_appropriate(self):
