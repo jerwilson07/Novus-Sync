@@ -102,3 +102,57 @@ class EventStartTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("The Corrupted Gauntlet",content)
                 self.assertIn("Theatre of Blood",content)
                 self.assertIn(event.url,content)
+                self.assertTrue(content.startswith("**NOVUS | Weekly Competitions Are Live!**\n"))
+                self.assertIn("\n**BOTW:** ",content)
+                self.assertIn("\n**ROTW:** ",content)
+
+
+    async def test_refresh_existing_verified_notice_without_reposting(self):
+        import os
+        import sqlite3
+        from unittest.mock import patch
+        from cogs import weekly_prize_claims as w
+
+        now = datetime.now(timezone.utc)
+        event = self.event()
+        event.start_time = now-timedelta(minutes=30)
+        event.end_time = now+timedelta(days=4)
+        event.status = discord.EventStatus.active
+        event.name = "BOTW & ROTW"
+        event.url = "https://discord.com/events/1532817291048124466/42"
+        event.description = ("**Boss of the Week:** The Corrupted Gauntlet\n"
+                             "https://wiseoldman.net/competitions/123\n\n"
+                             "**Raid of the Week:** Theatre Of Blood\n"
+                             "https://wiseoldman.net/competitions/456")
+        channel = MagicMock(spec=discord.TextChannel)
+        guild = NS(id=w.GUILD, emojis=[], fetch_channel=AsyncMock(return_value=channel),
+                   fetch_scheduled_events=AsyncMock(return_value=[event]))
+        channel.id = n.GENERAL_CHAT_ID
+        channel.guild = guild
+        cog = NS(bot=NS(user=NS(id=77), get_guild=lambda _:guild))
+        activities = [w.weekly_activity_text(guild, w.normalize_metric(name))
+                      for name in ("The Corrupted Gauntlet", "Theatre Of Blood")]
+        legacy = ("This week's **BOTW & ROTW** are officially underway! Good luck at "
+                  + " and ".join(activities) + f". [View Event]({event.url})")
+        message = NS(author=NS(id=77), content=legacy, edit=AsyncMock())
+        channel.fetch_message = AsyncMock(return_value=message)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = str(Path(tmp)/"weekly.sqlite3")
+            with patch.object(w,"DB",db), patch.dict(os.environ,{
+                "NOVUS_DATA_DIR":os.getcwd(),
+                "WOM_WEEKLY_PUBLICATION_ENABLED":"true",
+                "WOM_WINNER_PREFLIGHT_ONLY":"false",
+            }), patch.object(w,"send_start_notice",new_callable=AsyncMock) as send:
+                w.initialize()
+                n.reserve_notice(db,event.id)
+                with sqlite3.connect(db) as conn:
+                    conn.executemany("INSERT INTO weekly_publication VALUES (?, 'event', ?)",
+                                     [(123,42),(456,42)])
+                    conn.execute("UPDATE event_start_notices SET message_id=100 WHERE event_id=42")
+                await w.WeeklyPrizeClaims.start_notices.coro(cog)
+                await w.WeeklyPrizeClaims.start_notices.coro(cog)
+                send.assert_not_awaited()
+                channel.fetch_message.assert_awaited_once_with(100)
+                message.edit.assert_awaited_once()
+                self.assertIn("**NOVUS | Weekly Competitions Are Live!**",message.edit.await_args.kwargs["content"])
+                self.assertEqual(message.edit.await_args.kwargs["allowed_mentions"].to_dict(),{"parse":[]})
