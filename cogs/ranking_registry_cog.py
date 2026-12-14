@@ -112,11 +112,38 @@ class RankingRegistryCog(commands.Cog):
                 raise web.HTTPServiceUnavailable() from None
             return web.json_response(self.contributions_cached,headers={"Cache-Control":"no-store"})
 
+class MembershipHTTPSCog(RankingRegistryCog):
+    """Dedicated membership-only listener for an explicitly approved TLS edge.
+
+    Never serves the legacy registry route. Railway terminates HTTPS at its edge.
+    No domain or listener is enabled by default.
+    """
+    async def cog_load(self):
+        app=web.Application(client_max_size=4096)
+        app.router.add_get("/contributions/membership",self.contributions_membership,allow_head=False)
+        self.runner=web.AppRunner(app,access_log=None)
+        await self.runner.setup()
+        try:
+            await web.TCPSite(self.runner,"0.0.0.0",self.port).start()
+        except Exception:
+            await self.runner.cleanup()
+            raise
+        logger.info("Dedicated membership-only listener enabled")
+
+
 async def setup(bot):
-    if os.environ.get("RANKING_REGISTRY_ENABLED")!="true":
-        return
-    token=os.environ.get("RANKING_REGISTRY_TOKEN","")
-    if len(token)<43 or not token.isascii():
-        raise ValueError("Configure a private registry bearer token")
-    await bot.add_cog(RankingRegistryCog(bot,token,int(os.environ.get("RANKING_REGISTRY_PORT","8091")),
-        contributions_enabled=os.environ.get("CONTRIBUTIONS_MEMBERSHIP_ENABLED")=="true"))
+    if os.environ.get("RANKING_REGISTRY_ENABLED")=="true":
+        token=os.environ.get("RANKING_REGISTRY_TOKEN","")
+        if len(token)<43 or not token.isascii():
+            raise ValueError("Configure a private registry bearer token")
+        await bot.add_cog(RankingRegistryCog(bot,token,int(os.environ.get("RANKING_REGISTRY_PORT","8091")),
+            contributions_enabled=os.environ.get("CONTRIBUTIONS_MEMBERSHIP_ENABLED")=="true"))
+    if os.environ.get("CP_MEMBERSHIP_HTTPS_ENABLED")=="true":
+        import re
+        token=os.environ.get("CP_MEMBERSHIP_HTTPS_TOKEN","")
+        if not re.fullmatch(r"[0-9a-f]{64}",token) or token==os.environ.get("RANKING_REGISTRY_TOKEN"):
+            raise ValueError("Configure a separate membership-only credential")
+        port=int(os.environ.get("CP_MEMBERSHIP_HTTPS_PORT","8094"))
+        if not 1024<=port<=65535 or port in (8091,8093) or port==int(os.environ.get("RANKING_REGISTRY_PORT","8091")):
+            raise ValueError("Dedicated membership listener port required")
+        await bot.add_cog(MembershipHTTPSCog(bot,token,port,contributions_enabled=True))
