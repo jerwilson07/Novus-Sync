@@ -1063,6 +1063,8 @@ class TasksCog(commands.Cog):
         self.backup_database.start()
         self.update_stats.start()
         self.check_reminders.start()
+        self._scheduler_recovery_attempts = {}
+        self.scheduler_health_loop.start()
 
     def cog_unload(self):
         self.sync_roles_loop.cancel()
@@ -1078,6 +1080,7 @@ class TasksCog(commands.Cog):
         self.backup_database.cancel()
         self.update_stats.cancel()
         self.check_reminders.cancel()
+        self.scheduler_health_loop.cancel()
         if self._nov11_catchup_task and not self._nov11_catchup_task.done():
             self._nov11_catchup_task.cancel()
         if self._one_time_case_sync_task and not self._one_time_case_sync_task.done():
@@ -7666,6 +7669,18 @@ class TasksCog(commands.Cog):
         except Exception:
             logger.exception("Failed to back up database")
 
+
+    @tasks.loop(minutes=15)
+    async def scheduler_health_loop(self):
+        await self.bot.wait_until_ready()
+        from novus_scheduler_health import check_schedulers
+        names = ("sync_roles_loop", "history_backfill_loop", "nickname_only_loop",
+                 "cleanup_inactive_guilds", "backup_database", "update_stats", "check_reminders")
+        states = check_schedulers(self, names, {"sync_roles_loop", "nickname_only_loop"},
+                                  self._scheduler_recovery_attempts)
+        if states != getattr(self, "_last_scheduler_health", None):
+            logger.info("Novus scheduler health states=%s", states)
+            self._last_scheduler_health = states
 
     @sync_roles_loop.error
     async def report_noon_sync_failure(self, error):
