@@ -101,3 +101,50 @@ class RankingRegistryTests(unittest.TestCase):
         self.assertIn(14,full["active_discord_ids"])
         self.assertNotIn(14,full["trial_discord_ids"])
         self.assertEqual(trial["links"],full["links"])
+
+
+class MembershipHTTPSRegistryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disabled_default_and_separate_credential(self):
+        from unittest.mock import AsyncMock,patch
+        from cogs.ranking_registry_cog import setup
+        bot=Obj(add_cog=AsyncMock())
+        with patch.dict("os.environ",{},clear=True):
+            await setup(bot)
+        bot.add_cog.assert_not_awaited()
+        for token in ("", "x"*64, "a"*64):
+            env={"CP_MEMBERSHIP_HTTPS_ENABLED":"true","CP_MEMBERSHIP_HTTPS_TOKEN":token,
+                 "RANKING_REGISTRY_TOKEN":"a"*64}
+            with patch.dict("os.environ",env,clear=True):
+                with self.assertRaises(ValueError):
+                    await setup(bot)
+        bot.add_cog.assert_not_awaited()
+
+    async def test_dedicated_listener_only_membership_route(self):
+        from unittest.mock import AsyncMock,patch
+        from cogs.ranking_registry_cog import setup,MembershipHTTPSCog
+        bot=Obj(add_cog=AsyncMock(),is_ready=lambda:False)
+        env={"CP_MEMBERSHIP_HTTPS_ENABLED":"true","CP_MEMBERSHIP_HTTPS_TOKEN":"a"*64}
+        with patch.dict("os.environ",env,clear=True):
+            await setup(bot)
+        cog=bot.add_cog.await_args.args[0]
+        self.assertIsInstance(cog,MembershipHTTPSCog)
+        self.assertEqual(cog.port,8094)
+        with patch("aiohttp.web.TCPSite") as site:
+            site.return_value.start=AsyncMock()
+            await cog.cog_load()
+            try:
+                paths={r.resource.canonical for r in cog.runner.app.router.routes()}
+                self.assertEqual(paths,{"/contributions/membership"})
+            finally:
+                await cog.cog_unload()
+
+    async def test_missing_or_wrong_token_never_reads_snapshot(self):
+        from aiohttp import web
+        from cogs.ranking_registry_cog import MembershipHTTPSCog
+        bot=Obj(is_ready=lambda:False)
+        cog=MembershipHTTPSCog(bot,"a"*64,8094,contributions_enabled=True)
+        for supplied in ("","Bearer "+"b"*64):
+            with self.assertRaises(web.HTTPNotFound):
+                await cog.contributions_membership(Obj(headers={"Authorization":supplied}))
+        with self.assertRaises(web.HTTPServiceUnavailable):
+            await cog.contributions_membership(Obj(headers={"Authorization":"Bearer "+"a"*64}))
