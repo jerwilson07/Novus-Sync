@@ -17,7 +17,9 @@ class NativeTrialStatusTests(unittest.TestCase):
         legacy_card=applicant_status_embed(desired,submitted=True)
         # Both renderers now intentionally use the same Novus blue.
         self.assertEqual(native_card.color.value,0x00A8E1)
-        self.assertEqual(native_card.thumbnail.url,"https://example.com/novus.png")
+        from novus_artwork import ARTWORK_URLS
+        self.assertEqual(native_card.thumbnail.url,ARTWORK_URLS["icon"])
+        self.assertNotEqual(native_card.thumbnail.url,cog.bot.user.display_avatar.url)
         self.assertEqual(public_status_key(native_card),public_status_key(legacy_card))
         pending=discord.Embed(title="Private",description="**Applicant:** <@123>")
         self.assertNotEqual(public_status_key(cog.applicant_card(native,pending)),
