@@ -261,7 +261,7 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
 
 def is_trial_grant_notice(content, applicant_id):
     lines=content.splitlines()
-    return bool(lines and lines[0] in (f"<@{applicant_id}>",f"<@!{applicant_id}>") and "**trial membership granted**" in content.casefold())
+    return bool(lines and lines[0] in (f"<@{applicant_id}>",f"<@!{applicant_id}>") and ("**trial membership granted**" in content.casefold() or "## trial membership granted" in content.casefold()))
 
 
 def compact_trial_grant_notice(content, guild=None):
@@ -540,6 +540,30 @@ def graduation_welcome(applicant_id,pathway):
             f"{message}\n\n"
             "**Membership granted:** Squire\n\n"
             "Welcome officially to Novus. See you on 346!")
+
+def approval_welcome_embed(body, applicant_id, *, test=False):
+    """Separate the notification mention from the champagne applicant card."""
+    first, _, rest = body.partition("\n")
+    content = first if test else f"<@{applicant_id}>"
+    description = rest.strip()
+    if first.startswith("## Congratulations,"):
+        description = "## Congratulations!\n\n" + description
+    else:
+        description = re.sub(r"^[^\n]*\*\*((?:Trial|Full) Membership Granted)\*\*", r"## \1", description, count=1)
+    return content, discord.Embed(description=description, color=0xD2AA7A)
+
+
+def approval_welcome_matches(message, content, embed):
+    return (message.content == content and len(message.embeds) == 1
+            and message.embeds[0].description == embed.description
+            and message.embeds[0].color == embed.color)
+
+
+def approval_welcome_body(message):
+    """Read both historical plain notices and current embed notices."""
+    return message.content + "\n\n" + "\n".join(
+        e.description or "" for e in getattr(message, "embeds", ()))
+
 
 def is_recorded_graduation(channel_id,report_id,applicant_id,pathway):
     if not applicant_id:return False
@@ -2724,13 +2748,14 @@ class ApplicationCog(commands.Cog):
         if verified_id!=did or not rsn or sanitize_rsn(rsn).casefold()!=sanitize_rsn(row[1]).casefold():
             return
         text=compact_trial_grant_notice(f"<@{did}>\n**Trial Membership Granted**\n**Pathway:** {PATHWAY_NAMES[pathway]}\n**Deadline:** <t:{int(deadline.timestamp())}:D>",channel.guild)
-        if len(text)>2000:
-            raise RuntimeError("Trial welcome exceeds Discord message limit")
+        content, card = approval_welcome_embed(text, did)
+        if len(card.description)>4096:
+            raise RuntimeError("Trial welcome exceeds Discord embed limit")
         sent=None
         if notice_id:
             try:
                 candidate=await channel.fetch_message(notice_id)
-                if candidate.author.id==self.bot.user.id and is_trial_grant_notice(candidate.content,did):
+                if candidate.author.id==self.bot.user.id and is_trial_grant_notice(approval_welcome_body(candidate),did):
                     sent=candidate
             except discord.NotFound:
                 pass
@@ -2738,12 +2763,12 @@ class ApplicationCog(commands.Cog):
             # Recover an earlier delivery even when its wording, pathway or
             # deadline differs. Do not send a duplicate on restart.
             async for candidate in channel.history(limit=None,after=report):
-                if candidate.author.id==self.bot.user.id and is_trial_grant_notice(candidate.content,did):
+                if candidate.author.id==self.bot.user.id and is_trial_grant_notice(approval_welcome_body(candidate),did):
                     sent=candidate
                     break
         if sent:
-            if sent.content!=text:
-                sent=await sent.edit(content=text,allowed_mentions=discord.AllowedMentions.none())
+            if not approval_welcome_matches(sent,content,card):
+                sent=await sent.edit(content=content,embed=card,allowed_mentions=discord.AllowedMentions.none())
         else:
             # Recheck membership before a missing welcome is delivered.
             live=await channel.guild.fetch_member(did)
@@ -2752,9 +2777,9 @@ class ApplicationCog(commands.Cog):
                     or not current or current["episode_id"]!=eid
                     or final_approval(channel.id,report_id)):
                 return
-            sent=await channel.send(text,allowed_mentions=discord.AllowedMentions(users=[live],roles=False,everyone=False,replied_user=False))
+            sent=await channel.send(content,embed=card,allowed_mentions=discord.AllowedMentions(users=[live],roles=False,everyone=False,replied_user=False))
         confirmed=await channel.fetch_message(sent.id)
-        if confirmed.author.id!=self.bot.user.id or confirmed.content!=text:
+        if confirmed.author.id!=self.bot.user.id or not approval_welcome_matches(confirmed,content,card):
             raise RuntimeError("Trial welcome readback mismatch")
         with closing(db()) as conn,conn:
             conn.execute("UPDATE application_trial_offers SET notice_id=? WHERE channel_id=? AND report_id=? AND episode_id=?",
@@ -3088,11 +3113,12 @@ class ApplicationCog(commands.Cog):
         graduating=not test and is_recorded_graduation(channel.id,report_id,applicant_id,pathway)
         # Reply reference identifies the welcome even if a restart interrupted the database write.
         async for candidate in channel.history(limit=150, after=report):
-            if candidate.author.id == self.bot.user.id and candidate.reference and candidate.reference.message_id == report_id and ("## Welcome to Novus!" in candidate.content or (graduating and candidate.content.startswith(f"## Congratulations, <@{applicant_id}>!"))):
+            if candidate.author.id == self.bot.user.id and candidate.reference and candidate.reference.message_id == report_id and ("## Welcome to Novus!" in approval_welcome_body(candidate) or (graduating and (candidate.content.startswith(f"## Congratulations, <@{applicant_id}>!") or (candidate.content==f"<@{applicant_id}>" and "## Congratulations!" in approval_welcome_body(candidate))))):
                 mark_welcome_delivered(channel.id, report_id, candidate.id)
                 return
         body=graduation_welcome(applicant_id,pathway) if graduating else full_member_welcome(channel.guild,applicant_id,test=test)
-        welcome = await channel.send(body, reference=report.to_reference(fail_if_not_exists=False), mention_author=False, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
+        content, card = approval_welcome_embed(body, applicant_id, test=test)
+        welcome = await channel.send(content, embed=card, reference=report.to_reference(fail_if_not_exists=False), mention_author=False, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
         mark_welcome_delivered(channel.id, report_id, welcome.id)
         logger.info("Application welcome delivered channel=%s report=%s welcome=%s", channel.id, report_id, welcome.id)
 
@@ -3349,24 +3375,25 @@ class ApplicationCog(commands.Cog):
             if approval and delivered_welcome(cid,rid):
                 try:
                     candidate=await channel.fetch_message(delivered_welcome(cid,rid))
-                    if candidate.author.id==self.bot.user.id and (candidate.content.startswith(f"<@{row[0]}>") or candidate.content.startswith(f"## Congratulations, <@{row[0]}>!")) and not is_trial_grant_notice(candidate.content,row[0]):
+                    if candidate.author.id==self.bot.user.id and (candidate.content.startswith(f"<@{row[0]}>") or candidate.content.startswith(f"## Congratulations, <@{row[0]}>!")) and not is_trial_grant_notice(approval_welcome_body(candidate),row[0]):
                         sent=candidate
                 except discord.NotFound:
                     pass
             if not sent:
                 async for candidate in channel.history(limit=None,after=report):
-                    if candidate.author.id!=self.bot.user.id or is_trial_grant_notice(candidate.content,row[0]):
+                    if candidate.author.id!=self.bot.user.id or is_trial_grant_notice(approval_welcome_body(candidate),row[0]):
                         continue
-                    if (candidate.content.startswith(f"<@{row[0]}>") and "## Welcome to Novus!" in candidate.content) or candidate.content.startswith(f"## Congratulations, <@{row[0]}>!"):
+                    if (candidate.content.startswith(f"<@{row[0]}>") and ("## Welcome to Novus!" in approval_welcome_body(candidate) or "## Congratulations!" in approval_welcome_body(candidate))) or candidate.content.startswith(f"## Congratulations, <@{row[0]}>!"):
                         sent=candidate
                         break
+            content, card = approval_welcome_embed(desired,row[0])
             if sent:
-                if sent.content!=desired:
-                    sent=await sent.edit(content=desired,allowed_mentions=discord.AllowedMentions.none())
+                if not approval_welcome_matches(sent,content,card):
+                    sent=await sent.edit(content=content,embed=card,allowed_mentions=discord.AllowedMentions.none())
             else:
-                sent=await channel.send(desired,reference=report.to_reference(fail_if_not_exists=False),mention_author=False,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
+                sent=await channel.send(content,embed=card,reference=report.to_reference(fail_if_not_exists=False),mention_author=False,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
             confirmed=await channel.fetch_message(sent.id)
-            if confirmed.author.id!=self.bot.user.id or confirmed.content!=desired:
+            if confirmed.author.id!=self.bot.user.id or not approval_welcome_matches(confirmed,content,card):
                 raise RuntimeError("At-Attin welcome readback mismatch")
             if approval:
                 mark_welcome_delivered(cid,rid,confirmed.id)
