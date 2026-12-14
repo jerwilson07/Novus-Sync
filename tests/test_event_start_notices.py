@@ -75,6 +75,7 @@ class EventStartTests(unittest.IsolatedAsyncioTestCase):
                              "https://wiseoldman.net/competitions/123\n\n"
                              "**Raid of the Week:** Theatre Of Blood\n"
                              "https://wiseoldman.net/competitions/456")
+        event.edit = AsyncMock(side_effect=lambda **kwargs: NS(description=kwargs["description"]))
         unrelated = NS(**{**vars(event), "id":43})
         invalid = NS(**{**vars(event), "id":44,
                         "description":event.description.replace("/456","/789")})
@@ -125,6 +126,7 @@ class EventStartTests(unittest.IsolatedAsyncioTestCase):
                              "https://wiseoldman.net/competitions/123\n\n"
                              "**Raid of the Week:** Theatre Of Blood\n"
                              "https://wiseoldman.net/competitions/456")
+        event.edit = AsyncMock(side_effect=lambda **kwargs: NS(description=kwargs["description"]))
         channel = MagicMock(spec=discord.TextChannel)
         guild = NS(id=w.GUILD, emojis=[], fetch_channel=AsyncMock(return_value=channel),
                    fetch_scheduled_events=AsyncMock(return_value=[event]))
@@ -155,8 +157,35 @@ class EventStartTests(unittest.IsolatedAsyncioTestCase):
                 send.assert_not_awaited()
                 channel.fetch_message.assert_awaited_once_with(100)
                 message.edit.assert_awaited_once()
+                event.edit.assert_awaited_once()
+                description = event.edit.await_args.kwargs["description"]
+                self.assertEqual(set(event.edit.await_args.kwargs), {"description"})
+                self.assertIn("[The Corrupted Gauntlet](https://wiseoldman.net/competitions/123)",description)
+                self.assertIn("[Theatre of Blood](https://wiseoldman.net/competitions/456)",description)
+                self.assertEqual(set(w.weekly_event_activities(description,{123,456})), {"Boss of the Week","Raid of the Week"})
                 content = message.edit.await_args.kwargs["content"]
                 self.assertIn("## NOVUS | Weekly Competitions Are Live!",content)
                 self.assertIn("[The Corrupted Gauntlet](<https://wiseoldman.net/competitions/123>)",content)
                 self.assertIn("[Theatre of Blood](<https://wiseoldman.net/competitions/456>)",content)
                 self.assertEqual(message.edit.await_args.kwargs["allowed_mentions"].to_dict(),{"parse":[]})
+
+
+    def test_native_event_description_accepts_legacy_and_linked_verified_pairs(self):
+        from cogs import weekly_prize_claims as w
+        cg = MagicMock()
+        cg.name = "cg"
+        cg.available = True
+        cg.__str__.return_value = "<:cg:123>"
+        tob = MagicMock()
+        tob.name = "tob"
+        tob.available = True
+        tob.__str__.return_value = "<:tob:456>"
+        guild = NS(emojis=[cg,tob])
+        urls = (w.BASE+"123",w.BASE+"456")
+        text = w.weekly_event_description(guild,{"BOTW":"the_corrupted_gauntlet","ROTW":"theatre_of_blood"},urls)
+        self.assertIn("<:cg:123> [The Corrupted Gauntlet]",text)
+        self.assertIn("<:tob:456> [Theatre of Blood]",text)
+        self.assertEqual(w.weekly_event_activities(text,{123,456})["Raid of the Week"][2],456)
+        self.assertFalse(w.weekly_event_activities(text,{123,789}))
+        self.assertFalse(w.weekly_event_activities(text+"\nUnrelated note",{123,456}))
+        self.assertFalse(w.weekly_event_activities(text.replace("Raid of the Week","Boss of the Week"),{123,456}))
