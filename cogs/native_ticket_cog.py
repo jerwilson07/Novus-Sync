@@ -1301,6 +1301,134 @@ class NativeTicketCog(commands.Cog):
             await asyncio.to_thread(finish)
             logger.info("Native join batch verified roster=%s standard=%s application=%s legacy retained",*ids)
 
+    async def cosmetic_public_repost(self,guild):
+        """One-time refresh of edited permanent native panels; preserve bindings and order."""
+        if not self.production or not self.public_enabled or not guild or guild.id!=GUILD_ID or not guild.chunked:
+            return
+        batches=(
+            ("rules",1532827531487477800,(("rules",1581168816539303987),)),
+            ("join",panel_channel("application"),(("roster",1581168211603234849),("standard",1581168212425576450),("application",1581168215004946622))),
+            ("support",SUPPORT_CHANNEL,tuple(zip(SUPPORT_PANEL_ORDER,(1581920232258281573,1581920234976055327,1581920236746186844,1581920239493447742)))),
+        )
+        for group,cid,sources in batches:
+            try:
+                async with self.panel_lock:
+                    channel=await guild.fetch_channel(cid)
+                    if not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID or channel.id!=cid:
+                        raise ValueError("Cosmetic destination mismatch")
+                    config=await self.live_branding()
+                    def matches(m,key):
+                        if (m.author.id!=guild.me.id or m.webhook_id or len(m.embeds)!=1 or m.content):
+                            return False
+                        titles={"rules":("NOVUS | Code of Conduct","NOVUS | Community Rules"),
+                                "roster":tuple(ROSTER_TITLES),"standard":tuple(STANDARD_TITLES)}
+                        controls={getattr(c,"custom_id",None) for row in m.components for c in row.children}
+                        if key in titles:
+                            return panel_title_matches(m.embeds[0].title,*titles[key]) and controls==({STANDARD_SELECT_ID} if key=="standard" else set()) and not m.attachments
+                        desired=public_panel_embed(key,guild,"attachment://pvm-diary.png" if key=="pvm-diary" else None,config)
+                        return panel_title_matches(m.embeds[0].title,desired.title) and controls=={"novus:ticket:v1:"+key} and (key=="pvm-diary" or not m.attachments)
+                    def receipt():
+                        with self.store.transaction() as db:
+                            db.execute("CREATE TABLE IF NOT EXISTS native_cosmetic_refresh_20261214 (batch TEXT PRIMARY KEY, destinations TEXT NOT NULL, cleaned INTEGER NOT NULL DEFAULT 0)")
+                            return db.execute("SELECT destinations,cleaned FROM native_cosmetic_refresh_20261214 WHERE batch=?",(group,)).fetchone()
+                    saved=await asyncio.to_thread(receipt)
+                    if saved and saved[1]:
+                        continue
+                    if saved:
+                        ids=json.loads(saved[0])
+                    else:
+                        originals=[]
+                        for key,mid in sources:
+                            if key in self.public_panels and self.public_panels[key]!=(cid,mid):
+                                raise ValueError("Original binding changed")
+                            old=await channel.fetch_message(mid)
+                            if not matches(old,key):
+                                raise ValueError("Original cosmetic panel identity mismatch")
+                            originals.append(old)
+                        if all(m.edited_at is None for m in originals):
+                            logger.info("Native cosmetic refresh already clean batch=%s",group)
+                            continue
+                        later=[m async for m in channel.history(limit=None,after=discord.Object(id=max(mid for _,mid in sources)))]
+                        ids=[]
+                        for (key,mid),old in zip(sources,originals):
+                            candidates=[m for m in later if matches(m,key)]
+                            if len(candidates)>1:
+                                raise ValueError("Ambiguous cosmetic recovery")
+                            desired=old.embeds[0].copy()
+                            kwargs={}
+                            if key in self.public_panels:
+                                desired=public_panel_embed(key,guild,"attachment://pvm-diary.png" if key=="pvm-diary" else None,config)
+                                kwargs["view"]=PanelView(self,key)
+                            elif key=="standard":
+                                kwargs["view"]=StandardInfoView(self)
+                            artwork=None
+                            if key=="pvm-diary":
+                                artwork=await asyncio.to_thread(panel_artwork,key)
+                                kwargs["file"]=panel_artwork_file(key,artwork)
+                            if candidates:
+                                fresh=candidates[0]
+                            else:
+                                await asyncio.sleep(0.15)
+                                fresh=await channel.send(embed=desired,allowed_mentions=NO_MENTIONS,silent=True,**kwargs)
+                            fresh=await channel.fetch_message(fresh.id)
+                            actual=fresh.embeds[0]
+                            if (not matches(fresh,key) or fresh.edited_at is not None
+                                    or (actual.title,actual.description,actual.colour,actual.thumbnail.url)!=(desired.title,desired.description,desired.colour,desired.thumbnail.url)
+                                    or (ids and fresh.id<=ids[-1])):
+                                raise ValueError("Cosmetic panel content or order mismatch")
+                            if artwork is not None:
+                                await verify_public_artwork(channel,fresh.id,key,artwork,lambda m:matches(m,key))
+                            if old.pinned and not fresh.pinned:
+                                await fresh.pin(reason="Preserve permanent panel pin")
+                                if not (await channel.fetch_message(fresh.id)).pinned:
+                                    raise ValueError("Cosmetic pin readback mismatch")
+                            ids.append(fresh.id)
+                        def activate():
+                            with self.store.transaction() as db:
+                                for (key,old),new in zip(sources,ids):
+                                    if key in self.public_panels:
+                                        count=db.execute("UPDATE native_ticket_public_panels_v1 SET message_id=? WHERE panel=? AND channel_id=? AND message_id=?",(new,key,cid,old)).rowcount
+                                    elif key=="rules":
+                                        count=db.execute("UPDATE native_community_rules_v1 SET message_id=? WHERE id=1 AND message_id=?",(new,old)).rowcount
+                                    else:
+                                        continue
+                                    if count!=1:
+                                        raise ValueError("Cosmetic binding changed concurrently")
+                                db.execute("INSERT INTO native_cosmetic_refresh_20261214 (batch,destinations) VALUES (?,?)",(group,json.dumps(ids)))
+                        await asyncio.to_thread(activate)
+                    if len(ids)!=len(sources) or ids!=sorted(set(ids)):
+                        raise ValueError("Cosmetic receipt order invalid")
+                    for (key,old),new in zip(sources,ids):
+                        if not matches(await channel.fetch_message(new),key):
+                            raise ValueError("Cosmetic destination identity changed")
+                        if key in self.public_panels:
+                            self.public_panels[key]=(cid,new)
+                            view=PanelView(self,key)
+                            self.bot.add_view(view,message_id=new)
+                            self.views.append(view)
+                        elif key=="standard":
+                            self.standard_message_id=new
+                    for key,mid in sources:
+                        try:
+                            old=await channel.fetch_message(mid)
+                        except discord.NotFound:
+                            continue
+                        if not matches(old,key):
+                            raise ValueError("Superseded cosmetic message identity changed")
+                        await old.delete()
+                        try:
+                            await channel.fetch_message(mid)
+                        except discord.NotFound:
+                            continue
+                        raise ValueError("Cosmetic source deletion unverified")
+                    def finish():
+                        with self.store.transaction() as db:
+                            db.execute("UPDATE native_cosmetic_refresh_20261214 SET cleaned=1 WHERE batch=?",(group,))
+                    await asyncio.to_thread(finish)
+                    logger.info("Native permanent cosmetic repost verified batch=%s channel=%s messages=%s",group,cid,ids)
+            except Exception:
+                logger.exception("Native cosmetic repost withheld batch=%s",group)
+
     async def publish_community_rules(self,guild):
         """Publish or refresh the single approved rules embed, without pings."""
         if not self.production or not guild or guild.id!=GUILD_ID:
@@ -1511,6 +1639,7 @@ class NativeTicketCog(commands.Cog):
             await self.order_native_application(guild,standard_id)
         except Exception:
             logger.exception("Native Standard publication withheld")
+        await self.cosmetic_public_repost(self.bot.get_guild(GUILD_ID))
         if self.production and self.viewer_origin:
             async with self.panel_lock:
                 try:
