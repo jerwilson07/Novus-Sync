@@ -165,6 +165,7 @@ class PublicView(discord.ui.View):
             await i.response.send_message("Notification selection is currently unavailable.",ephemeral=True)
 
 TITLE = "✦ Notification Preferences"
+PUBLIC_INTRO = "Customize your notifications for raids, PvM, clan events and Combat Achievements."
 PREFIX = "novus:notification:v2:"
 PREFS = PREFIX+"preferences"
 ALL_IDS = frozenset(row[1] for _,_,rows in GROUPS.values() for row in rows)
@@ -204,6 +205,16 @@ def button_layout(parts):
             result.extend(button_layout(children))
     return result
 
+def panel_text(parts):
+    """Read authored text independent of Discord-generated component identifiers."""
+    result=[]
+    for part in parts:
+        content=getattr(part,"content",None)
+        if isinstance(content,str):
+            result.append(content)
+        result.extend(panel_text(getattr(part,"children",()) or ()))
+    return result
+
 def current_emoji(guild,name,eid):
     if eid is None:
         return name
@@ -226,7 +237,7 @@ class NotificationPanel(discord.ui.LayoutView):
         box.add_item(discord.ui.TextDisplay(
             "## "+("✦ My Preferences" if private else TITLE)+"\n"+
             (f"**{len(active)} of {len(ALL_IDS)} enabled**" if private else
-             f"Find teammates in <#{LFG}> and stay connected in <#{EVENTS}>.")))
+             PUBLIC_INTRO)))
         for key,(_,_,rows) in GROUPS.items():
             if key=="pvm":
                 rows=sorted(rows,key=lambda item:item[0].casefold())
@@ -387,17 +398,20 @@ class NotificationRoles(commands.Cog):
             if not is_unified_panel(confirmed,self.bot.user.id):
                 raise ValueError("Existing unified panel identity changed")
             expected=button_layout(view.children)
-            if button_layout(confirmed.components)!=expected:
+            if (button_layout(confirmed.components)!=expected
+                    or panel_text(confirmed.components)!=panel_text(view.children)):
                 await confirmed.edit(view=view,allowed_mentions=discord.AllowedMentions.none())
                 confirmed=await channel.fetch_message(confirmed.id)
-                if not is_unified_panel(confirmed,self.bot.user.id) or button_layout(confirmed.components)!=expected:
+                if (not is_unified_panel(confirmed,self.bot.user.id) or button_layout(confirmed.components)!=expected
+                        or panel_text(confirmed.components)!=panel_text(view.children)):
                     raise ValueError("Updated notification layout readback failed")
                 log.info("Novus notification layout refined in place message=%s",confirmed.id)
         else:
             sent=await channel.send(view=view,silent=True,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(sent.id)
             if (not is_unified_panel(confirmed,self.bot.user.id) or confirmed.id<=after
-                    or button_layout(confirmed.components)!=button_layout(view.children)):
+                    or button_layout(confirmed.components)!=button_layout(view.children)
+                    or panel_text(confirmed.components)!=panel_text(view.children)):
                 raise ValueError("Unified panel readback failed; existing panels retained")
         log.info("Unified Novus notification panel verified channel=%s message=%s",channel.id,confirmed.id)
         for old in legacy:
