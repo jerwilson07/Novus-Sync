@@ -57,7 +57,7 @@ PUBLIC_ARTWORK_ENV={
 # size; read back the same bytes from Discord after publication.
 CONFIRMED_ARTWORK_MESSAGES={"pvm-diary":1565518684263293022}
 PANEL_ARTWORK={
-    "application":("reqs.png",1898772,"147b7a3cdad9a305c8369ee1b5ace4617f595cb1"),
+    "application":("reqs.png",1999005,"51503a5afa38a71537fed98bd301a1c8f9020ac4"),
     "pvm-diary":("pvm-diary.png",2277053,"0401a0c7695716f4ee6966b400a39628555cf1f7"),
 }
 ARTWORK_ROOT=Path(__file__).resolve().parents[1]
