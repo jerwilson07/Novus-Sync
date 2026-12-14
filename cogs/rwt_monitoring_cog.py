@@ -14,7 +14,7 @@ log = logging.getLogger("WOMBot")
 TITLE = "🟡 Novus | RWT Review"
 AREA51_CHANNEL_ID = 1580675660811206837
 NONE = discord.AllowedMentions.none()
-DECISIONS = {"confirm": "Confirmed violation", "dismiss": "False positive", "unclear": "Inconclusive"}
+DECISIONS = {"dismiss": "Approved message", "confirm": "Confirmed violation", "unclear": "Inconclusive"}
 
 class Store:
     def __init__(self, path="wom_multi.db"):
@@ -128,7 +128,10 @@ def embed_for(row):
     embed.add_field(name="Original Message",value=f'[Jump to message](https://discord.com/channels/{GUILD_ID}/{row["channel_id"]}/{row["id"]})' + (" (deleted; evidence above)" if row["removed"] else ""),inline=False)
     embed.add_field(name="Reason",value=row["reason"],inline=False)
     embed.add_field(name="Detection score",value=str(row["score"]),inline=True)
-    embed.add_field(name="Status",value=status + (" · Quarantined" if row["removed"] else " · Not removed"),inline=False)
+    visibility = "Quarantined" if row["removed"] else "Not removed"
+    if row["restore_state"] == "Reposted with original-author attribution.":
+        visibility = "Reposted"
+    embed.add_field(name="Status",value=status + " · " + visibility,inline=False)
     if row["reviewer_id"]:
         embed.add_field(name="Reviewed by",value=f'<@{row["reviewer_id"]}>',inline=True)
     if row["restore_state"]:
@@ -137,9 +140,9 @@ def embed_for(row):
 
 class ReviewButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:rwt:(?P<id>[0-9]+):(?P<decision>confirm|dismiss|unclear)"):
     def __init__(self, message_id, decision):
-        labels = {"confirm":"Confirm Violation","dismiss":"False Positive","unclear":"Inconclusive"}
+        labels = {"confirm":"Quarantine","dismiss":"Approve Message","unclear":"Inconclusive"}
         super().__init__(discord.ui.Button(label=labels[decision],
-            style=discord.ButtonStyle.success if decision=="confirm" else discord.ButtonStyle.secondary,
+            style={"confirm":discord.ButtonStyle.danger,"dismiss":discord.ButtonStyle.success,"unclear":discord.ButtonStyle.secondary}[decision],
             custom_id=f"novus:rwt:{message_id}:{decision}"))
         self.message_id = message_id
         self.decision = decision
@@ -239,7 +242,7 @@ class RWTMonitoring(commands.Cog):
                     log.warning("RWT alert status refresh failed for message ID %s",message.id)
 
     async def test_message(self, message):
-        # No incidents, deletion, mod-chat alerts or learning updates in test mode.
+        # Simulation alerts only; no incidents, deletion or learning updates.
         match = classify(message.content,self.store.adjustments())
         action = match.action if match else "ignore"
         score = match.score if match else 0
@@ -264,6 +267,29 @@ class RWTMonitoring(commands.Cog):
         except discord.HTTPException:
             log.warning("RWT Area 51 test response failed")
 
+    async def quarantine_reviewed(self, guild, row):
+        """Remove only the exact reviewed text in an in-scope channel."""
+        if row["removed"]:
+            return None
+        channel = guild.get_channel_or_thread(row["channel_id"])
+        if not public_channel(channel) or not guild.me:
+            return "Original channel is unavailable or outside Community. No action taken."
+        perms = channel.permissions_for(guild.me)
+        if not (perms.manage_messages and perms.read_message_history):
+            return "Missing Manage Messages or Read Message History. Review remains open."
+        try:
+            current = await channel.fetch_message(row["id"])
+            if (current.author.id != row["author_id"] or current.content != row["content"]
+                    or current.attachments or current.stickers):
+                return "Message changed or contains attachments/stickers. Inspect it manually; review remains open."
+            await current.delete()
+        except discord.NotFound:
+            return "Original message is no longer available. No deletion or learning update recorded."
+        except discord.HTTPException:
+            return "Could not remove the message. Review remains open; retry or inspect manually."
+        self.store.removed(row["id"])
+        return None
+
     async def review(self, interaction, message_id, decision):
         if (not interaction.guild or interaction.guild.id != GUILD_ID
                 or interaction.channel_id != MOD_CHAT_ID or not isinstance(interaction.user,discord.Member)
@@ -277,6 +303,17 @@ class RWTMonitoring(commands.Cog):
             if not row or not interaction.message or row["alert_id"] != interaction.message.id:
                 await interaction.followup.send("Review record not found.",ephemeral=True)
                 return
+            if row["status"] != "pending":
+                await interaction.followup.send("Already reviewed.",ephemeral=True)
+                return
+            if decision not in DECISIONS:
+                await interaction.followup.send("Unknown review decision.",ephemeral=True)
+                return
+            if decision == "confirm":
+                error = await self.quarantine_reviewed(interaction.guild,row)
+                if error:
+                    await interaction.followup.send(error,ephemeral=True)
+                    return
             if not self.store.resolve(message_id,decision,interaction.user.id):
                 await interaction.followup.send("Already reviewed.",ephemeral=True)
                 return

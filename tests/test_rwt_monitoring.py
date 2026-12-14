@@ -1,11 +1,11 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 import discord
 from types import SimpleNamespace
 from rwt_detection import classify
-from cogs.rwt_monitoring_cog import Store, public_channel, test_channel_enabled, AREA51_CHANNEL_ID
+from cogs.rwt_monitoring_cog import Store, public_channel, test_channel_enabled, AREA51_CHANNEL_ID, RWTMonitoring, ReviewButton
 from novus_roles import COMMUNITY_CATEGORY_ID, GUILD_ID, MOD_CHAT_ID
 
 class DetectionTests(unittest.TestCase):
@@ -117,3 +117,60 @@ class CommunityScopeTests(unittest.TestCase):
         self.assertFalse(test_channel_enabled(test,False))
         self.assertFalse(test_channel_enabled(self.channel(),True))
         self.assertFalse(test_channel_enabled(self.channel(channel_id=AREA51_CHANNEL_ID,guild_id=999),True))
+
+
+class StaffActionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.cog = SimpleNamespace(store=Store(str(Path(self.folder.name)/"rwt.sqlite")))
+        self.channel = MagicMock(spec=discord.TextChannel)
+        self.channel.id = 44
+        self.channel.guild.id = GUILD_ID
+        self.channel.category_id = COMMUNITY_CATEGORY_ID
+        self.channel.permissions_for.return_value = SimpleNamespace(manage_messages=True,read_message_history=True)
+        self.message = SimpleNamespace(id=55,channel=self.channel,author=SimpleNamespace(id=66),
+                                       content="Anyone willing to sell GP?",attachments=[],stickers=[],delete=AsyncMock())
+        self.channel.fetch_message = AsyncMock(return_value=self.message)
+        self.guild = SimpleNamespace(me=object(),get_channel_or_thread=lambda _: self.channel)
+        self.cog.store.insert(self.message,classify(self.message.content))
+
+    async def quarantine(self):
+        return await RWTMonitoring.quarantine_reviewed(self.cog,self.guild,self.cog.store.get(55))
+
+    async def test_manual_quarantine_and_repeat(self):
+        self.assertIsNone(await self.quarantine())
+        self.message.delete.assert_awaited_once()
+        self.assertEqual(self.cog.store.get(55)["removed"],1)
+        self.assertIsNone(await self.quarantine())
+        self.message.delete.assert_awaited_once()
+        self.assertTrue(self.cog.store.resolve(55,"confirm",77))
+        self.assertEqual(self.cog.store.adjustments(),{"direct_request":2})
+
+    async def test_changed_text_does_not_delete(self):
+        self.message.content = "Hello everyone"
+        self.assertIsNotNone(await self.quarantine())
+        self.message.delete.assert_not_awaited()
+        self.assertEqual(self.cog.store.get(55)["status"],"pending")
+        self.assertEqual(self.cog.store.adjustments(),{})
+
+    async def test_missing_permissions_and_scope(self):
+        self.channel.permissions_for.return_value.manage_messages = False
+        self.assertIsNotNone(await self.quarantine())
+        self.channel.permissions_for.return_value.manage_messages = True
+        self.channel.category_id = 999
+        self.assertIsNotNone(await self.quarantine())
+        self.message.delete.assert_not_awaited()
+
+    async def test_attachment_safety(self):
+        self.message.attachments = [object()]
+        self.assertIsNotNone(await self.quarantine())
+        self.message.delete.assert_not_awaited()
+
+    async def test_button_labels_and_styles(self):
+        approve = ReviewButton(55,"dismiss").item
+        quarantine = ReviewButton(55,"confirm").item
+        self.assertEqual(approve.label,"Approve Message")
+        self.assertEqual(approve.style,discord.ButtonStyle.success)
+        self.assertEqual(quarantine.label,"Quarantine")
+        self.assertEqual(quarantine.style,discord.ButtonStyle.danger)
