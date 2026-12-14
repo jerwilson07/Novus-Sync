@@ -457,7 +457,19 @@ class PanelView(discord.ui.View):
                     emoji=TYPES[k].emoji or None)
                     for k in options])
             async def choose(interaction):
-                await self.choose(interaction,menu.values[0])
+                kind=menu.values[0]
+                # A modal must be the initial interaction response; reset the
+                # public menu separately after the original action is acknowledged.
+                message=interaction.message
+                if not self.cog.authorized(interaction,kind,getattr(message,"id",None)):
+                    return await self.choose(interaction,kind)
+                await self.choose(interaction,kind)
+                if message is not None:
+                    try:
+                        await message.edit(view=PanelView(self.cog,self.panel),
+                            allowed_mentions=NO_MENTIONS)
+                    except discord.HTTPException:
+                        logger.warning("Ticket menu reset failed message=%s",message.id,exc_info=True)
             menu.callback=choose
             self.add_item(menu)
         else:
