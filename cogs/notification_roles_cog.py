@@ -480,6 +480,26 @@ class NotificationRoles(commands.Cog):
                     continue
                 except discord.HTTPException:
                     log.warning("Legacy notification cleanup incomplete message=%s",old_message.id,exc_info=True)
+            # Council-authorized retirement of this exact channel only, after
+            # destination, access, preferences and the live panel are verified.
+            if source is not None:
+                events=self.bot.get_cog("EventSubscriptions")
+                fresh=await channel.fetch_message(confirmed.id)
+                if (source.id!=LEGACY_CHANNEL or source.guild.id!=GUILD_ID
+                        or not source.name.endswith("assign-roles")
+                        or not source.permissions_for(guild.me).manage_channels
+                        or not is_unified_panel(fresh,self.bot.user.id)
+                        or fresh.id<=policy.id
+                        or not events or not await events.ensure_panel_in(guild,CHANNEL)):
+                    log.warning("Assign Roles retirement withheld: verification incomplete")
+                else:
+                    await source.delete(reason="Council-approved consolidation of notification preferences into Create LFG")
+                    try:
+                        await guild.fetch_channel(LEGACY_CHANNEL)
+                    except discord.NotFound:
+                        log.info("Assign Roles channel retirement verified channel=%s destination=%s",LEGACY_CHANNEL,CHANNEL)
+                    else:
+                        log.warning("Assign Roles retirement could not be verified")
         except Exception:
             log.exception("Create LFG notification migration withheld")
             if self.active_channel!=CHANNEL and source is not None:
