@@ -236,7 +236,7 @@ def private_eligibility(message):
     return message.embeds[0].copy()
 
 def application_membership_requirements(guild):
-    return format_membership_requirements(guild) + "\n\u200b"
+    return format_membership_requirements(guild).replace("200+ total raid KC", "200+ KC").replace("100+ total raid KC", "100+ KC") + "\n\u200b"
 
 
 def applicant_status_embed(eligibility, *, submitted=False, approved=False):
@@ -554,7 +554,11 @@ def approval_welcome_embed(body, applicant_id, *, test=False):
         description = re.sub(r"^[^\n]*\*\*((?:Trial|Full) Membership Granted)\*\*", r"## \1", description, count=1)
     description = description.replace("## Welcome to Novus!", "### Getting Started")
     description = description.replace("**🌍 Home World:** 346", "**🌍 Home World:** `346`")
-    description = description.replace("See you on 346!", "See you on `346`!")
+    if description.startswith("## Full Membership Granted"):
+        description = re.sub(r"\n{3,}(?=### Getting Started)", "\n\n", description)
+        description = description.removesuffix("\n\nSee you on 346!").rstrip()
+    else:
+        description = description.replace("See you on 346!", "See you on `346`!")
     description = description.replace("**Membership granted:** Squire", "**Rank:** Squire")
     description = description.replace("**Rank:** Squire", f"**Rank:** {EMOJIS['squire']} Squire")
     if description.startswith("## Trial Membership Granted"):
@@ -1016,8 +1020,8 @@ def report_has_no_raid_data(message):
 
 
 APPLICATION_OPTIONS = {
-    "standard": "200+ total raid KC",
-    "alternative": "100+ raid KC + Infernal Cape / Dizana's Quiver",
+    "standard": "200+ KC",
+    "alternative": "100+ KC + Infernal Cape / Dizana's Quiver",
     "rpp": "Raid Prep Program",
     "raidtrial": "Raid Trial (staff discretion)",
     "unsure": "Unsure / just short of requirements",
@@ -1118,7 +1122,9 @@ class ApplicationView(LoggedView):
             if self.final_approve not in self.children:
                 self.final_approve.row=1
                 self.add_item(self.final_approve)
-        if private_report_id and rsn and not graduation:
+        if private_report_id and approved:
+            self.clear_items()
+        if private_report_id and rsn and not graduation and not approved:
             self.add_item(discord.ui.Button(label="View WOM Profile", url="https://wiseoldman.net/players/" + quote(rsn, safe=""), row=0))
         if private_report_id:
             for item in list(self.children):
@@ -1294,6 +1300,8 @@ class ApplicationCog(commands.Cog):
         self.bot = bot
         self.locks = {}
         self.cooldowns = {}
+        self.staff_review_panels = {}
+        self.welcome_layout_checked = set()
         self.test_checked = False
         self.details_reconciled = set()
         self.welcome_revision_checked = False
@@ -1362,10 +1370,7 @@ class ApplicationCog(commands.Cog):
         if not self.uses_native_ticket_marker(channel):
             return card
         card.color=discord.Color(CYAN)
-        if channel.guild.icon:
-            card.set_thumbnail(url=channel.guild.icon.url)
-        else:
-            card.set_thumbnail(url=None)
+        card.set_thumbnail(url=self.bot.user.display_avatar.url)
         if submitted or approved:
             # Keep the meaningful approved/trial state, but remove the redundant
             # neutral submitted status; staff eligibility stays private and intact.
@@ -1662,6 +1667,54 @@ class ApplicationCog(commands.Cog):
             logger.exception("Trial eligibility lookup failed applicant=%s",applicant_id)
             return {"count":None,"legacy":True,"pathway":None,"graduation":False}
 
+    def remember_staff_review(self, channel_id, report_id, view):
+        # Ephemeral webhook tokens expire; keep only recently opened review panels.
+        now = time.monotonic()
+        for key, entries in list(self.staff_review_panels.items()):
+            active = [(stamp, panel) for stamp, panel in entries if now-stamp < 780]
+            if active:
+                self.staff_review_panels[key] = active
+            else:
+                self.staff_review_panels.pop(key, None)
+        self.staff_review_panels.setdefault((channel_id, report_id), []).append((now, view))
+
+    def final_staff_card(self, card, channel, report_id):
+        approval = final_approval(channel.id, report_id)
+        if not approval or public_report(card):
+            return card
+        card = card.copy()
+        reviewer_id, pathway = approval
+        for i, field in enumerate(card.fields):
+            if field.name != "Application Status":
+                continue
+            lines = [line for line in field.value.splitlines()
+                     if "Staff approval pending" not in line
+                     and "approval** complete" not in line
+                     and "approval complete**" not in line
+                     and not line.startswith("**Pathway:**")]
+            lines = [line for line in lines if line.strip("\u200b\u2800 ")]
+            lines.append(f"{check()} **{'Test approval' if channel.id == TEST_CHANNEL else 'Staff approval'} complete** (by <@{reviewer_id}>)")
+            lines.append(f"**Pathway:** {PATHWAYS[pathway]}")
+            card.set_field_at(i, name=field.name, value="\n".join(lines), inline=False)
+            break
+        card.set_thumbnail(url=self.bot.user.display_avatar.url)
+        if channel.id != TEST_CHANNEL:
+            card.color = discord.Color.green()
+        return card
+
+    async def refresh_final_staff_panels(self, channel, report_id, card):
+        if not final_approval(channel.id, report_id):
+            return
+        final = self.final_staff_card(card, channel, report_id)
+        for stamp, panel in self.staff_review_panels.pop((channel.id, report_id), []):
+            try:
+                if time.monotonic()-stamp < 780 and panel.review_message is not None:
+                    await panel.review_message.edit(embed=final, view=None, allowed_mentions=discord.AllowedMentions.none())
+            except Exception:
+                logger.warning("Expired or unavailable private staff review channel=%s report=%s", channel.id, report_id, exc_info=True)
+            finally:
+                panel.stop()
+
     async def open_staff_review(self, interaction):
         channel = interaction.channel
         if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user):
@@ -1689,12 +1742,14 @@ class ApplicationCog(commands.Cog):
             card=active_trial_card(card,trial)
             if self.uses_native_ticket_marker(channel):
                 card=card.copy()
-                if channel.guild.icon:
-                    card.set_thumbnail(url=channel.guild.icon.url)
-                else:
-                    card.set_thumbnail(url=None)
+                card.set_thumbnail(url=self.bot.user.display_avatar.url)
+            if approved:
+                card=self.final_staff_card(card, channel, report_id)
+                await interaction.followup.send(embed=card,ephemeral=True,wait=True,allowed_mentions=discord.AllowedMentions.none())
+                return
             view = ApplicationView(self, rsn, verified=bool(reviewer), approved=approved, submitted=bool(form_submission(channel.id,report_id)), separate_prompt=True, trial=bool(trial), graduation=trial["approval_pathway"] if graduation_ready(trial) else False, private_report_id=report_id)
             view.review_message=await interaction.followup.send(embed=card,view=view,ephemeral=True,wait=True,allowed_mentions=discord.AllowedMentions.none())
+            self.remember_staff_review(channel.id, report_id, view)
 
     async def update_granted_staff_panel(self,channel,report_id,parent):
         # Edit only the private staff response that initiated this trial.
@@ -1711,6 +1766,8 @@ class ApplicationCog(commands.Cog):
             view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel.id,report_id)),approved=approved,submitted=bool(form_submission(channel.id,report_id)),separate_prompt=True,trial=bool(trial),graduation=trial["approval_pathway"] if graduation_ready(trial) else False,private_report_id=report_id)
             view.review_message=await parent.review_message.edit(embed=card,view=view,allowed_mentions=discord.AllowedMentions.none())
             parent.stop()
+            if not approved:
+                self.remember_staff_review(channel.id, report_id, view)
             logger.info("Staff trial review panel refreshed channel=%s report=%s",channel.id,report_id)
         except Exception:
             logger.exception("Staff trial review panel could not be edited; reopen Staff Review channel=%s",channel.id)
@@ -2045,6 +2102,11 @@ class ApplicationCog(commands.Cog):
                     for i in reversed(range(len(detail.fields))):
                         if detail.fields[i].name=="Gear Screenshots":
                             detail.remove_field(i)
+                        elif detail.fields[i].name=="Membership Pathway":
+                            field=detail.fields[i]
+                            value=field.value.replace("200+ total raid KC", "200+ KC").replace("100+ raid KC + Infernal Cape", "100+ KC + Infernal Cape")
+                            if value!=field.value:
+                                detail.set_field_at(i,name=field.name,value=value,inline=field.inline)
             return await message.edit(embeds=embeds, allowed_mentions=discord.AllowedMentions.none(), **kwargs)
         finally:
             for file in temporary:
@@ -3157,6 +3219,7 @@ class ApplicationCog(commands.Cog):
             embed.color = discord.Color.green()
         embed.set_thumbnail(url=self.bot.user.display_avatar.url)
         await self.edit_application_report(report, embed, content=None, view=ApplicationView(self, rsn, verified=True, approved=True, graduation=compact))
+        await self.refresh_final_staff_panels(channel, report_id, embed)
         await self.reconcile_details_status(channel, report_id)
         if get_form_prompt(channel.id):
             await self.remove_completed_form_prompt(channel,report_id)
@@ -3171,6 +3234,29 @@ class ApplicationCog(commands.Cog):
         welcome = await channel.send(content, embed=card, reference=report.to_reference(fail_if_not_exists=False), mention_author=False, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
         mark_welcome_delivered(channel.id, report_id, welcome.id)
         logger.info("Application welcome delivered channel=%s report=%s welcome=%s", channel.id, report_id, welcome.id)
+
+    async def refresh_full_welcome_layout(self, channel, report_id, applicant_id):
+        welcome_id = delivered_welcome(channel.id, report_id)
+        if not welcome_id or not applicant_id:
+            return
+        try:
+            message = await channel.fetch_message(welcome_id)
+        except discord.NotFound:
+            self.welcome_layout_checked.add((channel.id, report_id))
+            return
+        if (message.author.id == self.bot.user.id and message.reference
+                and message.reference.message_id == report_id
+                and message.content == f"<@{applicant_id}>"
+                and len(message.embeds) == 1):
+            card = message.embeds[0].copy()
+            original = card.description or ""
+            if original.startswith("## Full Membership Granted") and "### Getting Started" in original:
+                revised = re.sub(r"\n{3,}(?=### Getting Started)", "\n\n", original)
+                revised = revised.removesuffix("\n\nSee you on `346`!").rstrip()
+                if revised != original:
+                    card.description = revised
+                    await message.edit(embed=card, allowed_mentions=discord.AllowedMentions.none())
+        self.welcome_layout_checked.add((channel.id, report_id))
 
     async def revise_existing_welcome(self):
         # Target the already delivered Monke y welcome; never create another
@@ -3494,12 +3580,19 @@ class ApplicationCog(commands.Cog):
                                     for i in reversed(range(len(detail.fields))):
                                         if detail.fields[i].name=="Gear Screenshots":
                                             detail.remove_field(i)
+                                        elif detail.fields[i].name=="Membership Pathway":
+                                            field=detail.fields[i]
+                                            value=field.value.replace("200+ total raid KC", "200+ KC").replace("100+ raid KC + Infernal Cape", "100+ KC + Infernal Cape")
+                                            if value!=field.value:
+                                                detail.set_field_at(i,name=field.name,value=value,inline=field.inline)
                             elif len(cards)>1 or final_approval(cid,rid):
                                 for card in cards[:2]:
                                     if card.thumbnail.url:
                                         card.set_thumbnail(url=self.bot.user.display_avatar.url)
                             if [e.to_dict() for e in cards]!=[e.to_dict() for e in report.embeds]:
                                 await self.edit_preserving_gear(report,cards)
+                            if final_approval(cid,rid) and (cid,rid) not in self.welcome_layout_checked:
+                                await self.refresh_full_welcome_layout(channel,rid,did)
                             continue
                         full=private_eligibility(report)
                         store_private_eligibility(cid,rid,full)
@@ -4162,6 +4255,7 @@ class ApplicationCog(commands.Cog):
             reviewer = gear_reviewer(channel.id, row[2])
             view=ApplicationView(self,rsn,verified=bool(reviewer),submitted=bool(form_submission(channel.id,row[2])),separate_prompt=True,trial=trial is not None,private_report_id=row[2])
             view.review_message=await interaction.followup.send(embed=active_trial_card(private_eligibility(updated),trial),view=view,ephemeral=True,wait=True,allowed_mentions=discord.AllowedMentions.none())
+            self.remember_staff_review(channel.id, row[2], view)
 
 async def setup(bot):
     initialize()

@@ -15,6 +15,7 @@ import aiohttp
 import discord
 from event_mentions import EVENTS_ROLE_ID, event_announcement_mentions
 from event_start_notices import notice_due, send_start_notice
+from novus_roles import GENERAL_CHAT_ID
 from discord.ext import commands, tasks
 from common import has_novus_member_role
 from novus_roles import STAFF_IDS, ROLE_IDS, GUILD_ID, EVENTS_CHANNEL_ID, NOVUS_ACCENT
@@ -75,6 +76,30 @@ def weekly_activity_text(guild, metric, url=None):
     name = discord.utils.escape_markdown(metric.replace("_", " ").title().replace(" Of ", " of "))
     activity = f"[{name}]({url})" if url else f"**{name}**"
     return weekly_activity_icon(guild, metric) + activity
+
+
+def weekly_event_description(guild, metrics, urls):
+    """Compact native event description with the same verified links as the public card."""
+    return "\n\n".join(
+        f"**{label}:** {weekly_activity_text(guild, metrics[category], url)}"
+        for category, label, url in zip(
+            ("BOTW", "ROTW"), ("Boss of the Week", "Raid of the Week"), urls))
+
+
+def weekly_event_activities(description, ids):
+    """Recognise exactly the old or new two-competition description."""
+    legacy = r"\*\*(Boss of the Week|Raid of the Week):\*\* ([^\n]+)\n(https://wiseoldman\.net/competitions/([1-9][0-9]*))"
+    linked = r"\*\*(Boss of the Week|Raid of the Week):\*\* (?:<a?:[A-Za-z0-9_]+:\d+> )?\[([^\]\n]+)\]\((https://wiseoldman\.net/competitions/([1-9][0-9]*))\)"
+    text = description or ""
+    for pattern in (legacy, linked):
+        match = re.fullmatch(pattern + r"\n\n" + pattern, text)
+        if match:
+            rows = (match.groups()[:4], match.groups()[4:])
+            result = {label: (name, url, int(cid)) for label, name, url, cid in rows}
+            if (set(result) == {"Boss of the Week", "Raid of the Week"}
+                    and {item[2] for item in result.values()} == set(ids)):
+                return result
+    return {}
 
 
 def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
@@ -602,7 +627,13 @@ class WeeklyPrizeClaims(commands.Cog):
                 return
             now = dt.datetime.now(UTC)
             for event in await guild.fetch_scheduled_events():
-                if event.name != "BOTW & ROTW" or not notice_due(event, now, self.bot.user.id):
+                due = notice_due(event, now, self.bot.user.id)
+                # Edit only a known, recently started active event; never replay a late notice.
+                refresh = (event.creator_id == self.bot.user.id
+                           and event.status == discord.EventStatus.active
+                           and event.start_time <= now < event.start_time + dt.timedelta(hours=24)
+                           and (event.end_time is None or now < event.end_time))
+                if event.name != "BOTW & ROTW" or not (due or refresh):
                     continue
                 # Only our own verified, paired WOM publication is eligible.
                 with sqlite3.connect(DB, timeout=15) as conn:
@@ -611,19 +642,89 @@ class WeeklyPrizeClaims(commands.Cog):
                         (event.id,))}
                 if len(ids) != 2:
                     continue
-                matches = re.findall(
-                    r"^\*\*(Boss of the Week|Raid of the Week):\*\* ([^\n]+)\n(https://wiseoldman\.net/competitions/(\d+))$",
-                    event.description or "", re.M)
-                by_kind = {label: (name, url, int(cid)) for label, name, url, cid in matches}
-                if (len(matches) != 2 or set(by_kind) != {"Boss of the Week", "Raid of the Week"}
-                        or {v[2] for v in by_kind.values()} != ids):
+                by_kind = weekly_event_activities(event.description, ids)
+                if not by_kind:
                     continue
+                labels = ("Boss of the Week", "Raid of the Week")
+                metrics = {category: normalize_metric(by_kind[label][0])
+                           for category, label in zip(("BOTW", "ROTW"), labels)}
+                urls = tuple(by_kind[label][1] for label in labels)
+                desired_description = weekly_event_description(guild, metrics, urls)
+                # Only change the description of the already ledger-verified event.
+                # Leave dates, event status, participants and existing event ID alone.
+                if event.description != desired_description and (due or refresh):
+                    attempted = getattr(self, "_weekly_description_refreshes", None)
+                    if attempted is None:
+                        attempted = self._weekly_description_refreshes = set()
+                    if event.id not in attempted:
+                        attempted.add(event.id)
+                        try:
+                            edited = await event.edit(description=desired_description)
+                            if edited.description == desired_description:
+                                log.info("Weekly event description refreshed in place event=%s", event.id)
+                            else:
+                                log.warning("Weekly event description readback mismatch event=%s", event.id)
+                        except discord.HTTPException:
+                            log.warning("Weekly event description edit unavailable event=%s", event.id, exc_info=True)
                 activities = [weekly_activity_text(guild, normalize_metric(by_kind[label][0]))
                               for label in ("Boss of the Week", "Raid of the Week")]
-                content = ("This week's **BOTW & ROTW** are officially underway! Good luck at "
-                           + " and ".join(activities) + f". [View Event]({event.url})")
-                if await send_start_notice(guild, DB, event, content):
+                legacy = ("This week's **BOTW & ROTW** are officially underway! Good luck at "
+                          + " and ".join(activities) + f". [View Event]({event.url})")
+                previous = ("**NOVUS | Weekly Competitions Are Live!**\n"
+                            f"**BOTW:** {activities[0]}\n"
+                            f"**ROTW:** {activities[1]}\n\n"
+                            f"Good luck, everyone! [View Event]({event.url})")
+                previous_heading = ("## NOVUS | Weekly Competitions Are Live!\n\n"
+                                    f"**BOTW:** {activities[0]}\n"
+                                    f"**ROTW:** {activities[1]}\n\n"
+                                    f"*Good luck, everyone!* [View Event]({event.url})")
+                linked_activities = [
+                    weekly_activity_text(guild, normalize_metric(by_kind[label][0]), by_kind[label][1])
+                    for label in ("Boss of the Week", "Raid of the Week")
+                ]
+                previous_linked = ("## NOVUS | Weekly Competitions Are Live!\n\n"
+                                   f"**BOTW:** {linked_activities[0]}\n"
+                                   f"**ROTW:** {linked_activities[1]}\n\n"
+                                   f"*Good luck, everyone!* [View Event]({event.url})")
+                # Suppress only WOM website unfurls; retain the native event card.
+                quiet_links = [
+                    weekly_activity_text(guild, normalize_metric(by_kind[label][0]), f"<{by_kind[label][1]}>")
+                    for label in ("Boss of the Week", "Raid of the Week")
+                ]
+                content = ("## NOVUS | Weekly Competitions Are Live!\n\n"
+                           f"**BOTW:** {quiet_links[0]}\n"
+                           f"**ROTW:** {quiet_links[1]}\n\n"
+                           f"*Good luck, everyone!* [View Event]({event.url})")
+                if due and await send_start_notice(guild, DB, event, content):
                     log.info("Weekly event start notice delivered event=%s", event.id)
+                elif refresh:
+                    refreshed = getattr(self, "_refreshed_start_notice_ids", None)
+                    if refreshed is None:
+                        refreshed = self._refreshed_start_notice_ids = set()
+                    if event.id in refreshed:
+                        continue
+                    with sqlite3.connect(DB, timeout=15) as conn:
+                        exists = conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_start_notices'"
+                        ).fetchone()
+                        row = conn.execute(
+                            "SELECT message_id FROM event_start_notices WHERE event_id=?", (event.id,)
+                        ).fetchone() if exists else None
+                    if not row or not row[0]:
+                        continue
+                    channel = await guild.fetch_channel(GENERAL_CHAT_ID)
+                    if (not isinstance(channel, discord.TextChannel)
+                            or channel.id != GENERAL_CHAT_ID or channel.guild.id != GUILD):
+                        continue
+                    try:
+                        message = await channel.fetch_message(row[0])
+                    except discord.NotFound:
+                        refreshed.add(event.id)
+                        continue
+                    if message.author.id == self.bot.user.id and message.content in (legacy, previous, previous_heading, previous_linked):
+                        await message.edit(content=content, allowed_mentions=discord.AllowedMentions.none())
+                        log.info("Weekly event start notice refreshed in place event=%s", event.id)
+                    refreshed.add(event.id)
         except Exception:
             log.exception("Weekly event start notice check failed; uncertain sends will not be duplicated")
 
@@ -919,7 +1020,7 @@ class WeeklyPrizeClaims(commands.Cog):
             if not reserve("event"):
                 log.warning("Combined weekly event reserved but missing boss=%s raid=%s; staff review",*ids)
                 return
-            description=f"**Boss of the Week:** {metrics['BOTW'].replace('_',' ').title()}\n{urls[0]}\n\n**Raid of the Week:** {metrics['ROTW'].replace('_',' ').title()}\n{urls[1]}"
+            description=weekly_event_description(guild, metrics, urls)
             sent=await guild.create_scheduled_event(name=title,start_time=start,end_time=finish,
                 entity_type=discord.EntityType.external,privacy_level=discord.PrivacyLevel.guild_only,
                 location="Gielinor",description=description)
