@@ -18,7 +18,7 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(w,"selection_confirmed",return_value=True))
         w.initialize()
         end=w.parse_time("2026-12-11T20:00:00Z")
-        self.now=w.selection_deadline(end)+dt.timedelta(hours=1)
+        self.now=w.selection_deadline(end)
         self.rows=[{"kind":kind,"end_at":end.isoformat()} for kind in ("BOTW","ROTW")]
         self.selections=[{"metric":"nex"},{"metric":"the_fractured_archive"}]
         self.created={"BOTW":123,"ROTW":456}
@@ -38,7 +38,7 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
             for post in self.posts:
                 yield post
         async def send(**kwargs):
-            post=SimpleNamespace(id=222,author=SimpleNamespace(id=77),webhook_id=None,content="",embeds=[kwargs["embed"]])
+            post=SimpleNamespace(id=222,author=SimpleNamespace(id=77),webhook_id=None,content=kwargs.get("content") or "",embeds=[kwargs["embed"]])
             self.posts.append(post)
             return post
         self.channel=SimpleNamespace(history=history,send=AsyncMock(side_effect=send),
@@ -59,7 +59,9 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.guild.create_scheduled_event.assert_awaited_once()
         self.channel.send.assert_awaited_once()
         kwargs=self.channel.send.await_args.kwargs
-        self.assertEqual(kwargs['content'],self.role.mention)
+        self.assertTrue(kwargs['content'].startswith(self.role.mention+"\n"))
+        self.assertIn("Mark **Interested**",kwargs['content'])
+        self.assertIn(f"https://discord.com/events/{self.guild.id}/111",kwargs['content'])
         self.assertEqual(kwargs['allowed_mentions'].to_dict(),{'roles':[EVENTS_ROLE_ID],'parse':[]})
         self.assertEqual(self.events[0].name,"BOTW & ROTW")
         self.assertEqual(self.events[0].location,"Gielinor")
@@ -67,6 +69,19 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         with w.sqlite3.connect(w.DB) as conn:
             self.assertEqual(conn.execute("SELECT wom_id,stage,object_id FROM weekly_publication ORDER BY wom_id,stage").fetchall(),
                 [(123,"event",111),(123,"post",222),(456,"event",111),(456,"post",222)])
+
+    async def test_no_publication_before_submission_deadline(self):
+        self.now -= dt.timedelta(seconds=1)
+        await self.publish()
+        self.guild.create_scheduled_event.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+        self.now += dt.timedelta(seconds=1)
+        await self.publish()
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+        start,finish=w.next_competition_window(w.parse_time(self.rows[0]["end_at"]))
+        self.assertEqual(self.events[0].start_time,start)
+        self.assertEqual(self.events[0].end_time,finish)
 
     async def test_legacy_split_event_blocks_all_new_publication(self):
         start,finish=w.next_competition_window(w.parse_time(self.rows[0]["end_at"]))
