@@ -241,6 +241,26 @@ class RankingRegistryCog(commands.Cog):
                                 await verify_completion(row)
                     if not 0<=int(time.time())-snapshot["generated_at"]<120:
                         raise ValueError("Rank evidence expired during verification")
+                    if (isinstance(self,ApexEvidenceHTTPSCog)
+                            and os.environ.get("CP_MEMBERSHIP_OBSERVATION_ENABLED")=="true"):
+                        from novus_roles import ROLE_IDS
+                        from ranking_membership_observations import record_observation
+                        root=Path("/data").resolve()
+                        if not os.path.ismount(root):
+                            raise ValueError("Persistent membership observation volume required")
+                        # Verify the observed Discord role state again after
+                        # enrichment; no historical membership is inferred.
+                        for did in snapshot["active_discord_ids"]+snapshot["trial_discord_ids"]:
+                            member=guild.get_member(did)
+                            roles={r.id for r in member.roles} if member and not member.bot else set()
+                            expected=ROLE_IDS["member"] if did in snapshot["active_discord_ids"] else ROLE_IDS["trial member"]
+                            other=ROLE_IDS["trial member"] if expected==ROLE_IDS["member"] else ROLE_IDS["member"]
+                            if not {expected,ROLE_IDS["verified"]}<=roles or roles & {other,ROLE_IDS["clan friend"]}:
+                                raise ValueError("Discord eligibility changed during observation")
+                        if await asyncio.to_thread(read_links)!=(primary,alts):
+                            raise ValueError("Linked identities changed during observation")
+                        await asyncio.to_thread(record_observation,root/"cp_membership_observations.sqlite3",
+                                                snapshot,now=int(time.time()))
                     self.contributions_cached=snapshot
                 else:
                     primary,alts=await asyncio.to_thread(read_links)
