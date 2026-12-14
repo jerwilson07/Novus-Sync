@@ -1,7 +1,7 @@
 import os
 import unittest
 from unittest.mock import patch, AsyncMock, MagicMock
-from cogs.native_info_cog import build_embed, asset_for, NativeInfo, GUILD_ID, COMMANDS, COLOR
+from cogs.native_info_cog import build_embed, asset_for, NativeInfo, GUILD_ID, COMMANDS, COLOR, ARTWORK_URLS
 
 class NativeInfoTests(unittest.IsolatedAsyncioTestCase):
     def test_embeds(self):
@@ -34,6 +34,22 @@ class NativeInfoTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(asset_for("reqs").name, "reqs.png")
             self.assertEqual(asset_for("trial").name, "rpp.png")
             self.assertIsNone(asset_for("icon"))
+
+    async def test_animated_artwork(self):
+        message = MagicMock()
+        message.author.bot = False
+        message.guild.id = GUILD_ID
+        message.channel.id = 123
+        message.channel.send = AsyncMock()
+        cog = NativeInfo(MagicMock())
+        with patch.dict(os.environ, {"NOVUS_NATIVE_INFO_ENABLED":"true", "NOVUS_NATIVE_INFO_CHANNELS":"123"}, clear=True):
+            for name in ("icon", "banner"):
+                message.content = "!" + name
+                await cog.on_message(message)
+                kwargs = message.channel.send.call_args.kwargs
+                self.assertEqual(kwargs["embed"].image.url, ARTWORK_URLS[name])
+                self.assertNotIn("file", kwargs)
+        self.assertEqual(message.channel.send.await_count, 2)
 
     async def test_rollout_gate(self):
         message = MagicMock()
