@@ -88,6 +88,22 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(allowed("pvm-diary",channel=SUPPORT_CHANNEL,message=TRANSCRIPT+1,role_ids={ROLE_IDS["member"]}))
         self.assertFalse(allowed("pvm-diary",channel=SUPPORT_CHANNEL,message=TRANSCRIPT+1,role_ids={ROLE_IDS["member"],ROLE_IDS["clan friend"]}))
 
+    def test_consolidated_support_panels_and_member_only_actions(self):
+        from native_ticket_policy import SUPPORT_PANEL_ORDER, LEGACY_ACADEMY_CHANNEL
+        self.assertEqual(SUPPORT_PANEL_ORDER,("general","academy","raid-elder","pvm-diary"))
+        self.assertTrue(all(panel_channel(p)==SUPPORT_CHANNEL for p in SUPPORT_PANEL_ORDER))
+        bindings={p:(SUPPORT_CHANNEL,TRANSCRIPT+i) for i,p in enumerate(SUPPORT_PANEL_ORDER)}
+        for kind in (*RAIDS,"raid-elder","pvm-diary"):
+            panel="academy" if kind in RAIDS else kind
+            channel,message=bindings[panel]
+            def allowed(roles,channel_id=channel):
+                return public_panel_authorized(kind,GUILD_ID,channel_id,message,bindings,enabled=True,bot=False,can_view=True,role_ids=roles)
+            for roles in (set(),{ROLE_IDS["verified"]},{ROLE_IDS["trial member"]},{ROLE_IDS["clan friend"]},{ROLE_IDS["member"],ROLE_IDS["clan friend"]}):
+                self.assertFalse(allowed(roles))
+            self.assertTrue(allowed({ROLE_IDS["member"]}))
+            self.assertFalse(allowed({ROLE_IDS["member"]},LEGACY_ACADEMY_CHANNEL))
+        self.assertTrue(public_panel_authorized("support",GUILD_ID,SUPPORT_CHANNEL,bindings["general"][1],bindings,enabled=True,bot=False,can_view=True,role_ids=set()))
+
     def test_opening_ping_roles(self):
         self.assertFalse(opening_ping_roles("report",public=False))
         self.assertFalse(opening_ping_roles("application",public=True))
