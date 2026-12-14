@@ -43,7 +43,7 @@ def migrate_details(message, logo):
         revised.set_image(url=f"attachment://{images[0].filename}")
         embeds = [revised]
         for i, attachment in enumerate(images[1:], 2):
-            extra = discord.Embed(title=f"Gear Screenshot {i} of {count}", color=discord.Color.blurple())
+            extra = discord.Embed(title=f"Gear Screenshot {i} of {count}", color=discord.Color(0x00A8E1))
             extra.set_image(url=f"attachment://{attachment.filename}")
             embeds.append(extra)
         return embeds
@@ -56,7 +56,7 @@ def migrate_details(message, logo):
     applicant, account, pathway, referral = match.groups()
     if len(referral) > 1024 or any(len(x)>1024 for x in (account,pathway)):
         return None
-    revised = discord.Embed(title=DETAILS_TITLE, description=f"**Applicant:** {applicant}", color=discord.Color.blurple())
+    revised = discord.Embed(title=DETAILS_TITLE, description=f"**Applicant:** {applicant}", color=discord.Color(0x00A8E1))
     brand(revised, logo, "Novus Sync - Application")
     for name, value in (("Account Type",account),("Membership Pathway",pathway),("How They Found Us",referral)):
         revised.add_field(name=name,value=value,inline=False)
@@ -68,7 +68,7 @@ def migrate_details(message, logo):
     revised.set_image(url=f"attachment://{message.attachments[0].filename}")
     embeds=[revised]
     for i, attachment in enumerate(message.attachments[1:],2):
-        extra=discord.Embed(title=f"Gear Screenshot {i} of {count}",color=discord.Color.blurple())
+        extra=discord.Embed(title=f"Gear Screenshot {i} of {count}",color=discord.Color(0x00A8E1))
         extra.set_image(url=f"attachment://{attachment.filename}")
         embeds.append(extra)
     return embeds
@@ -110,7 +110,7 @@ def migrate_staff(message, logo):
         if match:
             action, member, _name, actor=match.groups()
             reviewed=action=="Reviewed existing membership"
-            embed=discord.Embed(title="Membership Reviewed" if reviewed else f"{check()} Membership Approved",color=discord.Color.blurple() if reviewed else discord.Color.green(),timestamp=message.created_at)
+            embed=discord.Embed(title="Membership Reviewed" if reviewed else f"{check()} Membership Approved",color=discord.Color(0x00A8E1) if reviewed else discord.Color.green(),timestamp=message.created_at)
             embed.add_field(name="Member",value=member+"\n\u200b",inline=False)
             if not reviewed:
                 embed.add_field(name="Pathway",value="Not recorded in original log\n\u200b",inline=False)
@@ -121,7 +121,7 @@ def migrate_staff(message, logo):
         match=re.fullmatch(r"\*\*New Trial Vouch\*\*\n(<@!?\d+>) vouched for (<@!?\d+>) \(\*\*(\d+)/(\d+) vouches\*\*\)\.",content)
         if match:
             voucher,trial,total,required=match.groups()
-            embed=discord.Embed(title="New Trial Vouch",color=discord.Color.green() if int(total)>=int(required) else discord.Color.blurple(),timestamp=message.created_at)
+            embed=discord.Embed(title="New Trial Vouch",color=discord.Color.green() if int(total)>=int(required) else discord.Color(0x00A8E1),timestamp=message.created_at)
             embed.add_field(name="Trial Member",value=trial,inline=False)
             embed.add_field(name="Vouched by",value=voucher,inline=False)
             embed.add_field(name="Vouch Progress",value=f"{check() if int(total)>=int(required) else '▫️'} **{total}/{required}** unique vouches",inline=False)
