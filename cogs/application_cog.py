@@ -550,6 +550,13 @@ def approval_welcome_embed(body, applicant_id, *, test=False):
         description = "## Congratulations!\n\n" + description
     else:
         description = re.sub(r"^[^\n]*\*\*((?:Trial|Full) Membership Granted)\*\*", r"## \1", description, count=1)
+    description = description.replace("## Welcome to Novus!", "### Getting Started")
+    description = description.replace("**🌍 Home World:** 346", "**🌍 Home World:** `346`")
+    description = description.replace("See you on 346!", "See you on `346`!")
+    description = description.replace("**Membership granted:** Squire", "**Rank:** Squire")
+    description = description.replace("**Rank:** Squire", "**Rank:** <:Squire:1533593757369237686> Squire")
+    if description.startswith("## Trial Membership Granted"):
+        description = description.replace("\n\nTrack your progress", "\n\n### Next Steps\nTrack your progress", 1)
     return content, discord.Embed(description=description, color=0xD2AA7A)
 
 
@@ -3154,7 +3161,7 @@ class ApplicationCog(commands.Cog):
         graduating=not test and is_recorded_graduation(channel.id,report_id,applicant_id,pathway)
         # Reply reference identifies the welcome even if a restart interrupted the database write.
         async for candidate in channel.history(limit=150, after=report):
-            if candidate.author.id == self.bot.user.id and candidate.reference and candidate.reference.message_id == report_id and ("## Welcome to Novus!" in approval_welcome_body(candidate) or (graduating and (candidate.content.startswith(f"## Congratulations, <@{applicant_id}>!") or (candidate.content==f"<@{applicant_id}>" and "## Congratulations!" in approval_welcome_body(candidate))))):
+            if candidate.author.id == self.bot.user.id and candidate.reference and candidate.reference.message_id == report_id and ("## Welcome to Novus!" in approval_welcome_body(candidate) or "## Full Membership Granted" in approval_welcome_body(candidate) or (graduating and (candidate.content.startswith(f"## Congratulations, <@{applicant_id}>!") or (candidate.content==f"<@{applicant_id}>" and "## Congratulations!" in approval_welcome_body(candidate))))):
                 mark_welcome_delivered(channel.id, report_id, candidate.id)
                 return
         body=graduation_welcome(applicant_id,pathway) if graduating else full_member_welcome(channel.guild,applicant_id,test=test)
@@ -3424,7 +3431,7 @@ class ApplicationCog(commands.Cog):
                 async for candidate in channel.history(limit=None,after=report):
                     if candidate.author.id!=self.bot.user.id or is_trial_grant_notice(approval_welcome_body(candidate),row[0]):
                         continue
-                    if (candidate.content.startswith(f"<@{row[0]}>") and ("## Welcome to Novus!" in approval_welcome_body(candidate) or "## Congratulations!" in approval_welcome_body(candidate))) or candidate.content.startswith(f"## Congratulations, <@{row[0]}>!"):
+                    if (candidate.content.startswith(f"<@{row[0]}>") and ("## Welcome to Novus!" in approval_welcome_body(candidate) or "## Full Membership Granted" in approval_welcome_body(candidate) or "## Congratulations!" in approval_welcome_body(candidate))) or candidate.content.startswith(f"## Congratulations, <@{row[0]}>!"):
                         sent=candidate
                         break
             content, card = approval_welcome_embed(desired,row[0])
