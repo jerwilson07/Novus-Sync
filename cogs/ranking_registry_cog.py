@@ -192,6 +192,31 @@ class RankingRegistryCog(commands.Cog):
             now=snapshot["generated_at"],external_trial_profiles=external)
         return all(current[k]==snapshot[k] for k in current)
 
+    def _trial_windows_current(self,snapshot):
+        """Recheck episode/deadline changes even if Discord roles stay the same."""
+        if "rank_evidence" not in snapshot or not snapshot["trial_discord_ids"]:
+            return True
+        from contextlib import closing
+        from ranking_rank_evidence import trial_window_evidence,TRIAL_WINDOW_FIELDS
+        now=dt.datetime.now(dt.timezone.utc)
+        primary={r["discord_id"]:r["wom_id"] for r in snapshot["links"] if r["primary"]}
+        trials=set(snapshot["trial_discord_ids"])
+        path=Path("wom_multi.db").resolve().as_uri()+"?mode=ro"
+        with closing(sqlite3.connect(path,uri=True,timeout=5)) as db:
+            db.execute("BEGIN")
+            for row in snapshot["rank_evidence"]:
+                did=row["discord_id"]
+                if did not in trials:
+                    continue
+                expected={key:row[key] for key in TRIAL_WINDOW_FIELDS if key in row}
+                try:
+                    current=trial_window_evidence(db.cursor(),did,primary[did],now)
+                except sqlite3.OperationalError:
+                    current={}
+                if expected!=current:
+                    return False
+        return True
+
     async def _contributions_membership(self,request):
         supplied=request.headers.get("Authorization","")
         if not self.contributions_enabled or not hmac.compare_digest(supplied.encode(),("Bearer "+self.token).encode()):
@@ -205,7 +230,8 @@ class RankingRegistryCog(commands.Cog):
                     guild=self.bot.get_guild(GUILD_ID)
                     primary,alts=await asyncio.to_thread(read_links)
                     if (guild is None or not guild.chunked or not self._cached_membership_current(cached,guild,primary,alts)
-                            or self._membership_role_signature(cached,guild)!=getattr(self,"contributions_role_signature",None)):
+                            or self._membership_role_signature(cached,guild)!=getattr(self,"contributions_role_signature",None)
+                            or not await asyncio.to_thread(self._trial_windows_current,cached)):
                         raise ValueError("Cached eligibility changed")
                     return web.json_response(cached,headers={"Cache-Control":"no-store"})
                 except Exception:
@@ -254,7 +280,7 @@ class RankingRegistryCog(commands.Cog):
                             trial_rows=[r for r in snapshot["rank_evidence"]
                                         if r["discord_id"] in snapshot["trial_discord_ids"]
                                         and r.get("trial_pathway") is not None
-                                        and r.get("trial_completed_months") is not None]
+                                        and r.get("trial_episode_id") is not None]
                             if len(trial_rows)>32:
                                 raise ValueError("Trial evidence coverage exceeds safe bound")
                             async def verify_completion(row):
@@ -264,7 +290,7 @@ class RankingRegistryCog(commands.Cog):
                                 try:
                                     from cogs.trial_kc_eligibility_cog import episode
                                     before=episode(member.id)
-                                    if before is None:
+                                    if before is None or before["episode_id"]!=row["trial_episode_id"]:
                                         return
                                     result=await asyncio.wait_for(app.graduation_evidence(guild,member,fresh=True),timeout=min(5,max(0.1,deadline-time.monotonic()-2)))
                                     after=episode(member.id)
@@ -274,7 +300,7 @@ class RankingRegistryCog(commands.Cog):
                                 if (result and result.get("graduation") is True
                                         and PATHWAYS.get(result.get("pathway"))==row["trial_pathway"]
                                         and after is not None
-                                        and result.get("episode_id")==before["episode_id"]==after["episode_id"]):
+                                        and result.get("episode_id")==before["episode_id"]==after["episode_id"]==row["trial_episode_id"]):
                                     row["trial_pathway_completed"]=True
                             for row in trial_rows:
                                 if time.monotonic()>=deadline-2:
@@ -304,8 +330,9 @@ class RankingRegistryCog(commands.Cog):
                                                 snapshot,now=int(time.time()))
                     current_primary,current_alts=await asyncio.to_thread(read_links)
                     if (not self._cached_membership_current(snapshot,guild,current_primary,current_alts)
-                            or self._membership_role_signature(snapshot,guild)!=role_signature):
-                        raise ValueError("Eligibility changed during rank evidence refresh")
+                            or self._membership_role_signature(snapshot,guild)!=role_signature
+                            or not await asyncio.to_thread(self._trial_windows_current,snapshot)):
+                        raise ValueError("Eligibility or trial episode changed during rank evidence refresh")
                     self.contributions_role_signature=role_signature
                     self.contributions_cached=snapshot
                 else:

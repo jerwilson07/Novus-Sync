@@ -82,3 +82,29 @@ class RankEvidenceTests(unittest.TestCase):
         self.assertIsNone(prestige_kc_evidence(profile,1,"other",now))
         profile["latestSnapshot"]["createdAt"]="2026-12-01T14:00:00Z"
         self.assertIsNone(prestige_kc_evidence(profile,1,"main",now))
+
+    def test_trial_cp_window_is_role_scoped_and_respects_matching_extension(self):
+        import sqlite3
+        from ranking_rank_evidence import trial_window_evidence
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE trial_analytics_episodes(episode_id INTEGER,guild_id INTEGER,discord_id INTEGER,wom_id INTEGER,started_at TEXT,entry_source TEXT,ended_at TEXT);
+            CREATE TABLE trial_kc_start_dates(episode_id INTEGER,started_at TEXT);
+            CREATE TABLE trial_kc_pathways(episode_id INTEGER,pathway TEXT);
+            CREATE TABLE trial_deadline_extensions(episode_id INTEGER,base_deadline TEXT,deadline TEXT);""")
+        db.execute("INSERT INTO trial_analytics_episodes VALUES(1,?,20,3,'2026-12-10T15:00:00+00:00','role_event',NULL)",(GUILD_ID,))
+        db.execute("INSERT INTO trial_kc_pathways VALUES(1,'raidtrial')")
+        db.execute("INSERT INTO trial_kc_start_dates VALUES(1,'2026-12-08T15:00:00+00:00')")
+        now=datetime(2026,12,14,16,tzinfo=timezone.utc)
+        expected={"trial_episode_id":1,"trial_started_at":"2026-12-10T15:00:00+00:00",
+                  "trial_deadline":"2026-12-22T15:00:00+00:00"}
+        self.assertEqual(trial_window_evidence(db.cursor(),20,3,now),expected)
+        db.execute("INSERT INTO trial_deadline_extensions VALUES(1,'2026-12-22T15:00:00+00:00','2026-12-29T15:00:00+00:00')")
+        expected["trial_deadline"]="2026-12-29T15:00:00+00:00"
+        self.assertEqual(trial_window_evidence(db.cursor(),20,3,now),expected)
+        self.assertEqual(trial_window_evidence(db.cursor(),20,99,now),{})
+        self.assertEqual(trial_window_evidence(db.cursor(),20,3,datetime(2026,12,29,15,tzinfo=timezone.utc)),{})
+        db.execute("UPDATE trial_analytics_episodes SET entry_source='late'")
+        self.assertEqual(trial_window_evidence(db.cursor(),20,3,now),{})
+        db.execute("UPDATE trial_analytics_episodes SET entry_source='role_event',ended_at='2026-12-13T15:00:00+00:00'")
+        self.assertEqual(trial_window_evidence(db.cursor(),20,3,now),{})

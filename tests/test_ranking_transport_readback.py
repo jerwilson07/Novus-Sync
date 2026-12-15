@@ -51,3 +51,14 @@ class TransportReadbackTests(unittest.IsolatedAsyncioTestCase):
         with patch("cogs.ranking_registry_cog.asyncio.wait_for",side_effect=timeout):
             with self.assertRaises(web.HTTPServiceUnavailable):
                 await self.cog.contributions_membership(self.request)
+
+    async def test_cached_rank_readback_rejects_changed_trial_window(self):
+        cached=dict(self.snapshot,rank_evidence=[])
+        self.cog.contributions_cached=cached
+        self.cog.contributions_role_signature=self.cog._membership_role_signature(cached,self.guild)
+        # With no fresh TasksCog, a changed trial window must return 503,
+        # not serve the old rank snapshot.
+        with patch("cogs.ranking_registry_cog.read_links",return_value=(self.primary,[])), patch.object(self.cog,"_trial_windows_current",return_value=False):
+            with self.assertRaises(web.HTTPServiceUnavailable):
+                await self.cog.contributions_membership(self.request)
+        self.assertIsNone(self.cog.contributions_cached)
