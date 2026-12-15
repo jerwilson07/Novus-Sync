@@ -30,7 +30,7 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
-IMMEDIATE_REFRESH_KEY="2026-12-15-trial-report-overflow-v1"
+IMMEDIATE_REFRESH_KEY="2026-12-15-trial-report-pagination-v2"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
 
@@ -92,12 +92,7 @@ def format_trial_report_resources(content):
 
 
 def overflow_report(content, members, roles, footer, *, ping_members=False):
-    """Render long reports inline, preserving all progress and review links.
-
-    The message header retains staff mentions and scheduled member pings.
-    Names in the report are readable even if Discord cannot resolve a mention.
-    Fall back to a text attachment only beyond the aggregate embed limits.
-    """
+    """Return a single report header and Discord-safe pages; never attach files."""
     names = {str(m.id): discord.utils.escape_mentions(
         discord.utils.escape_markdown(" ".join(m.display_name.split()) or str(m.id)))
         for m in members}
@@ -108,44 +103,115 @@ def overflow_report(content, members, roles, footer, *, ping_members=False):
     body = "\n".join(line for line in body.splitlines()
                      if line not in (REPORT_COMMANDS, footer)).strip()
     header = f"## {TITLE}\n" + " ".join(r.mention for r in roles)
+    resources = f"\n\n{REPORT_COMMANDS}\n\n{footer}"
     if ping_members and members:
-        header += "\n" + " ".join(m.mention for m in members)
-    header += f"\n\n{REPORT_COMMANDS}\n\n{footer}"
-    if len(header) > 2000:
-        raise ValueError("Trial report header exceeds Discord message limit")
+        mentions = "\n" + " ".join(m.mention for m in members)
+        if len(header + mentions + resources) <= 1900:
+            header += mentions
+        else:
+            # Staff still receive the scheduled role pings. Names and every
+            # progress row remain available in the report pages.
+            logger.warning("Trial report member pings exceed message limit")
+    header += resources
     parts = re.split(r"(?m)^### (.+)\n", body)
-    cards = []
     groups = [(None, parts[0].strip())] if parts[0].strip() else []
     groups.extend((parts[i], parts[i+1].strip()) for i in range(1,len(parts),2))
+    cards = []
     for title, detail in groups:
-        blocks = detail.split("\n\n")
         chunks = []
         current = ""
-        for block in blocks:
-            if len(block) > 4096:
-                chunks = None
-                break
-            joined = current + "\n\n" + block if current else block
-            if len(joined) > 4096:
-                chunks.append(current)
-                current = block
-            else:
-                current = joined
-        if chunks is None:
-            cards = []
-            break
+        # Prefer whole member blocks; for an oversized block split by line,
+        # and split exceptionally long lines only when unavoidable.
+        for block in detail.split("\n\n"):
+            units = [block] if len(block) <= 3900 else block.split("\n")
+            for unit in units:
+                pieces = [unit[i:i+3900] for i in range(0,len(unit),3900)] or [""]
+                for piece in pieces:
+                    joined = current + ("\n\n" if len(units)==1 else "\n") + piece if current else piece
+                    if len(joined) > 3900:
+                        chunks.append(current)
+                        current = piece
+                    else:
+                        current = joined
         if current:
             chunks.append(current)
         for index, chunk in enumerate(chunks):
             label = (title or "Progress") + (" (continued)" if index else "")
             cards.append(discord.Embed(title=label, description=chunk, color=BLUE))
-    if cards and len(cards) <= 10 and sum(len(card) for card in cards) <= 6000:
-        return header, cards, None
-    # Retain the entire human-readable report when it exceeds embed capacity.
-    header += " • Full progress attached"
-    if len(header) > 2000:
-        raise ValueError("Trial report attachment header exceeds Discord message limit")
-    return header, [], body
+    pages = []
+    page = []
+    for card in cards:
+        if page and (len(page) >= 10 or sum(len(c) for c in page)+len(card)>6000):
+            pages.append(page)
+            page = []
+        page.append(card)
+    if page:
+        pages.append(page)
+    if not pages:
+        pages = [[]]
+    if len(pages)>1:
+        header += f"\n-# Page 1 of {len(pages)} • View full progress below"
+    if len(header)>2000:
+        raise ValueError("Trial report header exceeds Discord message limit")
+    return header, pages
+
+
+class ProgressPages(discord.ui.View):
+    """Private per-reader navigation; never edits the shared pinned report."""
+    def __init__(self, pages, owner):
+        super().__init__(timeout=300)
+        self.pages=pages
+        self.owner=owner
+        self.index=0
+        self.update_buttons()
+
+    def update_buttons(self):
+        self.previous.disabled=self.index==0
+        self.next.disabled=self.index==len(self.pages)-1
+
+    def page_label(self):
+        return f"**Novus Trial Member Progress** • Page {self.index+1}/{len(self.pages)}"
+
+    async def interaction_check(self, interaction):
+        return interaction.user.id==self.owner
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def previous(self, interaction, button):
+        self.index=max(0,self.index-1)
+        self.update_buttons()
+        await interaction.response.edit_message(content=self.page_label(),embeds=self.pages[self.index],view=self)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
+    async def next(self, interaction, button):
+        self.index=min(len(self.pages)-1,self.index+1)
+        self.update_buttons()
+        await interaction.response.edit_message(content=self.page_label(),embeds=self.pages[self.index],view=self)
+
+
+class ProgressReportView(discord.ui.View):
+    """Persistent entry point, scoped to the bot's current hub report."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="View full progress",style=discord.ButtonStyle.primary,
+                       custom_id="novus:trial-progress:pages:v1")
+    async def open_pages(self, interaction, button):
+        message=interaction.message
+        guild=interaction.guild
+        if (not guild or guild.id!=GUILD or interaction.channel_id!=HUB
+                or not message or message.author.id!=interaction.client.user.id):
+            return await interaction.response.send_message("This report is unavailable.",ephemeral=True)
+        with closing(db()) as c:
+            row=c.execute("""SELECT p.header,p.pages FROM trial_progress_pages p
+                JOIN trial_progress_current t ON t.message_id=p.message_id
+                WHERE p.message_id=?""",(message.id,)).fetchone()
+        if not row or row[0]!=message.content:
+            return await interaction.response.send_message("The report is refreshing. Please try again.",ephemeral=True)
+        pages=[[discord.Embed.from_dict(e) for e in page] for page in json.loads(row[1])]
+        if not pages or [(e.title,e.description) for e in pages[0]]!=[(e.title,e.description) for e in message.embeds]:
+            return await interaction.response.send_message("The report is refreshing. Please try again.",ephemeral=True)
+        view=ProgressPages(pages,interaction.user.id)
+        await interaction.response.send_message(view.page_label(),embeds=pages[0],view=view,ephemeral=True)
 
 
 def db():
@@ -156,6 +222,7 @@ def init():
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_deliveries (day TEXT PRIMARY KEY,message_id INTEGER NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_ca (episode_id INTEGER PRIMARY KEY,completed TEXT NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_current (id INTEGER PRIMARY KEY CHECK(id=1),message_id INTEGER NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS trial_progress_pages (message_id INTEGER PRIMARY KEY,header TEXT NOT NULL,pages TEXT NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_retired (message_id INTEGER PRIMARY KEY)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_refreshes (day TEXT PRIMARY KEY,message_id INTEGER NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_one_time_refreshes (key TEXT PRIMARY KEY,message_id INTEGER NOT NULL)")
@@ -283,10 +350,13 @@ class TrialProgressCog(commands.Cog):
         self.progress_emojis={}
         self.publish_lock=asyncio.Lock()
         init()
+        self.report_view=ProgressReportView()
+        self.bot.add_view(self.report_view)
         self.run.start()
 
     def cog_unload(self):
         self.run.cancel()
+        self.report_view.stop()
 
     async def entry(self,tc,guild,member,now):
         pathway,start,deadline=await tc.trial_timing(guild,member)
@@ -672,28 +742,26 @@ class TrialProgressCog(commands.Cog):
             # members to download a text file for ordinary larger rosters.
             notify=scheduled and existing is None
             allowed=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False) if notify else discord.AllowedMentions.none()
-            cards=[]
-            attachment=None
+            pages=[[]]
             if len(content)>2000:
-                import io
-                content,cards,attachment=overflow_report(content,verified_members,roles,footer,ping_members=notify)
-                if attachment is not None:
-                    file=discord.File(io.BytesIO(attachment.encode()),filename="trial-progress.txt")
+                content,pages=overflow_report(content,verified_members,roles,footer,ping_members=notify)
+            cards=pages[0]
+            view=ProgressReportView() if len(pages)>1 else None
             if existing:
                 msg=await existing.edit(content=content,embeds=cards,
-                    attachments=[file] if attachment is not None else [],allowed_mentions=allowed)
+                    attachments=[],view=view,allowed_mentions=allowed)
             else:
-                kwargs={"embeds":cards,"allowed_mentions":allowed}
-                if attachment is not None:
-                    kwargs["file"]=file
-                msg=await hub.send(content,**kwargs)
+                msg=await hub.send(content,embeds=cards,view=view,allowed_mentions=allowed)
             confirmed=await hub.fetch_message(msg.id)
             if (confirmed.author.id!=self.bot.user.id or confirmed.content!=content
                     or [(e.title,e.description) for e in confirmed.embeds]!=[(e.title,e.description) for e in cards]
-                    or bool(confirmed.attachments)!=(attachment is not None)):
+                    or confirmed.attachments or bool(confirmed.components)!=(view is not None)):
                 raise RuntimeError("Trial progress report readback mismatch")
             with closing(db()) as c,c:
                 c.execute("INSERT OR REPLACE INTO trial_progress_current VALUES (1,?)",(msg.id,))
+                c.execute("DELETE FROM trial_progress_pages")
+                if len(pages)>1:
+                    c.execute("INSERT INTO trial_progress_pages VALUES (?,?,?)",(msg.id,content,json.dumps([[e.to_dict() for e in page] for page in pages])))
                 if scheduled and not force:
                     c.execute("INSERT OR REPLACE INTO trial_progress_deliveries VALUES (?,?)",(day,msg.id))
                 if now.astimezone(ET).hour>=12:

@@ -60,8 +60,9 @@ class TrialReportOverflowTests(unittest.TestCase):
     def test_normal_overflow_renders_progress_and_preserves_links(self):
         from cogs.trial_progress_cog import overflow_report, REVIEW_LINK
         data=self.fixture("Progress "+("x"*2100)+"\n"+REVIEW_LINK)
-        header,cards,attachment=overflow_report(*data)
-        self.assertIsNone(attachment)
+        header,pages=overflow_report(*data)
+        self.assertEqual(len(pages),1)
+        cards=pages[0]
         self.assertEqual(len(cards),1)
         self.assertEqual(cards[0].title,"Raid Prep Program")
         self.assertIn("**Actual RSN**",cards[0].description)
@@ -71,11 +72,17 @@ class TrialReportOverflowTests(unittest.TestCase):
         self.assertIn(data[-1],header)
         self.assertIn("<@123>",overflow_report(*data,ping_members=True)[0])
 
-    def test_large_report_keeps_all_rows_in_attachment(self):
+    def test_large_report_paginates_without_losing_progress(self):
         from cogs.trial_progress_cog import overflow_report
         data=self.fixture("x"*6500)
-        header,cards,attachment=overflow_report(*data)
-        self.assertFalse(cards)
-        self.assertIn("Full progress attached",header)
-        self.assertIn("Actual RSN",attachment)
-        self.assertIn("x"*6500,attachment)
+        header,pages=overflow_report(*data)
+        self.assertGreater(len(pages),1)
+        self.assertIn("View full progress",header)
+        self.assertNotIn("attached",header)
+        combined="".join(e.description for page in pages for e in page)
+        self.assertIn("Actual RSN",combined)
+        self.assertEqual(combined.count("x"),6500)
+        for page in pages:
+            self.assertLessEqual(len(page),10)
+            self.assertLessEqual(sum(len(e) for e in page),6000)
+            self.assertTrue(all(len(e.description)<=4096 for e in page))
