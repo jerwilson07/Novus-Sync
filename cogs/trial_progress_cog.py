@@ -420,6 +420,16 @@ class TrialProgressCog(commands.Cog):
                 detail+=f"\n{check()} {eligibility}"
         else:
             detail="⚠️ Pathway pending staff confirmation"
+        from trial_cp_notice import add_trial_cp_notice,notice_enabled,PENDING_STATES
+        if notice_enabled() and eid:
+            cp_card=discord.Embed()
+            state=await add_trial_cp_notice(cp_card,self.bot,guild,member,eid)
+            if state in PENDING_STATES:
+                detail=detail.replace(REVIEW_LINK,"").replace(OLD_REVIEW_LINK,"").rstrip()
+            if cp_card.fields:
+                # The hub is shared: publish trial progress only, never lifetime balances.
+                text=cp_card.fields[0].value.splitlines()[0]
+                detail+=f"\n**Clan Points:** {text}"
         return pathway or "unknown",place_membership_links(f"**{member.mention}**\n{detail}\n-# {end}"),eid,current_ca
 
     async def revise_sirgrotesque(self,guild,tc,hub,now):

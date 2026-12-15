@@ -7,6 +7,40 @@ import asyncio
 import os
 import time
 from novus_roles import GUILD_ID, ROLE_IDS
+from novus_brand_palette import CHAMPAGNE
+from novus_artwork import ARTWORK_URLS
+
+READY_TITLE="Trial Member Ready for Staff Review"
+PENDING_TITLE="Trial Member | Pathway Requirements Met"
+REVIEW_TITLES=frozenset((READY_TITLE,PENDING_TITLE))
+PENDING_STATES=frozenset(("remaining","unverified"))
+
+def completion_status(state):
+    if state=="remaining":
+        return "Pathway requirements met • CP requirement pending"
+    if state=="unverified":
+        return "Pathway requirements met • CP verification pending"
+    return "Pathway requirements met • Staff approval pending"
+
+def set_completion_state(embed,state,*,prefix=None):
+    embed.title=(f"{prefix} | " if prefix else "Trial Member | ")+"Pathway Requirements Met" if state in PENDING_STATES else (f"{prefix} | Ready for Staff Review" if prefix else READY_TITLE)
+    embed.color=CHAMPAGNE
+    embed.set_thumbnail(url=ARTWORK_URLS["icon"])
+    return embed
+
+def graduation_credit_text():
+    return "All approved Clan Points and accumulated tenure carry forward. Graduation does not consume CP."
+
+def set_notice_status(embed,state,*,prefix=None):
+    set_completion_state(embed,state,prefix=prefix)
+    value=completion_status(state)
+    for i,field in enumerate(embed.fields):
+        if field.name=="Application Status":
+            embed.set_field_at(i,name=field.name,value=value,inline=False)
+            break
+    else:
+        embed.add_field(name="Application Status",value=value,inline=False)
+    return embed
 
 FIELDS=frozenset(("guild_id","discord_id","episode_id","observed_at",
     "membership_observed_at","deadline","trial_points","lifetime_points","required_trial_points"))

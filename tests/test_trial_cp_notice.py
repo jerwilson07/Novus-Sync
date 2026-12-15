@@ -43,3 +43,23 @@ class TrialCPNoticeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Awaiting verification",embed.fields[0].value)
             self.assertEqual(len(embed.fields),1)
         self.assertEqual(embed.footer.text,"Novus Sync - Trial Review | 7 | raidtrial")
+
+    def test_completion_title_status_and_brand_match_state(self):
+        from trial_cp_notice import set_notice_status,READY_TITLE,PENDING_TITLE,graduation_credit_text
+        from novus_brand_palette import CHAMPAGNE
+        from novus_artwork import ARTWORK_URLS
+        card=discord.Embed(title=READY_TITLE)
+        card.set_footer(text="Novus Sync - Trial Review | 7 | raidtrial")
+        set_notice_status(card,"remaining")
+        self.assertEqual(card.title,PENDING_TITLE)
+        self.assertIn("CP requirement pending",card.fields[0].value)
+        set_notice_status(card,"unverified")
+        self.assertIn("CP verification pending",card.fields[0].value)
+        set_notice_status(card,"met")
+        self.assertEqual(card.title,READY_TITLE)
+        self.assertEqual(card.color.value,CHAMPAGNE)
+        self.assertEqual(card.thumbnail.url,ARTWORK_URLS["icon"])
+        self.assertEqual(len(card.fields),1)
+        self.assertIn("Staff approval pending",card.fields[0].value)
+        self.assertIn("carry forward",graduation_credit_text())
+        self.assertEqual(card.footer.text,"Novus Sync - Trial Review | 7 | raidtrial")
