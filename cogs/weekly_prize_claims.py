@@ -16,6 +16,7 @@ import discord
 from event_mentions import EVENTS_ROLE_ID, event_announcement_mentions
 from event_start_notices import notice_due, send_start_notice
 from novus_roles import GENERAL_CHAT_ID
+from novus_brand_palette import CHAMPAGNE
 from discord.ext import commands, tasks
 from common import has_novus_member_role
 from novus_roles import STAFF_IDS, ROLE_IDS, GUILD_ID, EVENTS_CHANNEL_ID, NOVUS_ACCENT
@@ -103,7 +104,7 @@ def weekly_event_activities(description, ids):
 
 
 def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
-    card = discord.Embed(title=WEEKLY_ANNOUNCEMENT_TITLE, color=NOVUS_ACCENT,
+    card = discord.Embed(title=WEEKLY_ANNOUNCEMENT_TITLE, color=CHAMPAGNE,
         description=f"**Start:** <t:{int(start.timestamp())}:F>\n"
                     f"**End:** <t:{int(finish.timestamp())}:F>\n"
                     f"[View Event](https://discord.com/events/{guild.id}/{event_id})")
@@ -118,7 +119,7 @@ def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
 def reward_claim_card(row, mention):
     activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
     activity = discord.utils.escape_markdown(discord.utils.escape_mentions(activity or row["title"]))
-    return discord.Embed(title=f"<:pb1:1572259759548272752> {row['kind']} | Competition Rewards", color=0xC5A059,
+    return discord.Embed(title=f"<:pb1:1572259759548272752> {row['kind']} | Competition Rewards", color=CHAMPAGNE,
         description=f"{mention} · **{activity}**\n"
                     f"<:pb1:1572259759548272752> 1st place · **{row['gain']:,} KC gained**\n\n"
                     "Staff will coordinate reward delivery here.\n\n"
@@ -272,7 +273,7 @@ def completed_pairs(rows, now):
 
 def public_winners_card(boss, raid, standings=None, number=None):
     title = "Weekly Winners" if number is None else f"Weekly Winners #{number}"
-    card = discord.Embed(title=title, color=NOVUS_ACCENT)
+    card = discord.Embed(title=title, color=CHAMPAGNE)
     for row, label in ((boss,"Boss of the Week"),(raid,"Raid of the Week")):
         # Escape untrusted WOM title text, while keeping the original competition link.
         activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
@@ -299,7 +300,7 @@ def winner_view(boss, raid, standings=None, number=None):
     card = public_winners_card(boss, raid, standings, number)
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(discord.ui.TextDisplay(f"<@&{EVENTS_ROLE_ID}>"))
-    container = discord.ui.Container(accent_colour=0x00A8E1)
+    container = discord.ui.Container(accent_colour=CHAMPAGNE)
     container.add_item(discord.ui.TextDisplay(f"## {card.title}"))
     container.add_item(discord.ui.TextDisplay("First-place winners: claim your reward and select next week\'s activity below."))
     for row, field in zip((boss, raid), card.fields):
@@ -365,7 +366,7 @@ def next_competition_window(end):
 
 def combined_selection_card(rows, selections, guild=None, created=None, event_id=None):
     """Mirror public weekly competition styling while retaining staff handoff details."""
-    card = discord.Embed(title=WEEKLY_PLANNING_TITLE, color=NOVUS_ACCENT)
+    card = discord.Embed(title=WEEKLY_PLANNING_TITLE, color=CHAMPAGNE)
     start, finish = next_competition_window(parse_time(rows[0]["end_at"]))
     destination = (f"[View Event](https://discord.com/events/{guild.id}/{event_id})"
                    if event_id else f"[Open Novus on WOM](https://wiseoldman.net/groups/{GROUP})")

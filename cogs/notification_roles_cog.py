@@ -209,6 +209,14 @@ def button_layout(parts):
             result.extend(button_layout(children))
     return result
 
+def panel_accent(parts):
+    """Normalize the native container accent from API and UI objects."""
+    for part in parts:
+        value=getattr(part,"accent_colour",None)
+        if value is not None:
+            return getattr(value,"value",value)
+    return None
+
 def panel_text(parts):
     """Read authored text independent of Discord-generated component identifiers."""
     result=[]
@@ -403,11 +411,13 @@ class NotificationRoles(commands.Cog):
                 raise ValueError("Existing unified panel identity changed")
             expected=button_layout(view.children)
             if (button_layout(confirmed.components)!=expected
-                    or panel_text(confirmed.components)!=panel_text(view.children)):
+                    or panel_text(confirmed.components)!=panel_text(view.children)
+                        or panel_accent(confirmed.components)!=CHAMPAGNE):
                 await confirmed.edit(view=view,allowed_mentions=discord.AllowedMentions.none())
                 confirmed=await channel.fetch_message(confirmed.id)
                 if (not is_unified_panel(confirmed,self.bot.user.id) or button_layout(confirmed.components)!=expected
-                        or panel_text(confirmed.components)!=panel_text(view.children)):
+                        or panel_text(confirmed.components)!=panel_text(view.children)
+                        or panel_accent(confirmed.components)!=CHAMPAGNE):
                     raise ValueError("Updated notification layout readback failed")
                 log.info("Novus notification layout refined in place message=%s",confirmed.id)
         else:
@@ -415,7 +425,8 @@ class NotificationRoles(commands.Cog):
             confirmed=await channel.fetch_message(sent.id)
             if (not is_unified_panel(confirmed,self.bot.user.id) or confirmed.id<=after
                     or button_layout(confirmed.components)!=button_layout(view.children)
-                    or panel_text(confirmed.components)!=panel_text(view.children)):
+                    or panel_text(confirmed.components)!=panel_text(view.children)
+                        or panel_accent(confirmed.components)!=CHAMPAGNE):
                 raise ValueError("Unified panel readback failed; existing panels retained")
         log.info("Unified Novus notification panel verified channel=%s message=%s",channel.id,confirmed.id)
         for old in legacy:
