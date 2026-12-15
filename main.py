@@ -1324,6 +1324,14 @@ class WOMBot(
             aiohttp.ClientSession()
         )
 
+        # Optional private trial CP projection; no network requests at startup.
+        if os.environ.get("CP_TRIAL_PROJECTION_CLIENT_ENABLED")=="true":
+            try:
+                from trial_cp_projection_client import projection_provider
+                self.trial_cp_notice_provider=projection_provider()
+            except Exception:
+                logger.warning("Trial CP projection client unavailable; balances remain unverified")
+
         for filename in os.listdir(
             COGS_DIR
         ):
