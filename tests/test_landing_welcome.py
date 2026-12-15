@@ -50,3 +50,20 @@ class LandingWelcomeTests(unittest.TestCase):
             self.assertEqual(w.reserve("first-join", "live"), 0)
             self.assertEqual(w.reserve("second-join", "live"), 1)
             self.assertIsNone(w.reserve("first-join", "live"))
+
+    def test_official_icon_uses_canonical_asset_not_guild_icon(self):
+        icon = io.BytesIO()
+        Image.new("RGB", (32, 32), (220, 140, 30)).save(icon, format="PNG")
+        with patch.object(w, "asset_for", return_value=None), patch.object(w.requests, "get") as get:
+            get.return_value.content = icon.getvalue()
+            self.assertEqual(w.official_welcome_icon(), icon.getvalue())
+            get.assert_called_once_with(w.ARTWORK_URLS["icon"], timeout=15)
+            get.return_value.raise_for_status.assert_called_once()
+
+    def test_official_icon_local_override(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "official.png"
+            Image.new("RGB", (32, 32), (220, 140, 30)).save(path)
+            with patch.object(w, "asset_for", return_value=path), patch.object(w.requests, "get") as get:
+                self.assertEqual(w.official_welcome_icon(), path.read_bytes())
+                get.assert_not_called()

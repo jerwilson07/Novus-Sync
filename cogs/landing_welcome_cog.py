@@ -10,8 +10,10 @@ import discord
 from discord.ext import commands
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 import matplotlib
+import requests
 
 from novus_roles import GUILD_ID
+from novus_artwork import ARTWORK_URLS, asset_for
 
 log = logging.getLogger("WOMBot")
 CYAN = "#00A8E1"
@@ -41,8 +43,24 @@ def font(filename, size):
     return ImageFont.truetype(str(directory / filename), size)
 
 
+def official_welcome_icon():
+    """Load the approved permanent Novus artwork, never the seasonal guild icon."""
+    local = asset_for("icon")
+    if local is not None:
+        data = local.read_bytes()
+    else:
+        response = requests.get(ARTWORK_URLS["icon"], timeout=15)
+        response.raise_for_status()
+        data = response.content
+    if not data or len(data) > 10 * 1024 * 1024:
+        raise ValueError("Invalid official Novus artwork size")
+    with Image.open(io.BytesIO(data)) as image:
+        image.verify()
+    return data
+
+
 def render_card(icon_bytes, display_name, member_count, avatar_bytes=None):
-    """Render the current Novus server icon, not an AI-redrawn mark."""
+    """Render the approved official Novus artwork, not an AI-redrawn mark."""
     # Two-times sampling keeps the thin border and text crisp at 600x240.
     w, h = 1200, 480
     im = Image.new("RGB", (w, h), NAVY)
@@ -52,7 +70,7 @@ def render_card(icon_bytes, display_name, member_count, avatar_bytes=None):
         d.line((0, y, w, y), fill=(int(30-13*t), int(32-13*t), int(35-15*t)))
     d.rounded_rectangle((12, 12, w-13, h-13), radius=28, outline=GOLD, width=2)
     d.line((350, 70, 350, 410), fill="#675739", width=2)
-    # Preserve the original seasonal artwork in a softly rounded square.
+    # Preserve the official artwork in a softly rounded square; use its first frame.
     with Image.open(io.BytesIO(icon_bytes)) as source:
         icon = ImageOps.fit(source.convert("RGBA"), (256, 256), method=Image.Resampling.LANCZOS)
     mask = Image.new("L", icon.size, 0)
@@ -138,16 +156,17 @@ class LandingWelcome(commands.Cog):
         if not (perms.view_channel and perms.send_messages and perms.attach_files and perms.embed_links):
             raise ValueError("Welcome destination missing permissions")
         async with self.lock:
-            # Use the server's current seasonal artwork, not the bot's fixed avatar.
-            guild = await self.bot.fetch_guild(channel.guild.id)
-            if guild.id != GUILD_ID or guild.icon is None:
-                raise ValueError("Current Novus server artwork unavailable")
-            icon = await guild.icon.with_format("png").with_size(512).read()
-            log.info("Novus welcome artwork source=server_icon key=%s", guild.icon.key)
-            avatar = await member.display_avatar.with_format("png").with_size(256).read()
-            card = await asyncio.to_thread(render_card, icon, name or member.display_name, channel.guild.member_count, avatar)
+            icon = await asyncio.to_thread(official_welcome_icon)
+            log.info("Novus welcome artwork source=official_asset")
+            # Refresh the guild member so an assigned nickname is used if present.
+            # Discord's display_name handles the global-name/username fallback.
+            fresh_member = await channel.guild.fetch_member(member.id)
+            if fresh_member.id != member.id or fresh_member.guild.id != GUILD_ID or fresh_member.bot:
+                raise ValueError("Welcome display-name identity mismatch")
+            avatar = await fresh_member.display_avatar.with_format("png").with_size(256).read()
+            card = await asyncio.to_thread(render_card, icon, name or fresh_member.display_name, channel.guild.member_count, avatar)
             seq = reserve(key, scope)
-            filename = "novus-welcome-v4.png"
+            filename = "novus-welcome-v5.png"
             if seq is None:
                 if scope != "preview":
                     return
@@ -185,8 +204,9 @@ class LandingWelcome(commands.Cog):
         if not (perms.view_channel and perms.send_messages and perms.attach_files and perms.embed_links):
             raise ValueError("Live welcome destination missing permissions")
         fresh = await self.bot.fetch_guild(GUILD_ID)
-        if fresh.id != GUILD_ID or fresh.icon is None:
-            raise ValueError("Current Novus server icon unavailable")
+        if fresh.id != GUILD_ID:
+            raise ValueError("Current Novus guild identity mismatch")
+        await asyncio.to_thread(official_welcome_icon)
         system_channel = guild.system_channel
         if system_channel is not None and system_channel.id == channel.id:
             flags = fresh.system_channel_flags
@@ -205,7 +225,7 @@ class LandingWelcome(commands.Cog):
                 log.info("Novus native join notices and sticker prompts already disabled")
         else:
             log.info("Novus native join settings left unchanged: system channel is not landing-pad")
-        log.info("Novus live welcome ready channel=%s seasonal_icon=%s rotation=%s", channel.id, fresh.icon.key, len(WELCOME_LINES))
+        log.info("Novus live welcome ready channel=%s artwork=official_asset rotation=%s", channel.id, len(WELCOME_LINES))
 
     @commands.Cog.listener()
     async def on_ready(self):

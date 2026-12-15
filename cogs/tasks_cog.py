@@ -175,6 +175,86 @@ def mobile_staff_promotion_embed(embed, guild):
     return result
 
 
+
+# Daily audit presentation is reversible: report recovery and retry merging
+# continue using the original headings and Discord IDs.
+_DAILY_DISPLAY_HEADINGS = {
+    "Account Link and Name Updates": "Account Updates",
+    "Automatic Discord Tenure Promotions": "Discord Promotions",
+    "Automatic Discord CA Promotions": "Discord CA Promotions",
+    "Linked Members With No Active RSN": "Members Without Active RSNs",
+}
+_DAILY_PROFILE_LINK = re.compile(r"\[(?:\\.|[^\]\\])*\]\(https://discord\.com/users/(\d+)\)")
+_DAILY_FIELD_SPACER = "\n\u2800"
+_DAILY_LEGACY_SPACER = "\n\u200b"
+
+
+def daily_audit_date_label(day):
+    date = datetime.date.fromisoformat(day)
+    return f"{date.strftime('%B')} {date.day}, {date.year}"
+
+
+def canonical_daily_audit_embed(embed):
+    result = discord.Embed.from_dict(deepcopy(embed.to_dict()))
+    for index, field in enumerate(result.fields):
+        name = field.name
+        for original, display in _DAILY_DISPLAY_HEADINGS.items():
+            if name.startswith(display + " ("):
+                name = original + name[len(display):]
+                break
+        value = field.value.removesuffix(_DAILY_FIELD_SPACER).removesuffix(_DAILY_LEGACY_SPACER)
+        value = _DAILY_PROFILE_LINK.sub(lambda match: f"<@{match.group(1)}>", value)
+        result.set_field_at(index, name=name, value=value, inline=field.inline)
+    return result
+
+
+def plain_daily_rsn_labels(value):
+    """Remove code boxes while protecting literal RSN punctuation."""
+    def label(match):
+        name = discord.utils.escape_mentions(discord.utils.escape_markdown(match.group(1)))
+        return name.replace(r"\|", "|")
+    return re.sub(r"\x60([^\x60\n]+)\x60", label, value)
+
+
+def daily_audit_display_embed(embed, guild, day):
+    # Explicit labels remain legible even when Discord's mobile mention cache
+    # is cold. The profile URL retains the member ID without generating pings.
+    result = mobile_staff_promotion_embed(canonical_daily_audit_embed(embed), guild)
+    result.set_footer(text=daily_audit_date_label(day))
+    get_member = getattr(guild, "get_member", None)
+
+    def profile_label(match):
+        member_id = match.group(1)
+        member = get_member(int(member_id)) if callable(get_member) else None
+        name = getattr(member, "display_name", None)
+        if not isinstance(name, str) or not name.strip():
+            name = f"Member …{member_id[-6:]}"
+        name = " ".join(name.split()).replace("[", "(").replace("]", ")")
+        name = discord.utils.escape_mentions(discord.utils.escape_markdown(name)).replace(r"\|", "|")
+        return f"[{name}](https://discord.com/users/{member_id})"
+
+    for index, field in enumerate(result.fields):
+        name = field.name
+        for original, display in _DAILY_DISPLAY_HEADINGS.items():
+            if name.startswith(original + " ("):
+                name = display + name[len(original):]
+                break
+        value = field.value
+        if field.name.startswith(("Account Link and Name Updates", "In-Game Promotions Due Today",
+                                  "Overdue In-Game Promotions", "Upcoming In-Game Promotions")):
+            value = plain_daily_rsn_labels(value)
+        value = re.sub(r"<@!?(\d+)>", profile_label, value)
+        spacer = _DAILY_FIELD_SPACER if index < len(result.fields) - 1 else ""
+        if len(value + spacer) <= 1024 and len(result) - len(field.name) - len(field.value) + len(name) + len(value + spacer) <= 6000:
+            result.set_field_at(index, name=name, value=value + spacer, inline=field.inline)
+        elif len(value) <= 1024 and len(result) - len(field.name) - len(field.value) + len(name) + len(value) <= 6000:
+            result.set_field_at(index, name=name, value=value, inline=field.inline)
+        else:
+            # Keep every existing row rather than truncate or drop an ID.
+            result.set_field_at(index, name=name, value=field.value, inline=field.inline)
+    return result
+
+
 NOVUS_TENURE_REPORT_EXEMPT_IDS = frozenset({299996847194505217})  # Siq: intentional access-only exception
 
 
@@ -206,7 +286,7 @@ def is_daily_audit_embed(embed, day, *, complete=False):
     title = embed.title or ""
     footer = embed.footer.text or ""
     if title == "Daily Audit" or (not complete and title == "Daily Audit (Incomplete)"):
-        return footer == day
+        return footer in (day, daily_audit_date_label(day))
     legacy_title = title.startswith("Sync Complete") or (not complete and title.startswith("Sync Incomplete"))
     return legacy_title and f"Daily audit • {day}" in (embed.description or "") and footer in ("Novus Sync", "Novus Sync - Staff Sync")
 
@@ -6680,7 +6760,7 @@ class TasksCog(commands.Cog):
                                     "Inactive Trials Cleaned (", "Automatic Discord Tenure Promotions (",
                                     "Discord Tenure Roles Adjusted After Reset (", "Duplicate Tenure Roles Cleaned (",
                                     "Staff Role Updates (", "Automatic Discord CA Promotions (")
-                        for field in existing.embeds[0].fields:
+                        for field in canonical_daily_audit_embed(existing.embeds[0]).fields:
                             prefix = next((p for p in prefixes if field.name.startswith(p)), None)
                             if not prefix:
                                 continue
@@ -6696,6 +6776,9 @@ class TasksCog(commands.Cog):
                                     old_value = "\n".join(raw_automatic_promotion_line(field.name, line) for line in old_value.splitlines())
                                 # For legacy plain-name reports, deduplicate against the
                                 # corresponding new mention without stripping the mention itself.
+                                if prefix == "Account Link and Name Updates (":
+                                    old_value = plain_daily_rsn_labels(old_value)
+                                    new_value = plain_daily_rsn_labels(new_value)
                                 lines = list(dict.fromkeys(old_value.splitlines()+new_value.splitlines()))
                                 if prefix in ("Automatic Discord Tenure Promotions (", "Automatic Discord CA Promotions ("):
                                     fresh_lines = new_value.splitlines()
@@ -6708,9 +6791,11 @@ class TasksCog(commands.Cog):
                                     embed.remove_field(i)
                         if len(embed)>6000 or len(embed.fields)>25:
                             raise RuntimeError("Merged staff report exceeds Discord limits")
-                    sent_message = await existing.edit(embed=mobile_staff_promotion_embed(embed, guild),allowed_mentions=discord.AllowedMentions.none())
+                    display = daily_audit_display_embed(embed, guild, scheduled_day) if scheduled_day else mobile_staff_promotion_embed(embed, guild)
+                    sent_message = await existing.edit(embed=display, allowed_mentions=discord.AllowedMentions.none())
                 else:
-                    sent_message = await log_channel.send(embed=mobile_staff_promotion_embed(embed, guild), allowed_mentions=discord.AllowedMentions.none())
+                    display = daily_audit_display_embed(embed, guild, scheduled_day) if scheduled_day else mobile_staff_promotion_embed(embed, guild)
+                    sent_message = await log_channel.send(embed=display, allowed_mentions=discord.AllowedMentions.none())
                 self._last_staff_report_message_ids[guild.id] = (
                     sent_message.id
                 )
@@ -7213,7 +7298,7 @@ class TasksCog(commands.Cog):
         """Edit the verified existing report only; never rerun roles or repost."""
         if guild.id != NOVUS_GUILD_ID or not message_id:
             return
-        key = f"daily_audit_name_boxes_v2:{guild.id}:{day}"
+        key = f"daily_audit_mobile_layout_v4:{guild.id}:{day}"
         with closing(sqlite3.connect("wom_multi.db")) as conn:
             if self._one_time_delivery_sent(conn.cursor(), key):
                 return
@@ -7225,7 +7310,8 @@ class TasksCog(commands.Cog):
             return
         original = message.embeds[0]
         original_payload = deepcopy(original.to_dict())
-        revised = remove_exempt_tenure_rows(mobile_staff_promotion_embed(original, guild))
+        canonical = canonical_daily_audit_embed(original)
+        revised = daily_audit_display_embed(remove_exempt_tenure_rows(canonical), guild, day)
         if len(revised) > 6000:
             return
         from discord.http import Route
