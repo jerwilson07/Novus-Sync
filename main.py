@@ -1371,8 +1371,6 @@ class WOMBot(
             "syncall",
             "autolink",
             "linkuser",
-            "trials",
-            "promotions",
             "vouch",
             "vouches",
             "trialpathway",
@@ -1381,7 +1379,6 @@ class WOMBot(
             "ticket",
             "rsn",
             "approve",
-            "verificationreminder",
         }
         # Panel publication and branding are maintained through deployment.
         # Keep the private Dink pilot's independent registration intact.
