@@ -16,7 +16,6 @@ from cogs.application_cog import GUILD,EXTRAS,RAIDS
 from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB,rpp_benchmark_icon
 from cogs.vouches_cog import is_trial,get_vouches
 from trial_policy import STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, PATHWAY_NAMES
-from cogs.tasks_cog import COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID
 from novus_logging import check, STATUS_WARNING
 from novus_progress import load_progress_emojis, style_progress, style_trial_kc
 
@@ -30,7 +29,7 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
-IMMEDIATE_REFRESH_KEY="2026-12-15-trial-report-champagne-v3"
+IMMEDIATE_REFRESH_KEY="2026-12-15-trial-report-no-staff-pings-v4"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
 
@@ -91,26 +90,29 @@ def format_trial_report_resources(content):
     return compact
 
 
-def overflow_report(content, members, roles, footer, *, ping_members=False):
+def overflow_report(content, members, footer, *, ping_members=False):
     """Return a single report header and Discord-safe pages; never attach files."""
     names = {str(m.id): discord.utils.escape_mentions(
         discord.utils.escape_markdown(" ".join(m.display_name.split()) or str(m.id)))
         for m in members}
     def name_label(match):
         return "**" + names.get(match.group(1), "Unresolved member (" + match.group(1) + ")") + "**"
-    body = "\n".join(content.splitlines()[2:])
+    lines = content.splitlines()[1:]
+    # Accept old report inputs without carrying the former staff mention row.
+    if lines and re.fullmatch(r"<@&\d+>(?:\s+<@&\d+>)*",lines[0].strip()):
+        lines=lines[1:]
+    body = "\n".join(lines)
     body = re.sub(r"\*\*<@!?(\d+)>\*\*", name_label, body)
     body = "\n".join(line for line in body.splitlines()
                      if line not in (REPORT_COMMANDS, footer)).strip()
-    header = f"## {TITLE}\n" + " ".join(r.mention for r in roles)
+    header = f"## {TITLE}"
     resources = f"\n\n{REPORT_COMMANDS}\n\n{footer}"
     if ping_members and members:
         mentions = "\n" + " ".join(m.mention for m in members)
         if len(header + mentions + resources) <= 1900:
             header += mentions
         else:
-            # Staff still receive the scheduled role pings. Names and every
-            # progress row remain available in the report pages.
+            # Names and every progress row remain available in the report pages.
             logger.warning("Trial report member pings exceed message limit")
     header += resources
     parts = re.split(r"(?m)^### (.+)\n", body)
@@ -688,13 +690,6 @@ class TrialProgressCog(commands.Cog):
             if existing and not immediate_refresh and scheduled_replacement(scheduled,force,delivered,existing.id):
                 replace=existing
                 existing=None
-            roles=[guild.get_role(r) for r in (COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID)]
-            if any(r is None for r in roles):
-                logger.warning("Trial progress staff role mapping unavailable")
-                return
-            if existing is None and scheduled and any(not r.mentionable for r in roles) and not perms.mention_everyone:
-                logger.warning("Trial progress staff ping permission unavailable")
-                return
             if not guild.chunked:
                 await guild.chunk(cache=True)
             if not guild.chunked:
@@ -728,7 +723,7 @@ class TrialProgressCog(commands.Cog):
                 logger.warning("Trial progress report withheld: %s member checks failed; will retry",failures)
                 return
             headings={**PATHWAY_NAMES,"unknown":"Pending Classification"}
-            content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+"\n"
+            content=f"## {TITLE}\n"
             if not verified_members:
                 content+="\nNo active trials.\n"
             for key,entries in sections.items():
@@ -741,8 +736,8 @@ class TrialProgressCog(commands.Cog):
             # Preserve a single pinned report. Rich overflow avoids forcing
             # members to download a text file for ordinary larger rosters.
             notify=scheduled and existing is None
-            allowed=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False) if notify else discord.AllowedMentions.none()
-            content,pages=overflow_report(content,verified_members,roles,footer,ping_members=notify)
+            allowed=discord.AllowedMentions(users=verified_members,roles=False,everyone=False,replied_user=False) if notify else discord.AllowedMentions.none()
+            content,pages=overflow_report(content,verified_members,footer,ping_members=notify)
             if not pages[0]:
                 pages=[[discord.Embed(description="No active trials.",color=CHAMPAGNE)]]
             cards=pages[0]

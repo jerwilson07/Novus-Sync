@@ -52,10 +52,9 @@ class TrialReportOverflowTests(unittest.TestCase):
     def fixture(self, detail):
         from cogs.trial_progress_cog import REPORT_COMMANDS
         members=[SimpleNamespace(id=123,display_name="Actual RSN",mention="<@123>")]
-        roles=[SimpleNamespace(mention="<@&789>")]
         footer=report_footer("2026-12-15")
         content=f"## {TITLE}\n<@&789>\n\n### Raid Prep Program\n**<@123>**\n{detail}\n\n{REPORT_COMMANDS}\n\n{footer}"
-        return content,members,roles,footer
+        return content,members,footer
 
     def test_normal_overflow_renders_progress_and_preserves_links(self):
         from cogs.trial_progress_cog import overflow_report, REVIEW_LINK
@@ -69,9 +68,20 @@ class TrialReportOverflowTests(unittest.TestCase):
         self.assertIn("**Actual RSN**",cards[0].description)
         self.assertIn(REVIEW_LINK,cards[0].description)
         self.assertNotIn("<@123>",header)
-        self.assertIn("<@&789>",header)
+        self.assertNotIn("<@&789>",header)
+        self.assertNotIn("<@&789>",cards[0].description)
         self.assertIn(data[-1],header)
-        self.assertIn("<@123>",overflow_report(*data,ping_members=True)[0])
+        scheduled_header,_=overflow_report(*data,ping_members=True)
+        self.assertIn("<@123>",scheduled_header)
+        self.assertNotIn("<@&789>",scheduled_header)
+
+    def test_report_without_staff_row_preserves_first_section(self):
+        from cogs.trial_progress_cog import overflow_report
+        content,members,footer=self.fixture("Progress")
+        header,pages=overflow_report(content.replace("<@&789>\n",""),members,footer)
+        self.assertEqual(pages[0][0].title,"Raid Prep Program")
+        self.assertIn("Progress",pages[0][0].description)
+        self.assertNotIn("<@&",header)
 
     def test_large_report_paginates_without_losing_progress(self):
         from cogs.trial_progress_cog import overflow_report
