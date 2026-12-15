@@ -47,15 +47,23 @@ def build_rank_evidence(snapshot, guild, group, tasks, cursor):
         held=[rank for rank in TENURE_NAMES if ROLE_IDS[rank] in roles]
         actual=held[0] if len(held)==1 else None
         months=None
+        extra={}
         if did in active:
             accounts=tasks.get_linked_account_tenures(cursor,GUILD_ID,GROUP_ID,did,group["memberships"])
-            valid=[completed_months(a.get("effective_joined_at"),now) for a in accounts
-                   if a.get("player_id") in linked.get(did,set()) and a.get("expected_rank") in TENURE_NAMES]
-            valid=[value for value in valid if value is not None]
+            valid=[]
+            for a in accounts:
+                if a.get("player_id") not in linked.get(did,set()) or a.get("expected_rank") not in TENURE_NAMES:
+                    continue
+                start=a.get("effective_joined_at")
+                count=completed_months(start,now)
+                if count is not None:
+                    valid.append((count,start.date()))
             # Existing Sync rank checks accept independently earned tenure on
             # any linked active account. Never sum multiple accounts.
-            months=max(valid) if valid else None
-        extra={}
+            # Export only the effective calendar date, not a raw join or alt history.
+            if valid:
+                months,start_date=min(valid,key=lambda x:(-x[0],x[1]))
+                extra["effective_tenure_date"]=start_date.isoformat()
         if did in trials and did in primary:
             import sqlite3
             try:

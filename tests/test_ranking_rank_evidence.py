@@ -26,7 +26,7 @@ class RankEvidenceTests(unittest.TestCase):
                     "effective_joined_at":datetime(year,month,14,12,tzinfo=timezone.utc)}
         tasks=Obj(get_linked_account_tenures=Mock(return_value=[account(1,2025,12),account(2,2025,6),account(99,2020,1)]))
         rows=build_rank_evidence(snapshot,guild,{"memberships":[]},tasks,Obj())
-        self.assertEqual(rows,[{"discord_id":10,"current_rank":"paladin","completed_months":18,"held_skill_ranks":["master"]},
+        self.assertEqual(rows,[{"discord_id":10,"current_rank":"paladin","completed_months":18,"held_skill_ranks":["master"],"effective_tenure_date":"2025-06-14"},
                                {"discord_id":20,"current_rank":None,"completed_months":None,"held_skill_ranks":[]}])
         tasks.get_linked_account_tenures.assert_called_once()
         members[10]=member("member","paladin","knight")
