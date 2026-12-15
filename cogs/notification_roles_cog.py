@@ -452,13 +452,13 @@ class NotificationRoles(commands.Cog):
                 policy=await channel.fetch_message(LFG_POLICY_MESSAGE)
                 if (not policy.author.bot or policy.author.id==self.bot.user.id or policy.webhook_id
                         or len(policy.embeds)!=1 or policy.components
-                        or policy.embeds[0].title!="NOVUS | Split Policy"
+                        or policy.embeds[0].title not in ("NOVUS | Split Policy","✦ NOVUS | Split Policy")
                         or policy.embeds[0].description!=LFG_POLICY_COPY):
                     raise ValueError("Revised split policy not verified")
                 lfg=[]
                 async for msg in channel.history(limit=100):
                     if (msg.id<policy.id and msg.author.id==policy.author.id and not msg.webhook_id
-                            and len(msg.embeds)==1 and msg.embeds[0].title=="NOVUS | Looking for Group"
+                            and len(msg.embeds)==1 and msg.embeds[0].title in ("NOVUS | Looking for Group","✦ NOVUS | Looking for Group")
                             and set(nested_ids(msg.components))=={"create_raid","create_boss"}):
                         lfg.append(msg)
                 if len(lfg)!=1:

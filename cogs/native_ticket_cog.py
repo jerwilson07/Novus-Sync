@@ -219,7 +219,7 @@ def public_panel_embed(panel,guild,artwork_url=None,config=None):
         key="branding.diary_color" if panel in ("pvm-diary","raid-elder") else "branding.general_color"
         embed.colour=discord.Colour(int(config.values[key][1:],16))
     symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
-    embed.title="NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
+    embed.title="✦ NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
     if panel not in SUPPORT_PANEL_ORDER:
         embed.set_thumbnail(url=novus_icon_url(guild))
     if panel in PUBLIC_ARTWORK_ENV:
@@ -374,7 +374,7 @@ STANDARD_OPTIONS = (
 COMMUNITY_RULES_DESCRIPTION = "Novus is a PvM-first, social-second clan built on high-quality gameplay, continuous improvement and mutual respect. We value skill, accountability and teamwork without ego or unnecessary drama.\n\n**Our Culture**\nLeave your ego at the door. Confidence and friendly banter are welcome; elitism, gatekeeping, belittling others and unnecessary drama are not. Accept constructive feedback, own your mistakes and respect your teammates' time.\n\n**Game Integrity**\nFollow Jagex's rules. Botting, RWT, cheating and promoting prohibited activities are not tolerated. Scamming, luring or intentionally deceiving members will result in **immediate removal**.\n\n**PvM & Splits**\nAll PvM is split by default. FFA requires unanimous agreement before the activity begins, including Ironmen. The requesting player must retain proof of agreement.\nArrive prepared, bring appropriate gear and play to the best of your ability. No intentional griefing, flaming, raging or excessive blaming.\n\n**Respect & Communication**\nNo harassment, discrimination, personal attacks, stalking or intimidation. Racism, slurs and hate speech may result in immediate removal or a permanent ban. Keep personal disputes and divisive political discussions out of Novus.\n\n**Discord & Voice Channels**\nUse designated channels for conversations, LFG and media. No spam, excessive pings or unapproved advertising. Respect others in voice chat; minimize background noise, talking over others and disruptions during PvM.\n\n**Item Loans**\nLoans are at the lender's own risk. Full-value collateral and supporting evidence are strongly encouraged.\n\n**Membership & Tenure**\nDepartures and returns are subject to our established membership and tenure policies. Reinstatement is at staff discretion.\n\n**Disciplinary Process**\nWarnings, temporary restrictions or removal may be issued based on the severity and recurrence of misconduct. Staff reserve the right to address behavior that negatively impacts the community, even if not explicitly listed above.\n\n**Earn your achievements. Respect your teammates. Enjoy the game.**"
 
 def community_rules_embed():
-    return discord.Embed(title=branded_title("NOVUS | Code of Conduct"),
+    return discord.Embed(title="✦ NOVUS | Code of Conduct",
                          description=COMMUNITY_RULES_DESCRIPTION,color=CYAN)
 
 def standard_menu_current(message):
@@ -1099,7 +1099,8 @@ class NativeTicketCog(commands.Cog):
                     raise ValueError("Staff roster exceeds embed limit")
                 if message:
                     embed=message.embeds[0]
-                    if embed.description!=description or embed.fields or embed.colour!=discord.Colour(CYAN):
+                    if embed.title!="✦ NOVUS | Leadership & Staff" or embed.description!=description or embed.fields or embed.colour!=discord.Colour(CYAN):
+                        embed.title="✦ NOVUS | Leadership & Staff"
                         embed.description=description
                         embed.clear_fields()
                         embed.colour=discord.Colour(CYAN)
@@ -1110,7 +1111,7 @@ class NativeTicketCog(commands.Cog):
                             or len(legacy.embeds)!=1 or not panel_title_matches(legacy.embeds[0].title,"NOVUS | Leadership & Staff")
                             or legacy.components):
                         raise ValueError("Original roster identity mismatch")
-                    embed=discord.Embed(title="NOVUS | Leadership & Staff",description=description,color=CYAN)
+                    embed=discord.Embed(title="✦ NOVUS | Leadership & Staff",description=description,color=CYAN)
                     message=await channel.send(embed=embed,allowed_mentions=NO_MENTIONS)
                 fresh=await channel.fetch_message(message.id)
                 if (fresh.author.id!=guild.me.id or len(fresh.embeds)!=1 or
@@ -1162,9 +1163,10 @@ class NativeTicketCog(commands.Cog):
             if roster_id and message.id<=roster_id:
                 raise ValueError("Native Standard identity/order mismatch")
             desired=message.embeds[0].copy()
+            desired.title="✦ NOVUS | The Standard"
             desired.description=STANDARD_INTRO
             desired.colour=discord.Colour(CYAN)
-            if not standard_menu_current(message) or message.embeds[0].description!=STANDARD_INTRO or message.embeds[0].colour!=desired.colour:
+            if not standard_menu_current(message) or message.embeds[0].title!=desired.title or message.embeds[0].description!=STANDARD_INTRO or message.embeds[0].colour!=desired.colour:
                 await message.edit(embed=desired,view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
             fresh=await channel.fetch_message(message.id)
             if not is_standard(fresh) or controls(fresh)!=expected or not standard_menu_current(fresh) or fresh.embeds[0].description!=STANDARD_INTRO or fresh.embeds[0].colour!=desired.colour:
