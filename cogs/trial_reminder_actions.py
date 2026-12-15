@@ -230,7 +230,7 @@ async def open_ticket(cog, interaction, kind):
                     break
             if not existing:
                 card = interaction.message.embeds[0].copy()
-                card.title = "✦ Novus Trial | " + ("Membership Application" if kind == "application" else "Support Request")
+                card.title = "Novus Trial | " + ("Membership Application" if kind == "application" else "Support Request")
                 card.description = ("Requested full membership review." if kind == "application" else "Requested an extension or pathway review. Please explain what you would like changed.")
                 card.set_footer(text=context_marker)
                 roles = [guild.get_role(rid) for rid in STAFF_IDS]

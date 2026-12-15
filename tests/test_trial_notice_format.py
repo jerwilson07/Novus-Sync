@@ -5,6 +5,16 @@ from cogs.trial_lifecycle_cog import trial_notice_embed, StatusResponseView
 from trial_policy import pathway_guidance, TRIAL_HUB_URL
 
 class TrialNoticeTests(unittest.TestCase):
+    def test_routine_notice_headings_and_status_colors(self):
+        from novus_brand_palette import BLUE
+        for kind in ("midpoint","status"):
+            card=trial_notice_embed(kind,"rpp",None)
+            self.assertFalse(card.title.startswith("✦"))
+            self.assertEqual(card.colour.value,BLUE)
+        for kind in ("week","soon","expired"):
+            card=trial_notice_embed(kind,"rpp",None)
+            self.assertEqual(card.colour.value,0xEAC17B)
+
     def test_reminder_keeps_progress_and_role_appropriate_commands(self):
         deadline=dt.datetime(2027,1,1,tzinfo=dt.timezone.utc)
         for kind in ("soon","expired","status","extended"):
