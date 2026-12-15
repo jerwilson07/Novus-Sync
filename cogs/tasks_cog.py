@@ -185,7 +185,8 @@ _DAILY_DISPLAY_HEADINGS = {
     "Linked Members With No Active RSN": "Members Without Active RSNs",
 }
 _DAILY_PROFILE_LINK = re.compile(r"\[(?:\\.|[^\]\\])*\]\(https://discord\.com/users/(\d+)\)")
-_DAILY_FIELD_SPACER = "\n\u200b"
+_DAILY_FIELD_SPACER = "\n\u2800"
+_DAILY_LEGACY_SPACER = "\n\u200b"
 
 
 def daily_audit_date_label(day):
@@ -201,10 +202,18 @@ def canonical_daily_audit_embed(embed):
             if name.startswith(display + " ("):
                 name = original + name[len(display):]
                 break
-        value = field.value.removesuffix(_DAILY_FIELD_SPACER)
+        value = field.value.removesuffix(_DAILY_FIELD_SPACER).removesuffix(_DAILY_LEGACY_SPACER)
         value = _DAILY_PROFILE_LINK.sub(lambda match: f"<@{match.group(1)}>", value)
         result.set_field_at(index, name=name, value=value, inline=field.inline)
     return result
+
+
+def plain_daily_rsn_labels(value):
+    """Remove code boxes while protecting literal RSN punctuation."""
+    def label(match):
+        name = discord.utils.escape_mentions(discord.utils.escape_markdown(match.group(1)))
+        return name.replace(r"\|", "|")
+    return re.sub(r"\x60([^\x60\n]+)\x60", label, value)
 
 
 def daily_audit_display_embed(embed, guild, day):
@@ -221,7 +230,7 @@ def daily_audit_display_embed(embed, guild, day):
         if not isinstance(name, str) or not name.strip():
             name = f"Member …{member_id[-6:]}"
         name = " ".join(name.split()).replace("[", "(").replace("]", ")")
-        name = discord.utils.escape_mentions(discord.utils.escape_markdown(name))
+        name = discord.utils.escape_mentions(discord.utils.escape_markdown(name)).replace(r"\|", "|")
         return f"[{name}](https://discord.com/users/{member_id})"
 
     for index, field in enumerate(result.fields):
@@ -230,7 +239,11 @@ def daily_audit_display_embed(embed, guild, day):
             if name.startswith(original + " ("):
                 name = display + name[len(original):]
                 break
-        value = re.sub(r"<@!?(\d+)>", profile_label, field.value)
+        value = field.value
+        if field.name.startswith(("Account Link and Name Updates", "In-Game Promotions Due Today",
+                                  "Overdue In-Game Promotions", "Upcoming In-Game Promotions")):
+            value = plain_daily_rsn_labels(value)
+        value = re.sub(r"<@!?(\d+)>", profile_label, value)
         spacer = _DAILY_FIELD_SPACER if index < len(result.fields) - 1 else ""
         if len(value + spacer) <= 1024 and len(result) - len(field.name) - len(field.value) + len(name) + len(value + spacer) <= 6000:
             result.set_field_at(index, name=name, value=value + spacer, inline=field.inline)
@@ -6763,6 +6776,9 @@ class TasksCog(commands.Cog):
                                     old_value = "\n".join(raw_automatic_promotion_line(field.name, line) for line in old_value.splitlines())
                                 # For legacy plain-name reports, deduplicate against the
                                 # corresponding new mention without stripping the mention itself.
+                                if prefix == "Account Link and Name Updates (":
+                                    old_value = plain_daily_rsn_labels(old_value)
+                                    new_value = plain_daily_rsn_labels(new_value)
                                 lines = list(dict.fromkeys(old_value.splitlines()+new_value.splitlines()))
                                 if prefix in ("Automatic Discord Tenure Promotions (", "Automatic Discord CA Promotions ("):
                                     fresh_lines = new_value.splitlines()
@@ -7282,7 +7298,7 @@ class TasksCog(commands.Cog):
         """Edit the verified existing report only; never rerun roles or repost."""
         if guild.id != NOVUS_GUILD_ID or not message_id:
             return
-        key = f"daily_audit_mobile_layout_v3:{guild.id}:{day}"
+        key = f"daily_audit_mobile_layout_v4:{guild.id}:{day}"
         with closing(sqlite3.connect("wom_multi.db")) as conn:
             if self._one_time_delivery_sent(conn.cursor(), key):
                 return
