@@ -67,7 +67,7 @@ class PolicyTests(unittest.TestCase):
         msg=NS(author=NS(id=42),webhook_id=None,embeds=[embed],components=[NS(children=controls)])
         revised=updated_ticket_intro(msg,"report",42,public=True)
         self.assertEqual(revised.description,intro_embed("report").description)
-        self.assertEqual(revised.fields,embed.fields)
+        self.assertEqual(revised.to_dict().get("fields"),embed.to_dict().get("fields"))
         self.assertEqual(revised.colour,embed.colour)
         self.assertIsNone(updated_ticket_intro(msg,"report",99,public=True))
         msg.embeds=[revised]
