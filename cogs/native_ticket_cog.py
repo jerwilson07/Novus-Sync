@@ -711,6 +711,12 @@ class NativeTicketCog(commands.Cog):
                     attach_probe(self.bot,app,os.environ)
                 except Exception:
                     logger.warning("CP connectivity pilot attachment withheld")
+            if os.environ.get("CP_COHORT_PILOT_ENABLED")=="true":
+                try:
+                    from cp_cohort_pilot import attach_cohort
+                    attach_cohort(self.bot,app,os.environ)
+                except Exception:
+                    logger.warning("CP cohort pilot attachment withheld")
             runner=web.AppRunner(app,access_log=None)
             await runner.setup()
             try:
