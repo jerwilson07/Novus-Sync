@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import discord
 from discord.ext import commands,tasks
 from novus_roles import ROLE_IDS
+from novus_brand_palette import BLUE
 from cogs.application_cog import GUILD,EXTRAS,RAIDS
 from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB,rpp_benchmark_icon
 from cogs.vouches_cog import is_trial,get_vouches
@@ -29,7 +30,7 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
-IMMEDIATE_REFRESH_KEY="2026-12-14-rpp-11-ca-refresh-v1"
+IMMEDIATE_REFRESH_KEY="2026-12-15-trial-report-overflow-v1"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
 
@@ -88,6 +89,63 @@ def format_trial_report_resources(content):
     if re.search(r" • \?/\d+ CAs",compact):
         compact=compact.replace(REPORT_COMMANDS,RPP_SYNC_NOTE+"\n"+REPORT_COMMANDS,1)
     return compact
+
+
+def overflow_report(content, members, roles, footer, *, ping_members=False):
+    """Render long reports inline, preserving all progress and review links.
+
+    The message header retains staff mentions and scheduled member pings.
+    Names in the report are readable even if Discord cannot resolve a mention.
+    Fall back to a text attachment only beyond the aggregate embed limits.
+    """
+    names = {str(m.id): discord.utils.escape_mentions(
+        discord.utils.escape_markdown(" ".join(m.display_name.split()) or str(m.id)))
+        for m in members}
+    def name_label(match):
+        return "**" + names.get(match.group(1), "Unresolved member (" + match.group(1) + ")") + "**"
+    body = "\n".join(content.splitlines()[2:])
+    body = re.sub(r"\*\*<@!?(\d+)>\*\*", name_label, body)
+    body = "\n".join(line for line in body.splitlines()
+                     if line not in (REPORT_COMMANDS, footer)).strip()
+    header = f"## {TITLE}\n" + " ".join(r.mention for r in roles)
+    if ping_members and members:
+        header += "\n" + " ".join(m.mention for m in members)
+    header += f"\n\n{REPORT_COMMANDS}\n\n{footer}"
+    if len(header) > 2000:
+        raise ValueError("Trial report header exceeds Discord message limit")
+    parts = re.split(r"(?m)^### (.+)\n", body)
+    cards = []
+    groups = [(None, parts[0].strip())] if parts[0].strip() else []
+    groups.extend((parts[i], parts[i+1].strip()) for i in range(1,len(parts),2))
+    for title, detail in groups:
+        blocks = detail.split("\n\n")
+        chunks = []
+        current = ""
+        for block in blocks:
+            if len(block) > 4096:
+                chunks = None
+                break
+            joined = current + "\n\n" + block if current else block
+            if len(joined) > 4096:
+                chunks.append(current)
+                current = block
+            else:
+                current = joined
+        if chunks is None:
+            cards = []
+            break
+        if current:
+            chunks.append(current)
+        for index, chunk in enumerate(chunks):
+            label = (title or "Progress") + (" (continued)" if index else "")
+            cards.append(discord.Embed(title=label, description=chunk, color=BLUE))
+    if cards and len(cards) <= 10 and sum(len(card) for card in cards) <= 6000:
+        return header, cards, None
+    # Retain the entire human-readable report when it exceeds embed capacity.
+    header += " • Full progress attached"
+    if len(header) > 2000:
+        raise ValueError("Trial report attachment header exceeds Discord message limit")
+    return header, [], body
 
 
 def db():
@@ -384,7 +442,7 @@ class TrialProgressCog(commands.Cog):
         msg=await hub.fetch_message(message_id)
         if msg.author.id!=self.bot.user.id or not msg.content.startswith(f"## {TITLE}\n"):
             return
-        if msg.created_at.astimezone(ET).date().isoformat()!=day or msg.attachments:
+        if msg.created_at.astimezone(ET).date().isoformat()!=day or msg.attachments or msg.embeds:
             return
         styled=style_progress(remove_section_counts(place_membership_links(msg.content)),self.progress_emojis)
         if styled!=msg.content:
@@ -408,8 +466,8 @@ class TrialProgressCog(commands.Cog):
                 msg=await hub.fetch_message(message_id)
                 if msg.author.id!=self.bot.user.id or not msg.content.startswith(f"## {TITLE}\n") or msg.created_at.astimezone(ET).date().isoformat()!=day:
                     continue
-                if msg.attachments:
-                    logger.info("Trial historical restyle skipped attachment report message=%s",msg.id)
+                if msg.attachments or msg.embeds:
+                    logger.info("Trial historical restyle skipped rich report message=%s",msg.id)
                     continue
                 updated=remove_section_counts(place_membership_links(msg.content.replace("https://discord.com/channels/1532817291048124466/1537889319220551753/1565523333762785311",LINK)))
                 old=f"-# {legacy_marker(day)} • Mondays & Thursdays, 5 PM ET"
@@ -521,7 +579,7 @@ class TrialProgressCog(commands.Cog):
                 await self.cleanup_report_pin_notices(hub,existing)
             # Refresh the current pinned report in place, preserving its
             # progress, dates, mentions, and pin, without sending new pings.
-            if existing and not existing.attachments:
+            if existing and not existing.attachments and not existing.embeds:
                 revised=style_trial_kc(format_trial_report_resources(existing.content),self.progress_emojis)
                 if revised!=existing.content and len(revised)<=2000:
                     await existing.edit(content=revised,allowed_mentions=discord.AllowedMentions.none())
@@ -610,30 +668,29 @@ class TrialProgressCog(commands.Cog):
             content=format_trial_report_resources(content)
             content=style_trial_kc(content,self.progress_emojis)
             content=style_progress(content,self.progress_emojis)
-            # Don't truncate member mentions or progress. Rare larger reports
-            # use a single message with text attachment rather than losing rows.
+            # Preserve a single pinned report. Rich overflow avoids forcing
+            # members to download a text file for ordinary larger rosters.
+            notify=scheduled and existing is None
+            allowed=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False) if notify else discord.AllowedMentions.none()
+            cards=[]
+            attachment=None
             if len(content)>2000:
                 import io
-                mentions=" ".join(m.mention for m in verified_members)
-                header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+"\n"+mentions+f"\n\n{REPORT_COMMANDS}\n\n{footer} • Full progress attached"
-                if review_members:
-                    review_header="\n**Ready for staff review:**\n"+"\n".join(f"{m.mention} • {REVIEW_LINK}" for m in review_members)
-                    header+=review_header if len(header+review_header)<=2000 else "\n-# Individual review links in attached report"
-                if len(header)>2000:
-                    logger.warning("Trial progress report exceeds safe Discord mention limit")
-                    return
-                file=discord.File(io.BytesIO(content.encode()),filename="trial-progress.txt")
-                if existing:
-                    msg=await existing.edit(content=header,attachments=[file],allowed_mentions=discord.AllowedMentions.none())
-                else:
-                    msg=await hub.send(header,file=file,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False) if scheduled else discord.AllowedMentions.none())
+                content,cards,attachment=overflow_report(content,verified_members,roles,footer,ping_members=notify)
+                if attachment is not None:
+                    file=discord.File(io.BytesIO(attachment.encode()),filename="trial-progress.txt")
+            if existing:
+                msg=await existing.edit(content=content,embeds=cards,
+                    attachments=[file] if attachment is not None else [],allowed_mentions=allowed)
             else:
-                if existing:
-                    msg=await existing.edit(content=content,attachments=[],allowed_mentions=discord.AllowedMentions.none())
-                else:
-                    msg=await hub.send(content,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False) if scheduled else discord.AllowedMentions.none())
+                kwargs={"embeds":cards,"allowed_mentions":allowed}
+                if attachment is not None:
+                    kwargs["file"]=file
+                msg=await hub.send(content,**kwargs)
             confirmed=await hub.fetch_message(msg.id)
-            if confirmed.author.id!=self.bot.user.id or footer not in confirmed.content:
+            if (confirmed.author.id!=self.bot.user.id or confirmed.content!=content
+                    or [(e.title,e.description) for e in confirmed.embeds]!=[(e.title,e.description) for e in cards]
+                    or bool(confirmed.attachments)!=(attachment is not None)):
                 raise RuntimeError("Trial progress report readback mismatch")
             with closing(db()) as c,c:
                 c.execute("INSERT OR REPLACE INTO trial_progress_current VALUES (1,?)",(msg.id,))

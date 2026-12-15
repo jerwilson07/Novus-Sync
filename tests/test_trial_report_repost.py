@@ -46,3 +46,36 @@ class TwiceWeeklyScheduleTests(unittest.TestCase):
     def test_quiet_refresh_never_suppresses_scheduled_replacement(self):
         self.assertFalse(scheduled_replacement(True,True,None,12))
         self.assertTrue(scheduled_replacement(True,False,None,12))
+
+
+class TrialReportOverflowTests(unittest.TestCase):
+    def fixture(self, detail):
+        from cogs.trial_progress_cog import REPORT_COMMANDS
+        members=[SimpleNamespace(id=123,display_name="Actual RSN",mention="<@123>")]
+        roles=[SimpleNamespace(mention="<@&789>")]
+        footer=report_footer("2026-12-15")
+        content=f"## {TITLE}\n<@&789>\n\n### Raid Prep Program\n**<@123>**\n{detail}\n\n{REPORT_COMMANDS}\n\n{footer}"
+        return content,members,roles,footer
+
+    def test_normal_overflow_renders_progress_and_preserves_links(self):
+        from cogs.trial_progress_cog import overflow_report, REVIEW_LINK
+        data=self.fixture("Progress "+("x"*2100)+"\n"+REVIEW_LINK)
+        header,cards,attachment=overflow_report(*data)
+        self.assertIsNone(attachment)
+        self.assertEqual(len(cards),1)
+        self.assertEqual(cards[0].title,"Raid Prep Program")
+        self.assertIn("**Actual RSN**",cards[0].description)
+        self.assertIn(REVIEW_LINK,cards[0].description)
+        self.assertNotIn("<@123>",header)
+        self.assertIn("<@&789>",header)
+        self.assertIn(data[-1],header)
+        self.assertIn("<@123>",overflow_report(*data,ping_members=True)[0])
+
+    def test_large_report_keeps_all_rows_in_attachment(self):
+        from cogs.trial_progress_cog import overflow_report
+        data=self.fixture("x"*6500)
+        header,cards,attachment=overflow_report(*data)
+        self.assertFalse(cards)
+        self.assertIn("Full progress attached",header)
+        self.assertIn("Actual RSN",attachment)
+        self.assertIn("x"*6500,attachment)
