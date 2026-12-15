@@ -2795,7 +2795,7 @@ class ApplicationCog(commands.Cog):
             if not (perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history):
                 return
             title=f"{check()} Trial Membership Approved"
-            description="\n\n".join([member.mention,f"**Pathway:** {PATHWAY_NAMES[pathway]}",f"**Approved by:** <@{staff}>",f"**Deadline:** <t:{int(deadline.timestamp())}:D>"])
+            description=member.mention+"\n\n"+"\n".join([f"**Pathway:** {PATHWAY_NAMES[pathway]}",f"**Approved by:** <@{staff}>",f"**Deadline:** <t:{int(deadline.timestamp())}:D>"])
             stamp=requested_at.replace(microsecond=0)
             card=discord.Embed(title=title,description=description,color=discord.Color.green(),timestamp=stamp)
             card.set_thumbnail(url=novus_icon_url(guild))
