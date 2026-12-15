@@ -33,6 +33,27 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(participant_actor_allowed("application",staff=True,owner=False,public=True,add=True))
         self.assertNotIn("Only staff can remove",PANEL_TEXT["general"][1])
 
+    def test_concise_ticket_intros_preserve_type_specific_content(self):
+        from cogs.native_ticket_cog import intro_embed
+        for kind,spec in TYPES.items():
+            with self.subTest(kind=kind):
+                answers=tuple("Example answer" for _ in spec.fields)
+                embed=intro_embed(kind,answers)
+                self.assertTrue(embed.title.startswith("NOVUS | "))
+                self.assertNotIn("What happens next",embed.description)
+                self.assertIn(spec.intro,embed.description)
+                self.assertFalse(embed.description.endswith("\n"))
+                self.assertEqual(embed.colour.value,intro_color(kind))
+                self.assertEqual("**Add Member**" in embed.description,
+                                 kind in ("support","suggestions","feedback",*RAIDS))
+                for label,_ in spec.fields:
+                    self.assertIn(label,[f.name for f in embed.fields])
+        report=intro_embed("report")
+        self.assertIn("screenshots, clips or evidence",report.description)
+        self.assertIn("Staff may invite relevant participants",report.description)
+        self.assertNotIn("**Add Member**",report.description)
+        self.assertIn("trial teaching runs",intro_embed("raid-elder").description)
+
     def test_options_and_branding(self):
         self.assertEqual(GENERAL_OPTIONS, ("report","support","suggestions","feedback","staff"))
         self.assertNotIn("donation", TYPES)

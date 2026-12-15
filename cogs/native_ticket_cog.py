@@ -48,12 +48,11 @@ def participant_actor_allowed(kind, *, staff, owner, public, add):
     return kind in PARTICIPANT_KINDS and (staff or (add and public and owner and kind in OWNER_SHAREABLE_KINDS))
 
 def ticket_access_note(kind):
-    text="Provide relevant details, screenshots or clips here. Keep discussion constructive and allow reviewers time to respond."
-    if kind in OWNER_SHAREABLE_KINDS:
-        return text+"\n\nUse **Add Member** to invite someone involved. They can read previous messages."
     if kind=="report":
-        return text+"\n\nStaff can invite relevant participants if needed. Ask staff before involving others."
-    return text
+        return "Keep discussions constructive and allow staff time to respond.\n\nStaff may invite relevant participants if necessary."
+    if kind in OWNER_SHAREABLE_KINDS:
+        return "Use **Add Member** to invite someone involved. They can read previous messages."
+    return ""
 PILOT_KINDS=frozenset(TYPES)
 NO_MENTIONS=discord.AllowedMentions.none()
 
@@ -237,7 +236,8 @@ def intro_title(kind):
 
 def intro_embed(kind,answers=()):
     spec=TYPES[kind]
-    embed=discord.Embed(title=intro_title(kind),description=spec.intro+"\n\n**What happens next**\n"+ticket_access_note(kind),color=intro_color(kind))
+    description="\n\n".join(part for part in (spec.intro,ticket_access_note(kind)) if part)
+    embed=discord.Embed(title=intro_title(kind),description=description,color=intro_color(kind))
     if kind in RAIDS:
         embed.add_field(name="Raid",value=RAIDS[kind],inline=False)
     for (label,_),answer in zip(spec.fields,answers):
