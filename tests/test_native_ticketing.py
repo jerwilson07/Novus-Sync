@@ -54,6 +54,28 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn("**Add Member**",report.description)
         self.assertIn("trial teaching runs",intro_embed("raid-elder").description)
 
+    def test_existing_report_refresh_is_exact_and_preserves_fields(self):
+        from types import SimpleNamespace as NS
+        from cogs.native_ticket_cog import intro_embed, updated_ticket_intro
+        embed=intro_embed("report")
+        embed.description=("Please describe the issue, including any members involved and relevant evidence.\n\n"
+            "**What happens next**\nProvide relevant details, screenshots or clips here. "
+            "Keep discussion constructive and allow reviewers time to respond.\n\n"
+            "Staff can invite relevant participants if needed. Ask staff before involving others.")
+        embed.add_field(name="Existing field",value="Preserve")
+        controls=[NS(custom_id="novus:ticket:v1:"+key) for key in ("add","remove","archive")]
+        msg=NS(author=NS(id=42),webhook_id=None,embeds=[embed],components=[NS(children=controls)])
+        revised=updated_ticket_intro(msg,"report",42,public=True)
+        self.assertEqual(revised.description,intro_embed("report").description)
+        self.assertEqual(revised.fields,embed.fields)
+        self.assertEqual(revised.colour,embed.colour)
+        self.assertIsNone(updated_ticket_intro(msg,"report",99,public=True))
+        msg.embeds=[revised]
+        self.assertIsNone(updated_ticket_intro(msg,"report",42,public=True))
+        msg.embeds=[embed]
+        msg.components=[]
+        self.assertIsNone(updated_ticket_intro(msg,"report",42,public=True))
+
     def test_options_and_branding(self):
         self.assertEqual(GENERAL_OPTIONS, ("report","support","suggestions","feedback","staff"))
         self.assertNotIn("donation", TYPES)

@@ -250,6 +250,37 @@ def intro_embed(kind,answers=()):
         embed.add_field(name="Resources",value=guide,inline=False)
     return embed
 
+def updated_ticket_intro(message, kind, bot_id, *, public=False):
+    """Only replace an exact former generated opening; never touch conversation or review cards."""
+    if message.author.id!=bot_id or message.webhook_id or len(message.embeds)!=1:
+        return None
+    original=message.embeds[0]
+    if original.title!=intro_title(kind):
+        return None
+    expected={"novus:ticket:v1:public-diary:archive" if public and kind=="pvm-diary" else "novus:ticket:v1:archive"}
+    if kind in PARTICIPANT_KINDS:
+        expected.update(("novus:ticket:v1:add","novus:ticket:v1:remove"))
+    controls={getattr(component,"custom_id",None) for row in message.components for component in row.children}
+    if controls!=expected:
+        return None
+    previous_intro={
+        "report":"Please describe the issue, including any members involved and relevant evidence.",
+        "support":"Please describe what you need assistance with.",
+        "suggestions":"Tell us your suggestion and how it could improve Novus.",
+        "feedback":"Share your feedback with our staff team.",
+    }.get(kind,TYPES[kind].intro)
+    previous_note="Provide relevant details, screenshots or clips here. Keep discussion constructive and allow reviewers time to respond."
+    if kind in OWNER_SHAREABLE_KINDS:
+        previous_note+="\n\nUse **Add Member** to invite someone involved. They can read previous messages."
+    elif kind=="report":
+        previous_note+="\n\nStaff can invite relevant participants if needed. Ask staff before involving others."
+    if original.description!=previous_intro+"\n\n**What happens next**\n"+previous_note:
+        return None
+    desired=original.copy()
+    desired.description=intro_embed(kind).description
+    return desired
+
+
 def ticket_owner_name(owner):
     linked=None
     try:
@@ -1016,6 +1047,39 @@ class NativeTicketCog(commands.Cog):
             logger.info("Sync public panel changes (verified): %s", changes_report)
         return results
 
+    async def refresh_open_ticket_intros(self,guild):
+        """Refresh exact legacy introductions without reposting, pinging or changing access."""
+        if not self.production or not guild or guild.id!=GUILD_ID or not guild.me:
+            return
+        for record in await asyncio.to_thread(self.store.open_records):
+            try:
+                if record.kind not in TYPES or not await self.record_in_scope(record):
+                    continue
+                channel=await guild.fetch_channel(record.channel_id)
+                if not await self.verified_owner(channel,record.kind):
+                    continue
+                public=await asyncio.to_thread(self.store.is_public_ticket,record.number)
+                matches=[]
+                async for message in channel.history(limit=30,oldest_first=True):
+                    revised=updated_ticket_intro(message,record.kind,guild.me.id,public=public)
+                    if revised is not None:
+                        matches.append(message)
+                if len(matches)!=1:
+                    continue
+                message=await channel.fetch_message(matches[0].id)
+                revised=updated_ticket_intro(message,record.kind,guild.me.id,public=public)
+                if revised is None or await asyncio.to_thread(self.store.by_channel,channel.id)!=record:
+                    continue
+                await message.edit(embed=revised,allowed_mentions=NO_MENTIONS)
+                fresh=await channel.fetch_message(message.id)
+                if len(fresh.embeds)!=1 or fresh.embeds[0].to_dict()!=revised.to_dict():
+                    raise ValueError("Ticket introduction refresh readback mismatch")
+                logger.info("Native ticket introduction refreshed channel=%s message=%s",channel.id,message.id)
+            except discord.NotFound:
+                continue
+            except Exception:
+                logger.exception("Native ticket introduction refresh withheld channel=%s",record.channel_id)
+
     async def refresh_application_header_icons(self,guild):
         """Update only verified open native application introductions, in place."""
         if not self.production or not guild or guild.id!=GUILD_ID:
@@ -1652,6 +1716,7 @@ class NativeTicketCog(commands.Cog):
         await self.refresh_bound_public_panels(self.bot.get_guild(GUILD_ID))
         try:
             await self.refresh_application_header_icons(self.bot.get_guild(GUILD_ID))
+            await self.refresh_open_ticket_intros(self.bot.get_guild(GUILD_ID))
         except Exception:
             logger.exception("Native application introduction icon refresh withheld")
         try:
