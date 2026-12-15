@@ -4,6 +4,7 @@ import logging
 import re
 
 import discord
+from novus_brand_palette import CHAMPAGNE
 
 from novus_roles import GUILD_ID, STAFF_IDS, APPLICATION_CATEGORY_ID
 from trial_policy import TRIAL_HUB_URL, REQUIRED_VOUCHES, RAIDS, EXTRAS, STANDARD_RAID_KC, ALTERNATE_RAID_KC, kc_qualification
@@ -232,6 +233,7 @@ async def open_ticket(cog, interaction, kind):
                 card = interaction.message.embeds[0].copy()
                 card.title = "Novus Trial | " + ("Membership Application" if kind == "application" else "Support Request")
                 card.description = ("Requested full membership review." if kind == "application" else "Requested an extension or pathway review. Please explain what you would like changed.")
+                card.colour=discord.Colour(CHAMPAGNE)
                 card.set_footer(text=context_marker)
                 roles = [guild.get_role(rid) for rid in STAFF_IDS]
                 roles = [role for role in roles if role is not None]

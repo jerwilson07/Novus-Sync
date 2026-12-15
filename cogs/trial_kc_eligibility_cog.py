@@ -188,7 +188,7 @@ class TrialKCEligibilityCog(commands.Cog):
                 description+="\nPersonal RPP checklist"
             all_kc=all(t["status"]=="baseline_met" for t in progress["kc"])
             all_ca=progress["ca_completed"]==progress["ca_total"]
-            embed=discord.Embed(title="✦ Novus RPP • Your Progress",description=description,
+            embed=discord.Embed(title="Novus RPP | Your Progress",description=description,
                 color=discord.Color.green() if all_kc and all_ca else discord.Color(0x00A8E1),timestamp=dt.datetime.now(dt.timezone.utc))
             from cogs.runeprofile_cog import parse_tasks
             add_rpp_display_fields(embed,values,progress,parse_tasks(task_data),show_ca_total=False)
@@ -368,7 +368,7 @@ class TrialKCEligibilityCog(commands.Cog):
 
         # The selected pathway is already saved. External lookup failures or
         # recommendations never change it, grant full membership, or block it.
-        embed = discord.Embed(title="✦ Novus | Trial Pathway Assigned",
+        embed = discord.Embed(title="Novus | Trial Pathway Assigned",
             description=f"{check()} {member.mention}\n**Pathway:** {pathway.name}",
             color=discord.Color.green())
         if converted:
@@ -952,9 +952,9 @@ class TrialKCEligibilityCog(commands.Cog):
                     if deadline:
                         lines.append(f"Trial deadline: <t:{int(deadline.timestamp())}:D>")
                     lines.append(("All automated benchmarks met. Staff review is required." if all_ca and all_kc else "Complete the remaining KC and CA requirements.")+"\n"+RPP_GUIDANCE)
-                    title="✦ Novus RPP • Progress Update"
+                    title="Novus RPP | Progress Update"
                     if any(k==RPP_REVIEW_KEY for k,_ in new):
-                        title="✦ Novus RPP • Ready for Staff Review"
+                        title="Novus RPP | Ready for Staff Review"
                     embed=discord.Embed(title=title,description=f"{live.mention} • **{len(completed)}/{progress['ca_total']} required CAs**\n\n"+"\n".join(lines),color=discord.Color.green())
                     embed.set_footer(text=prefix+",".join(k for k,_ in new))
                     msg=await hub.send(content=live.mention,embed=embed,allowed_mentions=discord.AllowedMentions(users=[live],roles=False,everyone=False,replied_user=False))

@@ -65,6 +65,7 @@ class TrialReportOverflowTests(unittest.TestCase):
         cards=pages[0]
         self.assertEqual(len(cards),1)
         self.assertEqual(cards[0].title,"Raid Prep Program")
+        self.assertEqual(cards[0].colour.value,0xD2AA7A)
         self.assertIn("**Actual RSN**",cards[0].description)
         self.assertIn(REVIEW_LINK,cards[0].description)
         self.assertNotIn("<@123>",header)

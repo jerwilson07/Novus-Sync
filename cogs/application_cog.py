@@ -257,7 +257,7 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
         text = "Thanks! Your application is ready for staff review."
     else:
         text = APPLICATION_PENDING_TEXT
-    e = discord.Embed(title=PUBLIC_REPORT_TITLE, description="\n".join(identity) or None, color=discord.Color(0x00A8E1))
+    e = discord.Embed(title=PUBLIC_REPORT_TITLE, description="\n".join(identity) or None, color=discord.Color(CHAMPAGNE))
     e.add_field(name="Application Status", value=text, inline=False)
     if eligibility.thumbnail.url and text != APPLICATION_PENDING_TEXT:
         e.set_thumbnail(url=eligibility.thumbnail.url)
@@ -1371,7 +1371,7 @@ class ApplicationCog(commands.Cog):
         card=applicant_status_embed(eligibility,submitted=submitted,approved=approved)
         card.set_thumbnail(url=novus_icon_url(getattr(channel, "guild", None)))
         if self.uses_native_ticket_marker(channel):
-            card.color=discord.Color(CYAN)
+            card.color=discord.Color(CHAMPAGNE)
         if submitted or approved:
             # Keep the meaningful approved/trial state, but remove the redundant
             # neutral submitted status; staff eligibility stays private and intact.
@@ -2100,7 +2100,7 @@ class ApplicationCog(commands.Cog):
             embeds[0] = self.applicant_card(message.channel,embeds[0], submitted=bool(details or form_submission(message.channel.id,message.id)), approved=bool(final_approval(message.channel.id,message.id)))
             if self.uses_native_ticket_marker(message.channel):
                 for detail in embeds[1:]:
-                    detail.color=discord.Color(CYAN)
+                    detail.color=discord.Color(CHAMPAGNE)
                     detail.set_thumbnail(url=None)
                     for i in reversed(range(len(detail.fields))):
                         if detail.fields[i].name=="Gear Screenshots":
@@ -2531,7 +2531,7 @@ class ApplicationCog(commands.Cog):
             submission=form_submission(channel.id,report_id)
             if not row or row[2]!=report_id or row[0]!=interaction.user.id or not submission or submission[0]!=row[0]:
                 return
-            embed=discord.Embed(title="✦ Novus RPP • Your Progress",
+            embed=discord.Embed(title="Novus RPP | Your Progress",
                 description="**Selected Pathway:** Raid Prep Program",color=discord.Color(0x00A8E1))
             embed.set_thumbnail(url=novus_icon_url(interaction.guild))
             values={}
@@ -3577,7 +3577,7 @@ class ApplicationCog(commands.Cog):
                                     continue
                                 cards[0]=self.applicant_card(channel,private_eligibility(report),submitted=bool(len(cards)>1 or form_submission(cid,rid)),approved=bool(final_approval(cid,rid)))
                                 for detail in cards[1:]:
-                                    detail.color=discord.Color(CYAN)
+                                    detail.color=discord.Color(CHAMPAGNE)
                                     detail.set_thumbnail(url=None)
                                     for i in reversed(range(len(detail.fields))):
                                         if detail.fields[i].name=="Gear Screenshots":

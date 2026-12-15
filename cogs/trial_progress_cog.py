@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import discord
 from discord.ext import commands,tasks
 from novus_roles import ROLE_IDS
-from novus_brand_palette import BLUE
+from novus_brand_palette import CHAMPAGNE
 from cogs.application_cog import GUILD,EXTRAS,RAIDS
 from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB,rpp_benchmark_icon
 from cogs.vouches_cog import is_trial,get_vouches
@@ -30,7 +30,7 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
-IMMEDIATE_REFRESH_KEY="2026-12-15-trial-report-pagination-v2"
+IMMEDIATE_REFRESH_KEY="2026-12-15-trial-report-champagne-v3"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
 
@@ -137,7 +137,7 @@ def overflow_report(content, members, roles, footer, *, ping_members=False):
             chunks.append(current)
         for index, chunk in enumerate(chunks):
             label = (title or "Progress") + (" (continued)" if index else "")
-            cards.append(discord.Embed(title=label, description=chunk, color=BLUE))
+            cards.append(discord.Embed(title=label, description=chunk, color=CHAMPAGNE))
     pages = []
     page = []
     for card in cards:
@@ -742,9 +742,9 @@ class TrialProgressCog(commands.Cog):
             # members to download a text file for ordinary larger rosters.
             notify=scheduled and existing is None
             allowed=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False) if notify else discord.AllowedMentions.none()
-            pages=[[]]
-            if len(content)>2000:
-                content,pages=overflow_report(content,verified_members,roles,footer,ping_members=notify)
+            content,pages=overflow_report(content,verified_members,roles,footer,ping_members=notify)
+            if not pages[0]:
+                pages=[[discord.Embed(description="No active trials.",color=CHAMPAGNE)]]
             cards=pages[0]
             view=ProgressReportView() if len(pages)>1 else None
             if existing:
@@ -754,7 +754,7 @@ class TrialProgressCog(commands.Cog):
                 msg=await hub.send(content,embeds=cards,view=view,allowed_mentions=allowed)
             confirmed=await hub.fetch_message(msg.id)
             if (confirmed.author.id!=self.bot.user.id or confirmed.content!=content
-                    or [(e.title,e.description) for e in confirmed.embeds]!=[(e.title,e.description) for e in cards]
+                    or [(e.title,e.description,e.colour) for e in confirmed.embeds]!=[(e.title,e.description,e.colour) for e in cards]
                     or confirmed.attachments or bool(confirmed.components)!=(view is not None)):
                 raise RuntimeError("Trial progress report readback mismatch")
             with closing(db()) as c,c:

@@ -96,6 +96,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(intro_color("report"),RED)
         self.assertEqual(intro_color("raid-elder"),RED)
         self.assertEqual(intro_color("support"),CYAN)
+        self.assertEqual(intro_color("application"),0xD2AA7A)
         self.assertNotIn("volunteers",PANEL_TEXT["academy"][1])
 
     def test_readable_ticket_topics_preserve_identity_and_legacy_compatibility(self):

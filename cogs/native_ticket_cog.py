@@ -274,11 +274,13 @@ def updated_ticket_intro(message, kind, bot_id, *, public=False):
         previous_note+="\n\nUse **Add Member** to invite someone involved. They can read previous messages."
     elif kind=="report":
         previous_note+="\n\nStaff can invite relevant participants if needed. Ask staff before involving others."
-    if original.description!=previous_intro+"\n\n**What happens next**\n"+previous_note:
+    current=intro_embed(kind)
+    if original.description not in (previous_intro+"\n\n**What happens next**\n"+previous_note,current.description):
         return None
     desired=original.copy()
-    desired.description=intro_embed(kind).description
-    return desired
+    desired.description=current.description
+    desired.colour=current.colour
+    return desired if desired.to_dict()!=original.to_dict() else None
 
 
 def ticket_owner_name(owner):

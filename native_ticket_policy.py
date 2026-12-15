@@ -8,7 +8,7 @@ import re
 import unicodedata
 
 from novus_emojis import EMOJIS
-from novus_brand_palette import DIARY_RED
+from novus_brand_palette import DIARY_RED, CHAMPAGNE
 from novus_channels import RAID_GUIDE_CHANNELS
 from novus_channels import JOIN_CHANNEL, SUPPORT_CHANNEL, LEGACY_ACADEMY_CHANNEL, GENERAL_CATEGORY, DIARY_CATEGORY, ELDER_CATEGORY, ACADEMY_CATEGORY, TRANSCRIPT_CHANNEL
 from novus_roles import ROLE_IDS, STAFF_IDS, GUILD_ID, APPLICATION_CATEGORY_ID, NOVUS_ACCENT
@@ -243,7 +243,7 @@ def validate_answers(kind, answers):
 
 
 def intro_color(kind):
-    return RED if kind in ("report","raid-elder") else CYAN
+    return RED if kind in ("report","raid-elder") else CHAMPAGNE if kind=="application" else CYAN
 
 def panel_options(panel):
     if panel=="general":
