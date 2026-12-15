@@ -695,6 +695,12 @@ class NativeTicketCog(commands.Cog):
                     self.dink_pilot_guild=attach_pilot(self.bot,app,os.environ)
                 except Exception as exc:
                     logger.warning("Dink pilot attachment withheld: %s",type(exc).__name__)
+            if os.environ.get("CP_CONNECTIVITY_PILOT_ENABLED")=="true":
+                try:
+                    from cp_connectivity_probe import attach_probe
+                    attach_probe(self.bot,app,os.environ)
+                except Exception:
+                    logger.warning("CP connectivity pilot attachment withheld")
             runner=web.AppRunner(app,access_log=None)
             await runner.setup()
             try:
