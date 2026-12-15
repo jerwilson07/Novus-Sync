@@ -407,6 +407,7 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
             default=public_panel_embed(name,guild,artwork)
             custom=public_panel_embed(name,guild,artwork,config)
             expected=0x654321 if name in ("raid-elder","pvm-diary") else 0x123456
+            self.assertEqual(default.colour.value,0xD2AA7A)
             self.assertEqual(custom.colour.value,expected)
             self.assertEqual(custom.title,default.title)
             self.assertEqual(custom.description,default.description)

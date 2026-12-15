@@ -5,7 +5,7 @@ import uuid
 import discord
 from discord.ext import commands
 from novus_emojis import emoji_parts
-from novus_brand_palette import BLUE
+from novus_brand_palette import BLUE, CHAMPAGNE
 from novus_channels import CREATE_LFG_CHANNEL, LEGACY_ASSIGN_ROLES_CHANNEL, EVENTS_CHANNEL_ID
 from novus_roles import GUILD_ID, ROLE_IDS, STAFF_IDS
 from cogs import event_subscriptions_cog as defaults
@@ -237,7 +237,7 @@ class NotificationPanel(discord.ui.LayoutView):
         self.member_id=member.id if private else None
         active={r.id for r in member.roles}&ALL_IDS if private else set()
         prefix=PREFIX+("private:"+uuid.uuid4().hex[:12]+":" if private else "")
-        box=discord.ui.Container(accent_colour=CYAN)
+        box=discord.ui.Container(accent_colour=CYAN if private else CHAMPAGNE)
         box.add_item(discord.ui.TextDisplay(
             "## "+("✦ My Preferences" if private else TITLE)+"\n"+
             (f"**{len(active)} of {len(ALL_IDS)} enabled**" if private else

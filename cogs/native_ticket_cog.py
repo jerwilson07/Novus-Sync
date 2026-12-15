@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import discord
 from novus_artwork import novus_icon_url
+from novus_brand_palette import CHAMPAGNE
 from discord.ext import commands
 from discord import app_commands
 import aiohttp
@@ -68,8 +69,8 @@ def is_staff(member):
 
 def panel_embed(panel):
     title,description,_=PANEL_TEXT[panel]
-    # General PvM prestige uses the existing Apex Paragon accent; tier cards remain tier-specific.
-    accent = RED if panel in ("pvm-diary", "raid-elder") else CYAN
+    # Static panels share the signature champagne; ticket states retain their colors.
+    accent = CHAMPAGNE
     return discord.Embed(title=title,description=description,color=accent)
 
 PUBLIC_ARTWORK_ENV={
@@ -216,7 +217,8 @@ def public_panel_embed(panel,guild,artwork_url=None,config=None):
     embed=panel_embed(panel)
     if config is not None:
         key="branding.diary_color" if panel in ("pvm-diary","raid-elder") else "branding.general_color"
-        embed.colour=discord.Colour(int(config.values[key][1:],16))
+        configured=int(config.values[key][1:],16)
+        embed.colour=discord.Colour(CHAMPAGNE if configured in (CYAN,RED) else configured)
     symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
     embed.title="✦ NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
     if panel not in SUPPORT_PANEL_ORDER:
@@ -375,7 +377,7 @@ COMMUNITY_RULES_DESCRIPTION = "Novus is a PvM-first, social-second clan built on
 
 def community_rules_embed():
     return discord.Embed(title="✦ NOVUS | Code of Conduct",
-                         description=COMMUNITY_RULES_DESCRIPTION,color=CYAN)
+                         description=COMMUNITY_RULES_DESCRIPTION,color=CHAMPAGNE)
 
 def standard_menu_current(message):
     return any(
@@ -416,7 +418,7 @@ class StandardInfoView(discord.ui.View):
         if kind=="rules":
             embed=community_rules_embed()
         elif kind=="requirements":
-            embed=discord.Embed(title="NOVUS | Membership Requirements",color=CYAN,description=(
+            embed=discord.Embed(title="NOVUS | Membership Requirements",color=CHAMPAGNE,description=(
                 "**Raid Killcount**\n"
                 "Meet one of the following:\n"
                 "• 200+ total raid KC\n"
@@ -450,7 +452,7 @@ class StandardInfoView(discord.ui.View):
             ))
             filename="reqs.png"
         elif kind=="trials":
-            embed=discord.Embed(title="NOVUS | Trial Membership Pathways",color=CYAN,
+            embed=discord.Embed(title="NOVUS | Trial Membership Pathways",color=CHAMPAGNE,
                 description="Applicants may satisfy entry requirements by completing **one** of the following pathways:")
             for title,duration,body in (
                 ("KC Requirements","1 Month","Meet our standard membership KC requirements."),
@@ -466,12 +468,12 @@ class StandardInfoView(discord.ui.View):
                 label=rank.name if rank else name.title()
                 duration="Upon full membership" if months==0 else f"{months} month"+("s" if months!=1 else "")
                 lines.append(f"{icon(name)}**{label}:** {duration}")
-            embed=discord.Embed(title="NOVUS | Clan Ranks",color=CYAN,
+            embed=discord.Embed(title="NOVUS | Clan Ranks",color=CHAMPAGNE,
                 description="Clan tenure ranks are based on your in-game clan join date.\n\n"+"\n".join(lines))
         else:
             binding=self.cog.public_panels.get("pvm-diary")
             target=f"https://discord.com/channels/{GUILD_ID}/{binding[0]}/{binding[1]}" if binding else f"https://discord.com/channels/{GUILD_ID}/{panel_channel('pvm-diary')}"
-            embed=discord.Embed(title="NOVUS | PvM Diary",color=0xFF626A,
+            embed=discord.Embed(title="NOVUS | PvM Diary",color=CHAMPAGNE,
                 description="\n".join(icon(n)+f"**{n.title()}**" for n in ("challenger","vanguard","paragon"))+
                 f"\n\nUse `/diary` to view your qualifying times and eligibility.\n\n[Open a PvM Diary Application]({target}) once eligible for a tier.")
             filename="pvm-diary.png"
@@ -1099,11 +1101,11 @@ class NativeTicketCog(commands.Cog):
                     raise ValueError("Staff roster exceeds embed limit")
                 if message:
                     embed=message.embeds[0]
-                    if embed.title!="✦ NOVUS | Leadership & Staff" or embed.description!=description or embed.fields or embed.colour!=discord.Colour(CYAN):
+                    if embed.title!="✦ NOVUS | Leadership & Staff" or embed.description!=description or embed.fields or embed.colour!=discord.Colour(CHAMPAGNE):
                         embed.title="✦ NOVUS | Leadership & Staff"
                         embed.description=description
                         embed.clear_fields()
-                        embed.colour=discord.Colour(CYAN)
+                        embed.colour=discord.Colour(CHAMPAGNE)
                         await message.edit(embed=embed,allowed_mentions=NO_MENTIONS)
                 else:
                     legacy=await channel.fetch_message(1579064152150773792)
@@ -1111,7 +1113,7 @@ class NativeTicketCog(commands.Cog):
                             or len(legacy.embeds)!=1 or not panel_title_matches(legacy.embeds[0].title,"NOVUS | Leadership & Staff")
                             or legacy.components):
                         raise ValueError("Original roster identity mismatch")
-                    embed=discord.Embed(title="✦ NOVUS | Leadership & Staff",description=description,color=CYAN)
+                    embed=discord.Embed(title="✦ NOVUS | Leadership & Staff",description=description,color=CHAMPAGNE)
                     message=await channel.send(embed=embed,allowed_mentions=NO_MENTIONS)
                 fresh=await channel.fetch_message(message.id)
                 if (fresh.author.id!=guild.me.id or len(fresh.embeds)!=1 or
@@ -1158,14 +1160,14 @@ class NativeTicketCog(commands.Cog):
                     if not (ARTWORK_ROOT/filename).is_file():
                         raise ValueError("Original Standard artwork missing: "+filename)
                 embed=legacy.embeds[0].copy()
-                embed.colour=discord.Colour(CYAN)
+                embed.colour=discord.Colour(CHAMPAGNE)
                 message=await channel.send(embed=embed,view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
             if roster_id and message.id<=roster_id:
                 raise ValueError("Native Standard identity/order mismatch")
             desired=message.embeds[0].copy()
             desired.title="✦ NOVUS | The Standard"
             desired.description=STANDARD_INTRO
-            desired.colour=discord.Colour(CYAN)
+            desired.colour=discord.Colour(CHAMPAGNE)
             if not standard_menu_current(message) or message.embeds[0].title!=desired.title or message.embeds[0].description!=STANDARD_INTRO or message.embeds[0].colour!=desired.colour:
                 await message.edit(embed=desired,view=StandardInfoView(self),allowed_mentions=NO_MENTIONS)
             fresh=await channel.fetch_message(message.id)
@@ -1482,10 +1484,10 @@ class NativeTicketCog(commands.Cog):
                 if not matches(message):
                     raise ValueError("Saved native rules identity mismatch")
                 if (message.embeds[0].title!=title or message.embeds[0].description!=description
-                        or message.embeds[0].colour!=discord.Colour(CYAN)):
+                        or message.embeds[0].colour!=discord.Colour(CHAMPAGNE)):
                     await message.edit(embed=embed,allowed_mentions=NO_MENTIONS)
                     fresh=await channel.fetch_message(message.id)
-                    if not matches(fresh) or fresh.embeds[0].title!=title or fresh.embeds[0].description!=description or fresh.embeds[0].colour!=discord.Colour(CYAN):
+                    if not matches(fresh) or fresh.embeds[0].title!=title or fresh.embeds[0].description!=description or fresh.embeds[0].colour!=discord.Colour(CHAMPAGNE):
                         raise ValueError("Rules refresh readback mismatch")
                     logger.info("Native community rules refreshed channel=%s message=%s",channel.id,message.id)
                 return
@@ -1495,7 +1497,7 @@ class NativeTicketCog(commands.Cog):
             if existing:
                 message=existing[0]
                 if (message.embeds[0].title!=title or message.embeds[0].description!=description
-                        or message.embeds[0].colour!=discord.Colour(CYAN)):
+                        or message.embeds[0].colour!=discord.Colour(CHAMPAGNE)):
                     await message.edit(embed=embed,allowed_mentions=NO_MENTIONS)
             else:
                 message=await channel.send(embed=embed,allowed_mentions=NO_MENTIONS)
