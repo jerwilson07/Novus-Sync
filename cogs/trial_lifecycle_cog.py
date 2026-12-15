@@ -901,6 +901,8 @@ class TrialLifecycleCog(commands.Cog):
                     card=trial_notice_embed("midpoint",pathway,deadline,instruction,
                         logo=novus_icon_url(guild),
                         marker=f"{FOOTER} • midpoint {eid}")
+                    from trial_cp_notice import add_trial_cp_notice
+                    await add_trial_cp_notice(card,self.bot,guild,live,eid)
                     status=await self.dm(live,f"Novus Trial Midpoint {eid}",application=True,embed=card,
                         since=start)
             if status:

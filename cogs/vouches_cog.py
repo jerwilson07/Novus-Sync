@@ -8,7 +8,7 @@ import sqlite3
 from contextlib import closing
 from trial_policy import REQUIRED_VOUCHES, RAID_GUIDANCE, PATHWAY_NAMES
 from trial_cp_notice import (add_trial_cp_notice,notice_enabled,REVIEW_TITLES,
-    PENDING_STATES,set_notice_status,set_completion_state)
+    PENDING_STATES,set_notice_status,notice_content_key)
 from novus_brand_palette import CHAMPAGNE
 from novus_artwork import ARTWORK_URLS
 
@@ -474,7 +474,7 @@ class VouchesCog(commands.Cog):
             kwargs={}
             if not existing_link and has_button!=(cp_status=="met"):
                 kwargs["view"]=ReviewTicketView(self) if cp_status=="met" else None
-            if embed.to_dict()!=msg.embeds[0].to_dict() or kwargs or msg.content:
+            if notice_content_key(embed)!=notice_content_key(msg.embeds[0]) or kwargs or msg.content:
                 await msg.edit(content=None,embed=embed,allowed_mentions=discord.AllowedMentions.none(),**kwargs)
 
     async def notify_new_vouch(

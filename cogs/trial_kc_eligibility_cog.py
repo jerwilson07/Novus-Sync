@@ -958,7 +958,7 @@ class TrialKCEligibilityCog(commands.Cog):
                     embed=discord.Embed(title=title,description=f"{live.mention} • **{len(completed)}/{progress['ca_total']} required CAs**\n\n"+"\n".join(lines),color=discord.Color.green())
                     if any(k==RPP_REVIEW_KEY for k,_ in new):
                         from trial_cp_notice import add_trial_cp_notice,set_notice_status,PENDING_STATES
-                        cp_status=await add_trial_cp_notice(embed,self.bot,guild,live,eid)
+                        cp_status=await add_trial_cp_notice(embed,self.bot,guild,live,eid,include_lifetime=False)
                         set_notice_status(embed,cp_status,prefix="Novus RPP")
                         if cp_status in PENDING_STATES:
                             embed.description=embed.description.replace("All automated benchmarks met. Staff review is required.","All automated benchmarks met. Complete the remaining CP requirement.")
@@ -1107,7 +1107,7 @@ class TrialKCEligibilityCog(commands.Cog):
         await self.revise_staff_schedule(guild)
 
     async def refresh_rpp_cp_notice(self,guild,hub,member,eid):
-        from trial_cp_notice import add_trial_cp_notice,set_notice_status,PENDING_STATES
+        from trial_cp_notice import add_trial_cp_notice,set_notice_status,PENDING_STATES,notice_content_key
         with closing(db()) as conn:
             row=conn.execute("SELECT message_id FROM trial_rpp_notices WHERE episode_id=? AND event_key=?",(eid,RPP_REVIEW_KEY)).fetchone()
         if not row:
@@ -1122,12 +1122,12 @@ class TrialKCEligibilityCog(commands.Cog):
         if old.title not in ("Novus RPP | Ready for Staff Review","Novus RPP | Pathway Requirements Met") or not (old.description or "").startswith(member.mention+" •"):
             return
         embed=old.copy()
-        state=await add_trial_cp_notice(embed,self.bot,guild,member,eid)
+        state=await add_trial_cp_notice(embed,self.bot,guild,member,eid,include_lifetime=False)
         set_notice_status(embed,state,prefix="Novus RPP")
         pending="All automated benchmarks met. Complete the remaining CP requirement."
         ready="All automated benchmarks met. Staff review is required."
         embed.description=embed.description.replace(ready,pending) if state in PENDING_STATES else embed.description.replace(pending,ready)
-        if embed.to_dict()!=old.to_dict():
+        if notice_content_key(embed)!=notice_content_key(old):
             await message.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
 
     async def revise_staff_schedule(self,guild):

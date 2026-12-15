@@ -68,19 +68,26 @@ def valid_projection(data, *, discord_id, episode_id, now):
     return (type(trial) is int and type(lifetime) is int
             and 0<=trial<=lifetime<=2**63-1)
 
-def progress_text(data):
+def progress_text(data,*,include_lifetime=True):
     if data is None:
-        return "Trial-earned CP: **Awaiting verification**\nLifetime CP: **Awaiting verification**\n-# CP requirement not yet confirmed."
+        lifetime="\nLifetime CP: **Awaiting verification**" if include_lifetime else ""
+        return "Trial-earned CP: **Awaiting verification**"+lifetime+"\n-# CP requirement not yet confirmed."
     points,required=data["trial_points"],data["required_trial_points"]
     lifetime=data["lifetime_points"]
     filled=min(10,points*10//required)
     bar="🟩"*filled+"⬛"*(10-filled)
     status="CP requirement met" if points>=required else f"{required-points:,} CP remaining"
-    return (f"{bar} **{points:,}/{required:,} CP**\n"
-            f"Lifetime CP: **{lifetime:,}**\n"
-            f"-# {status} • Retroactive credit does not count toward graduation.")
+    balance=f"\nLifetime CP: **{lifetime:,}**" if include_lifetime else ""
+    return (f"{bar} **{points:,}/{required:,} CP**"+balance+
+            f"\n-# {status} • Retroactive credit does not count toward graduation.")
 
-async def add_trial_cp_notice(embed,bot,guild,member,episode_id):
+def notice_content_key(embed):
+    """Ignore server-populated CDN/proxy attributes when comparing owned cards."""
+    return (embed.title,embed.description,embed.color.value if embed.color else None,
+            tuple((f.name,f.value,f.inline) for f in embed.fields),
+            embed.footer.text,embed.thumbnail.url)
+
+async def add_trial_cp_notice(embed,bot,guild,member,episode_id,*,include_lifetime=True):
     """Append one field only when the draft notice feature is enabled.
 
     Preserve the existing message identity and review workflow. No new posts,
@@ -101,7 +108,7 @@ async def add_trial_cp_notice(embed,bot,guild,member,episode_id):
                 data=candidate
         except Exception:
             pass
-    value=progress_text(data)
+    value=progress_text(data,include_lifetime=include_lifetime)
     for i,field in enumerate(embed.fields):
         if field.name=="Clan Points":
             embed.set_field_at(i,name="Clan Points",value=value,inline=False)

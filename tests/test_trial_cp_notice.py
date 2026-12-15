@@ -63,3 +63,15 @@ class TrialCPNoticeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Staff approval pending",card.fields[0].value)
         self.assertIn("carry forward",graduation_credit_text())
         self.assertEqual(card.footer.text,"Novus Sync - Trial Review | 7 | raidtrial")
+
+    def test_shared_notice_omits_lifetime_and_comparison_ignores_proxy(self):
+        from trial_cp_notice import notice_content_key
+        self.assertNotIn("Lifetime",progress_text(self.data,include_lifetime=False))
+        self.assertNotIn("Lifetime",progress_text(None,include_lifetime=False))
+        self.assertIn("250/300",progress_text(self.data,include_lifetime=False))
+        card=discord.Embed(title="Trial")
+        card.set_thumbnail(url="https://example.com/icon.png")
+        raw=card.to_dict()
+        raw["thumbnail"]["proxy_url"]="https://example.com/proxy.png"
+        raw["thumbnail"]["width"]=512
+        self.assertEqual(notice_content_key(card),notice_content_key(discord.Embed.from_dict(raw)))
