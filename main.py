@@ -1372,7 +1372,6 @@ class WOMBot(
             "autolink",
             "linkuser",
             "trials",
-            "tenure",
             "promotions",
             "vouch",
             "vouches",
