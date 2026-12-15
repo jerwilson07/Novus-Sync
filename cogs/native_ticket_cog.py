@@ -333,14 +333,24 @@ def ticket_overwrites(guild,owner,kind):
             read_message_history=True,attach_files=True,embed_links=True)
     return result
 
-def privacy_ok(channel,owner,kind,participants=()):
+def privacy_ok(channel,owner,kind,participants=(),*,departed_owner_id=None):
+    # A missing owner is acceptable only for the explicit staff archive path,
+    # after Discord confirms Unknown Member. All remaining privacy rules apply.
+    if owner is None:
+        if type(departed_owner_id) is not int or departed_owner_id<=0:
+            return False
+        owner_id=departed_owner_id
+    else:
+        if departed_owner_id is not None:
+            return False
+        owner_id=owner.id
     guild=channel.guild
     if guild.me is None or not guild.chunked or channel.category_id!=TYPES[kind].category:
         return False
     if (channel.overwrites_for(guild.default_role).view_channel is not False
             or channel.permissions_for(guild.default_role).view_channel):
         return False
-    if not channel.permissions_for(owner).view_channel or not channel.permissions_for(owner).send_messages:
+    if owner is not None and (not channel.permissions_for(owner).view_channel or not channel.permissions_for(owner).send_messages):
         return False
     required=reviewer_roles(kind)
     for rid in required:
@@ -357,10 +367,10 @@ def privacy_ok(channel,owner,kind,participants=()):
     allowed=set(required)|participants|({apex.id} if apex else set())
     # Explicit overwrites may grant only the owner, bot and reviewer roles.
     for target,overwrite in channel.overwrites.items():
-        if overwrite.view_channel is True and target.id not in allowed|{owner.id,guild.me.id}:
+        if overwrite.view_channel is True and target.id not in allowed|{owner_id,guild.me.id}:
             return False
     for member in guild.members:
-        if member.id in (owner.id,guild.me.id,guild.owner_id) or member.guild_permissions.administrator:
+        if member.id in (owner_id,guild.me.id,guild.owner_id) or member.guild_permissions.administrator:
             continue
         authorized=member.id in participants or (apex is not None and member.id==apex.id) or bool({r.id for r in member.roles}&required)
         if channel.permissions_for(member).view_channel != authorized:
@@ -2054,8 +2064,10 @@ class NativeTicketCog(commands.Cog):
             return None,None
         return owner,validate_answers(kind,answers)
 
-    async def verified_staff_context(self,interaction,*,participant_access=False,add=False):
+    async def verified_staff_context(self,interaction,*,participant_access=False,add=False,archive_only=False):
         """Require fresh staff membership, persisted ownership and actual privacy."""
+        if archive_only and participant_access:
+            raise ValueError("Archive authorization cannot change participants")
         guild=interaction.guild
         if guild is None or guild.id!=GUILD_ID:
             raise ValueError("Not a Novus ticket")
@@ -2064,16 +2076,27 @@ class NativeTicketCog(commands.Cog):
             raise ValueError("Not an open native pilot ticket")
         actor=await guild.fetch_member(interaction.user.id)
         channel=await guild.fetch_channel(record.channel_id)
-        owner=await guild.fetch_member(record.owner_id)
+        departed_owner_id=None
+        try:
+            owner=await guild.fetch_member(record.owner_id)
+        except discord.NotFound as exc:
+            # Only Discord's explicit Unknown Member is proof of departure.
+            # Do not relax live owner requirements for approvals, participant
+            # changes, reward claims, or any other missing resource.
+            if not archive_only or record.kind=="winnings" or exc.code!=10007:
+                raise
+            owner=None
+            departed_owner_id=record.owner_id
         states=await asyncio.to_thread(self.store.participants,record.number)
         authorized=is_staff(actor) if not participant_access else participant_actor_allowed(
             record.kind,staff=is_staff(actor),owner=actor.id==record.owner_id,
             public=await asyncio.to_thread(self.store.is_public_ticket,record.number),add=add)
-        if (actor.bot or not authorized or not isinstance(channel,discord.TextChannel)
+        if (actor.bot or not authorized or (owner is not None and owner.bot)
+                or not isinstance(channel,discord.TextChannel)
                 or not channel.permissions_for(actor).view_channel
                 or parse_topic(channel.topic,guild.id,channel.category_id)!=(record.kind,record.owner_id)
                 or any(v!="active" for v in states.values())
-                or not privacy_ok(channel,owner,record.kind,states)):
+                or not privacy_ok(channel,owner,record.kind,states,departed_owner_id=departed_owner_id)):
             raise ValueError("Ticket access could not be verified")
         return record,actor,channel,owner,states
 
@@ -2190,7 +2213,7 @@ class NativeTicketCog(commands.Cog):
     async def open_archive_confirmation(self,interaction):
         await interaction.response.defer(ephemeral=True,thinking=True)
         try:
-            await self.verified_staff_context(interaction)
+            await self.verified_staff_context(interaction,archive_only=True)
             await self.private_archive_channel(interaction.guild)
         except Exception:
             await interaction.followup.send("Ticket or archive permissions could not be verified.",ephemeral=True)
@@ -2210,7 +2233,7 @@ class NativeTicketCog(commands.Cog):
     async def archive_ticket(self,interaction):
         await interaction.response.defer(ephemeral=True,thinking=True)
         try:
-            record,actor,channel,owner,states=await self.verified_staff_context(interaction)
+            record,actor,channel,owner,states=await self.verified_staff_context(interaction,archive_only=True)
             if record.kind == "winnings":
                 raise ValueError("Reward claims must be closed through reward delivery confirmation")
             await self.archive_verified_ticket(record,actor,channel)
