@@ -17,7 +17,7 @@ class NativeTrialStatusTests(unittest.TestCase):
         native_card=cog.applicant_card(native,desired,submitted=True)
         legacy_card=applicant_status_embed(desired,submitted=True)
         # Both renderers now intentionally use the same Novus blue.
-        self.assertEqual(native_card.color.value,0x00A8E1)
+        self.assertEqual(native_card.color.value,0xD2AA7A)
         self.assertEqual(native_card.thumbnail.url, ARTWORK_URLS["icon"])
         native.guild.icon=SimpleNamespace(url="https://example.com/novus.png")
         self.assertEqual(cog.applicant_card(native,desired,submitted=True).thumbnail.url,

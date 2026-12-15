@@ -24,6 +24,7 @@ from discord.ext import commands, tasks
 from native_ticket_policy import native_ticket_marker, CYAN, MEMBERSHIP_COMPLETE_PROMPT, format_membership_requirements, format_membership_trial_pathways
 from novus_emojis import EMOJIS
 from novus_brand_palette import CHAMPAGNE
+from trial_ticket_topic import trial_ticket_identity
 from novus_artwork import novus_icon_url
 from novus_channels import TRANSCRIPT_CHANNEL, WELCOME_CHANNELS, AREA51_CHANNEL
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
@@ -1188,7 +1189,7 @@ def application_button_layout(rows):
 def native_review_ticket(channel):
     return (isinstance(channel,discord.TextChannel) and channel.guild.id==GUILD
             and channel.category_id==CATEGORY and channel.id!=TEST_CHANNEL
-            and (channel.id==NATIVE_TICKET_BACKFILL or bool(re.fullmatch(r"novus-raidtrial-review:\d+:\d+",channel.topic or ""))))
+            and (channel.id==NATIVE_TICKET_BACKFILL or (trial_ticket_identity(channel.topic) or (None,))[0]=="application"))
 
 class NativeTicketDeleteView(discord.ui.View):
     def __init__(self,cog):
