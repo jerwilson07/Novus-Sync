@@ -2,13 +2,50 @@
 
 No Discord writes or deletion in this module. Reject incomplete snapshots.
 """
+import asyncio
 import hashlib
+import logging
+import discord
 import io
 import json
 import zipfile
 
 MAX_MESSAGES=2000
 MAX_SOURCE_BYTES=24*1024*1024
+log=logging.getLogger(__name__)
+
+class AttachmentUnavailable(ValueError):
+    """The preflight failed before any archive state or permissions changed."""
+
+async def read_verified_attachment(message,attachment):
+    # Retry the original bytes only, refreshing Discord's signed URL if possible.
+    # Never substitute a thumbnail, resize, or truncated copy for the original.
+    current=attachment
+    for attempt in range(3):
+        try:
+            data=await asyncio.wait_for(current.read(),timeout=12)
+            if len(data)==attachment.size:
+                return data
+            log.warning("Archive attachment size mismatch message=%s attachment=%s expected=%s received=%s attempt=%s",
+                        message.id,attachment.id,attachment.size,len(data),attempt+1)
+        except (discord.HTTPException,TimeoutError,OSError) as exc:
+            log.warning("Archive attachment read unavailable message=%s attachment=%s attempt=%s reason=%s",
+                        message.id,attachment.id,attempt+1,type(exc).__name__)
+        if attempt==2:
+            break
+        await asyncio.sleep(0.25*(attempt+1))
+        channel=getattr(message,"channel",None)
+        if channel is not None and callable(getattr(channel,"fetch_message",None)):
+            try:
+                fresh=await asyncio.wait_for(channel.fetch_message(message.id),timeout=8)
+                matches=[a for a in fresh.attachments if a.id==attachment.id]
+                if (fresh.id!=message.id or len(matches)!=1 or matches[0].size!=attachment.size
+                        or matches[0].filename!=attachment.filename):
+                    raise AttachmentUnavailable("Attachment metadata changed; retry from fresh ticket history")
+                current=matches[0]
+            except (discord.HTTPException,TimeoutError,OSError):
+                pass
+    raise AttachmentUnavailable("Incomplete attachment; original bytes unavailable")
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -46,10 +83,12 @@ async def archive_bytes(record, messages, snapshot, byte_limit):
               "channel_id":record.channel_id,"messages":snapshot}
     with zipfile.ZipFile(out,"w",compression=zipfile.ZIP_DEFLATED) as z:
         for m,meta in zip(messages,snapshot):
+            if len(m.attachments)!=len(meta["attachments"]):
+                raise ValueError("Attachment snapshot changed")
             for a,item in zip(m.attachments,meta["attachments"]):
-                data=await a.read()
-                if len(data)!=a.size:
-                    raise ValueError("Incomplete attachment")
+                if item.get("id")!=a.id or ("size" in item and item["size"]!=a.size):
+                    raise ValueError("Attachment snapshot changed")
+                data=await read_verified_attachment(m,a)
                 # Never use attacker-controlled filenames as archive paths.
                 path=f"attachments/{m.id}/{a.id}"
                 z.writestr(path,data)
