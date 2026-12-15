@@ -69,8 +69,8 @@ def is_staff(member):
 
 def panel_embed(panel):
     title,description,_=PANEL_TEXT[panel]
-    # Static panels share the signature champagne; ticket states retain their colors.
-    accent = CHAMPAGNE
+    # Static navigation uses champagne; PvM prestige keeps its red accent.
+    accent = RED if panel in ("pvm-diary", "raid-elder") else CHAMPAGNE
     return discord.Embed(title=title,description=description,color=accent)
 
 PUBLIC_ARTWORK_ENV={
@@ -218,7 +218,7 @@ def public_panel_embed(panel,guild,artwork_url=None,config=None):
     if config is not None:
         key="branding.diary_color" if panel in ("pvm-diary","raid-elder") else "branding.general_color"
         configured=int(config.values[key][1:],16)
-        embed.colour=discord.Colour(CHAMPAGNE if configured in (CYAN,RED) else configured)
+        embed.colour=discord.Colour(CHAMPAGNE if key=="branding.general_color" and configured==CYAN else configured)
     symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
     embed.title="✦ NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
     if panel not in SUPPORT_PANEL_ORDER:
@@ -473,7 +473,7 @@ class StandardInfoView(discord.ui.View):
         else:
             binding=self.cog.public_panels.get("pvm-diary")
             target=f"https://discord.com/channels/{GUILD_ID}/{binding[0]}/{binding[1]}" if binding else f"https://discord.com/channels/{GUILD_ID}/{panel_channel('pvm-diary')}"
-            embed=discord.Embed(title="NOVUS | PvM Diary",color=CHAMPAGNE,
+            embed=discord.Embed(title="NOVUS | PvM Diary",color=RED,
                 description="\n".join(icon(n)+f"**{n.title()}**" for n in ("challenger","vanguard","paragon"))+
                 f"\n\nUse `/diary` to view your qualifying times and eligibility.\n\n[Open a PvM Diary Application]({target}) once eligible for a tier.")
             filename="pvm-diary.png"
