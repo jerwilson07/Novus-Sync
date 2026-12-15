@@ -14,6 +14,7 @@ from discord.ext import commands
 
 from common import CLAN_FRIEND_ROLE_ID, sanitize_rsn
 from novus_roles import ROLE_IDS, TENURE_IDS, canonical_role_names
+from novus_artwork import novus_icon_url
 from trial_policy import pathway_guidance, TRIAL_HUB_URL
 from rsn_spelling import remember as remember_rsn_spelling
 from cogs.tasks_cog import (
@@ -123,10 +124,9 @@ class VerifyCog(commands.Cog):
             # Preserve distinct review and trial-graduation outcomes.
             if reviewed or was_trial:
                 lines.append(status)
-            embed.description = "\n\n".join(lines)
+            embed.description = lines[0] + "\n\n" + "\n".join(lines[1:])
             embed.remove_footer()
-            logo = guild.icon or self.bot.user.display_avatar
-            embed.set_thumbnail(url=logo.url)
+            embed.set_thumbnail(url=novus_icon_url(guild))
             await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
             return True
         except discord.HTTPException:
@@ -277,7 +277,7 @@ class VerifyCog(commands.Cog):
             lines = [target, pathway, approver]
         embed = old.copy()
         embed.clear_fields()
-        embed.description = "\n\n".join(lines)
+        embed.description = lines[0] + "\n\n" + "\n".join(lines[1:])
         if not old.fields and old.description == embed.description:
             return
         await message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
