@@ -114,7 +114,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(ticket_topic("report",OWNER),f"Novus Ticket | Report an Issue | Owner: <@{OWNER}>")
         self.assertTrue(native_ticket_marker("Novus Ticket | malformed"))
         self.assertIsNone(native_topic_identity("Novus Ticket | malformed"))
-        self.assertEqual(ticket_topic("pvm-diary",OWNER),ticket_topic("pvm-diary",OWNER,readable=False))
+        self.assertEqual(ticket_topic("pvm-diary",OWNER),f"Novus Ticket | PvM Diary Application | Owner: <@{OWNER}>")
 
     def test_identity_requires_category_and_guild(self):
         topic = ticket_topic("application", OWNER)

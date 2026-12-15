@@ -190,8 +190,8 @@ def ticket_topic(kind, owner_id, *, readable=True):
     legacy = f"novus-native-ticket:v1:{kind}:{owner_id}"
     if not TOPIC_RE.fullmatch(legacy):
         raise ValueError("Invalid owner ID")
-    # Keep diary writes legacy until Apex's compatible reader is deployed.
-    if not readable or kind == "pvm-diary":
+    # Apex's compatible topic reader is now deployed.
+    if not readable:
         return legacy
     return f"Novus Ticket | {TOPIC_LABELS[kind]} | Owner: <@{owner_id}>"
 
