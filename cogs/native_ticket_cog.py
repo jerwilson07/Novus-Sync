@@ -2018,7 +2018,14 @@ class NativeTicketCog(commands.Cog):
             if not record or record.kind!=kind or record.state!="open" or not await self.record_in_scope(record):
                 return None
             fresh=await channel.guild.fetch_channel(channel.id)
-            owner=await fresh.guild.fetch_member(record.owner_id)
+            try:
+                owner=await fresh.guild.fetch_member(record.owner_id)
+            except discord.NotFound as exc:
+                if exc.code==10007:
+                    # A departed owner is ineligible, not a transient recovery error.
+                    # Preserve the ticket and recheck normally if they rejoin.
+                    return None
+                raise
             states=await asyncio.to_thread(self.store.participants,record.number)
             if (owner.bot or any(v!="active" for v in states.values())
                     or parse_topic(fresh.topic,fresh.guild.id,fresh.category_id)!=(kind,record.owner_id)

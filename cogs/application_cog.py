@@ -1666,7 +1666,12 @@ class ApplicationCog(commands.Cog):
 
     async def trial_context(self, channel, applicant_id, *, fresh=False):
         if not applicant_id or channel.id==TEST_CHANNEL:return None
-        member=await channel.guild.fetch_member(applicant_id)
+        try:
+            member=await channel.guild.fetch_member(applicant_id)
+        except discord.NotFound as exc:
+            if exc.code==10007:  # Discord Unknown Member; owner may have left.
+                return None
+            raise
         if not is_trial(member):return None
         try:
             trial=await self.graduation_evidence(channel.guild,member,fresh=fresh)
