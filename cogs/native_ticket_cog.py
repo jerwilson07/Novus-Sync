@@ -1047,6 +1047,34 @@ class NativeTicketCog(commands.Cog):
             logger.info("Sync public panel changes (verified): %s", changes_report)
         return results
 
+    async def refresh_open_ticket_topics(self,guild):
+        """Edit only verified open native channel topics; never rename channels."""
+        if not self.production or not guild or guild.id!=GUILD_ID:
+            return
+        for record in await asyncio.to_thread(self.store.open_records):
+            try:
+                if record.kind not in TYPES or not await self.record_in_scope(record):
+                    continue
+                desired=ticket_topic(record.kind,record.owner_id)
+                channel=await guild.fetch_channel(record.channel_id)
+                legacy=ticket_topic(record.kind,record.owner_id,readable=False)
+                if not isinstance(channel,discord.TextChannel) or channel.topic!=legacy or channel.topic==desired:
+                    continue
+                if not await self.verified_owner(channel,record.kind):
+                    continue
+                fresh=await guild.fetch_channel(channel.id)
+                if fresh.topic!=legacy or await asyncio.to_thread(self.store.by_channel,channel.id)!=record:
+                    continue
+                await fresh.edit(topic=desired,reason="Readable native ticket topic")
+                verified=await guild.fetch_channel(channel.id)
+                if verified.topic!=desired or not await self.verified_owner(verified,record.kind):
+                    raise ValueError("Ticket topic refresh readback mismatch")
+                logger.info("Native ticket topic refreshed channel=%s",channel.id)
+            except discord.NotFound:
+                continue
+            except Exception:
+                logger.exception("Native ticket topic refresh withheld channel=%s",record.channel_id)
+
     async def refresh_open_ticket_intros(self,guild):
         """Refresh exact legacy introductions without reposting, pinging or changing access."""
         if not self.production or not guild or guild.id!=GUILD_ID or not guild.me:
@@ -1717,6 +1745,7 @@ class NativeTicketCog(commands.Cog):
         try:
             await self.refresh_application_header_icons(self.bot.get_guild(GUILD_ID))
             await self.refresh_open_ticket_intros(self.bot.get_guild(GUILD_ID))
+            await self.refresh_open_ticket_topics(self.bot.get_guild(GUILD_ID))
         except Exception:
             logger.exception("Native application introduction icon refresh withheld")
         try:

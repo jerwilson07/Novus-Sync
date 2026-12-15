@@ -21,7 +21,7 @@ from cogs.ticket_access_cog import MEE6_ID, ticket_open_state, ticket_controls, 
 from cogs.ticket_introduction import metadata, slug, ticket_name
 from discord.ext import commands, tasks
 
-from native_ticket_policy import CYAN, MEMBERSHIP_COMPLETE_PROMPT, format_membership_requirements, format_membership_trial_pathways
+from native_ticket_policy import native_ticket_marker, CYAN, MEMBERSHIP_COMPLETE_PROMPT, format_membership_requirements, format_membership_trial_pathways
 from novus_emojis import EMOJIS
 from novus_brand_palette import CHAMPAGNE
 from novus_artwork import novus_icon_url
@@ -1365,7 +1365,7 @@ class ApplicationCog(commands.Cog):
 
     @staticmethod
     def uses_native_ticket_marker(channel):
-        return (getattr(channel,"topic",None) or "").startswith("novus-native-ticket:")
+        return native_ticket_marker(getattr(channel,"topic",None))
 
     def applicant_card(self,channel,eligibility,*,submitted=False,approved=False):
         card=applicant_status_embed(eligibility,submitted=submitted,approved=approved)

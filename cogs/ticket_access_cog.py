@@ -11,6 +11,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from novus_roles import ROLE_IDS, APPLICATION_CATEGORY_ID
+from native_ticket_policy import native_ticket_marker
 from novus_logging import check
 
 logger = logging.getLogger("WOMBot")
@@ -287,7 +288,7 @@ class TicketAccessCog(commands.Cog):
         guild = interaction.guild
         channel = interaction.channel
         actor = interaction.user
-        if (getattr(channel,"topic",None) or "").startswith("novus-native-ticket:"):
+        if native_ticket_marker(getattr(channel,"topic",None)):
             # Native participant mutations must use the durable report-only adapter.
             adapter=self.bot.get_cog("NativeTicketCog")
             if not adapter:

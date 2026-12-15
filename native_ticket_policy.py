@@ -151,26 +151,61 @@ PANEL_TEXT = {
 }
 CONTROLS = ("Add Member", "Remove Member", "Transcript & Delete")
 TOPIC_RE = re.compile(r"novus-native-ticket:v1:([a-z0-9-]+):([1-9][0-9]{16,19})")
+# Stable display identities, separate from changeable ticket-card wording.
+TOPIC_LABELS = {
+    "winnings": "Competition Rewards", "report": "Report an Issue",
+    "support": "Request Help", "suggestions": "Suggestion", "feedback": "Feedback",
+    "staff": "Become Staff", "application": "Membership Application",
+    "pvm-diary": "PvM Diary Application", "raid-elder": "Raid Elder Application",
+    "cox": "Raid Academy: Chambers of Xeric",
+    "cmcox": "Raid Academy: Chambers of Xeric Challenge Mode",
+    "tob": "Raid Academy: Theatre of Blood",
+    "hmt": "Raid Academy: Theatre of Blood Hard Mode",
+    "toa": "Raid Academy: Tombs of Amascut",
+    "tfa": "Raid Academy: The Fractured Archive",
+}
+TOPIC_KINDS = {label:kind for kind,label in TOPIC_LABELS.items()}
+READABLE_TOPIC_RE = re.compile(r"Novus Ticket \| ([^|\n]+) \| Owner: <@([1-9][0-9]{16,19})>")
 
-def ticket_topic(kind, owner_id):
+def native_ticket_marker(topic):
+    # Recognize malformed native prefixes too, so they fail closed rather
+    # than accidentally invoking the legacy MEE6 authorization path.
+    return (topic or "").startswith(("novus-native-ticket:", "Novus Ticket |"))
+
+def native_topic_identity(topic):
+    match = TOPIC_RE.fullmatch(topic or "")
+    if match:
+        kind, owner = match.groups()
+    else:
+        match = READABLE_TOPIC_RE.fullmatch(topic or "")
+        if not match:
+            return None
+        label, owner = match.groups()
+        kind = TOPIC_KINDS.get(label)
+    return (kind,int(owner)) if kind in TYPES else None
+
+def ticket_topic(kind, owner_id, *, readable=True):
     if kind not in TYPES or type(owner_id) is not int:
         raise ValueError("Invalid ticket identity")
-    result = f"novus-native-ticket:v1:{kind}:{owner_id}"
-    if not TOPIC_RE.fullmatch(result):
+    legacy = f"novus-native-ticket:v1:{kind}:{owner_id}"
+    if not TOPIC_RE.fullmatch(legacy):
         raise ValueError("Invalid owner ID")
-    return result
+    # Keep diary writes legacy until Apex's compatible reader is deployed.
+    if not readable or kind == "pvm-diary":
+        return legacy
+    return f"Novus Ticket | {TOPIC_LABELS[kind]} | Owner: <@{owner_id}>"
 
 def parse_topic(topic, guild_id, category_id):
     """Only recognize native markers in the canonical guild/category.
     A topic alone is not authorization: runtime must verify persisted ownership.
     """
-    match = TOPIC_RE.fullmatch(topic or "")
-    if guild_id != GUILD_ID or not match:
+    identity = native_topic_identity(topic)
+    if guild_id != GUILD_ID or not identity:
         return None
-    kind, owner = match.groups()
-    if kind not in TYPES or TYPES[kind].category != category_id:
+    kind, owner = identity
+    if TYPES[kind].category != category_id:
         return None
-    return kind, int(owner)
+    return kind, owner
 
 def primary_ticket_name(linked_rsn, nickname, username):
     """Use the linked main RSN first, then the first valid nickname segment."""

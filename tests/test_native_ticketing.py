@@ -98,6 +98,24 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(intro_color("support"),CYAN)
         self.assertNotIn("volunteers",PANEL_TEXT["academy"][1])
 
+    def test_readable_ticket_topics_preserve_identity_and_legacy_compatibility(self):
+        from native_ticket_policy import native_ticket_marker, native_topic_identity, TOPIC_LABELS
+        self.assertEqual(set(TOPIC_LABELS),set(TYPES))
+        self.assertEqual(len(set(TOPIC_LABELS.values())),len(TYPES))
+        for kind,spec in TYPES.items():
+            with self.subTest(kind=kind):
+                topic=ticket_topic(kind,OWNER)
+                old=ticket_topic(kind,OWNER,readable=False)
+                self.assertEqual(parse_topic(topic,GUILD_ID,spec.category),(kind,OWNER))
+                self.assertEqual(parse_topic(old,GUILD_ID,spec.category),(kind,OWNER))
+                self.assertTrue(native_ticket_marker(topic))
+                self.assertIsNone(native_topic_identity(topic+" extra"))
+                self.assertIsNone(parse_topic(topic,0,spec.category))
+        self.assertEqual(ticket_topic("report",OWNER),f"Novus Ticket | Report an Issue | Owner: <@{OWNER}>")
+        self.assertTrue(native_ticket_marker("Novus Ticket | malformed"))
+        self.assertIsNone(native_topic_identity("Novus Ticket | malformed"))
+        self.assertEqual(ticket_topic("pvm-diary",OWNER),ticket_topic("pvm-diary",OWNER,readable=False))
+
     def test_identity_requires_category_and_guild(self):
         topic = ticket_topic("application", OWNER)
         self.assertEqual(parse_topic(topic,GUILD_ID,APPLICATION_CATEGORY_ID),("application",OWNER))
