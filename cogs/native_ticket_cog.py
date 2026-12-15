@@ -38,7 +38,7 @@ from novus_logging import notice, start_logged_task, _dismiss_private, branded_t
 from native_ticket_store import TicketStore
 from novus_roles import MOD_CHAT_ID
 from novus_live_config import LiveConfig
-from native_ticket_archive import history_snapshot, archive_bytes, digest
+from native_ticket_archive import history_snapshot, archive_bytes, digest, AttachmentUnavailable
 
 logger=logging.getLogger("WOMBot")
 REOPEN_KINDS=frozenset(GENERAL_OPTIONS)|frozenset(RAIDS)
@@ -2237,6 +2237,11 @@ class NativeTicketCog(commands.Cog):
             if record.kind == "winnings":
                 raise ValueError("Reward claims must be closed through reward delivery confirmation")
             await self.archive_verified_ticket(record,actor,channel)
+        except AttachmentUnavailable:
+            # This exception is raised only while building the preflight archive,
+            # before begin_archive, freezing, or deletion.
+            logger.warning("Native archive withheld: original attachment unavailable")
+            await interaction.followup.send("An original attachment could not be downloaded completely. The ticket is unchanged and remains open. Try archiving again later.",ephemeral=True)
         except Exception:
             logger.exception("Native archive stopped; reconcile uncertain archive or deletion")
             try:

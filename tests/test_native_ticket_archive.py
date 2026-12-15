@@ -37,3 +37,26 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
             await archive_bytes(record,[message],snapshot,10000)
         with self.assertRaises(ValueError):
             await archive_bytes(record,[message],snapshot,2)
+
+
+    async def test_retry_refreshes_original_and_preserves_exact_bytes(self):
+        from unittest.mock import AsyncMock,patch
+        from native_ticket_archive import read_verified_attachment
+        original=SimpleNamespace(id=42,filename="original.png",size=3,read=AsyncMock(return_value=b"a"))
+        refreshed=SimpleNamespace(id=42,filename="original.png",size=3,read=AsyncMock(return_value=b"abc"))
+        message=SimpleNamespace(id=3,channel=SimpleNamespace(fetch_message=AsyncMock(return_value=SimpleNamespace(id=3,attachments=[refreshed]))))
+        with patch("native_ticket_archive.asyncio.sleep",new=AsyncMock()):
+            self.assertEqual(await read_verified_attachment(message,original),b"abc")
+        message.channel.fetch_message.assert_awaited_once_with(3)
+        refreshed.read.assert_awaited_once()
+
+    async def test_changed_attachment_never_substituted(self):
+        from unittest.mock import AsyncMock,patch
+        from native_ticket_archive import read_verified_attachment,AttachmentUnavailable
+        original=SimpleNamespace(id=42,filename="original.png",size=3,read=AsyncMock(return_value=b"a"))
+        replacement=SimpleNamespace(id=43,filename="original.png",size=3,read=AsyncMock(return_value=b"abc"))
+        message=SimpleNamespace(id=3,channel=SimpleNamespace(fetch_message=AsyncMock(return_value=SimpleNamespace(id=3,attachments=[replacement]))))
+        with patch("native_ticket_archive.asyncio.sleep",new=AsyncMock()):
+            with self.assertRaises(AttachmentUnavailable):
+                await read_verified_attachment(message,original)
+        replacement.read.assert_not_awaited()
