@@ -956,6 +956,11 @@ class TrialKCEligibilityCog(commands.Cog):
                     if any(k==RPP_REVIEW_KEY for k,_ in new):
                         title="Novus RPP | Ready for Staff Review"
                     embed=discord.Embed(title=title,description=f"{live.mention} • **{len(completed)}/{progress['ca_total']} required CAs**\n\n"+"\n".join(lines),color=discord.Color.green())
+                    if any(k==RPP_REVIEW_KEY for k,_ in new):
+                        from trial_cp_notice import add_trial_cp_notice
+                        cp_status=await add_trial_cp_notice(embed,self.bot,guild,live,eid)
+                        if cp_status in ("remaining","unverified"):
+                            embed.title="Novus RPP | Pathway Requirements Met"
                     embed.set_footer(text=prefix+",".join(k for k,_ in new))
                     msg=await hub.send(content=live.mention,embed=embed,allowed_mentions=discord.AllowedMentions(users=[live],roles=False,everyone=False,replied_user=False))
                     with closing(db()) as conn,conn:

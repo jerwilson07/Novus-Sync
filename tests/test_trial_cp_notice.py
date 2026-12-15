@@ -1,0 +1,45 @@
+import unittest
+from types import SimpleNamespace as Obj
+from unittest.mock import AsyncMock,patch
+import discord
+from novus_roles import GUILD_ID,ROLE_IDS
+from trial_cp_notice import add_trial_cp_notice,valid_projection,progress_text
+
+class TrialCPNoticeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.guild=Obj(id=GUILD_ID)
+        self.member=Obj(id=20,bot=False,roles=[Obj(id=ROLE_IDS[x]) for x in ("verified","trial member")])
+        self.data=dict(guild_id=GUILD_ID,discord_id=20,episode_id=7,
+            observed_at=1000,membership_observed_at=990,deadline=2000,
+            trial_points=250,lifetime_points=600,required_trial_points=300)
+
+    def test_progress_uses_separate_balances(self):
+        self.assertTrue(valid_projection(self.data,discord_id=20,episode_id=7,now=1000))
+        text=progress_text(self.data)
+        self.assertIn("250/300",text)
+        self.assertIn("600",text)
+        self.assertIn("50 CP remaining",text)
+        self.assertIn("CP requirement met",progress_text(dict(self.data,trial_points=320)))
+        for patch_data in (dict(episode_id=8),dict(observed_at=800),dict(trial_points=601),dict(deadline=1000),dict(required_trial_points=0),dict(discord_id=21)):
+            self.assertFalse(valid_projection(dict(self.data,**patch_data),discord_id=20,episode_id=7,now=1000))
+
+    async def test_disabled_no_lookup_or_field(self):
+        bot=Obj(trial_cp_notice_provider=AsyncMock(return_value=self.data))
+        embed=discord.Embed(title="Trial Member Ready for Staff Review")
+        with patch("trial_cp_notice.notice_enabled",return_value=False):
+            self.assertIsNone(await add_trial_cp_notice(embed,bot,self.guild,self.member,7))
+        bot.trial_cp_notice_provider.assert_not_awaited()
+        self.assertEqual(len(embed.fields),0)
+
+    async def test_enabled_updates_same_field_and_fails_closed(self):
+        bot=Obj(trial_cp_notice_provider=AsyncMock(return_value=self.data))
+        embed=discord.Embed(title="Trial Member Ready for Staff Review")
+        embed.set_footer(text="Novus Sync - Trial Review | 7 | raidtrial")
+        with patch("trial_cp_notice.notice_enabled",return_value=True),patch("trial_cp_notice.time.time",return_value=1000):
+            self.assertEqual(await add_trial_cp_notice(embed,bot,self.guild,self.member,7),"remaining")
+            self.assertIn("250/300",embed.fields[0].value)
+            bot.trial_cp_notice_provider.return_value=dict(self.data,episode_id=9)
+            self.assertEqual(await add_trial_cp_notice(embed,bot,self.guild,self.member,7),"unverified")
+            self.assertIn("Awaiting verification",embed.fields[0].value)
+            self.assertEqual(len(embed.fields),1)
+        self.assertEqual(embed.footer.text,"Novus Sync - Trial Review | 7 | raidtrial")

@@ -7,6 +7,7 @@ import re
 import sqlite3
 from contextlib import closing
 from trial_policy import REQUIRED_VOUCHES, RAID_GUIDANCE, PATHWAY_NAMES
+from trial_cp_notice import add_trial_cp_notice
 
 import discord
 from novus_logging import check, notice
@@ -407,7 +408,11 @@ class VouchesCog(commands.Cog):
                 if not graduation_ready(current) or current["episode_id"]!=eid or current["pathway"]!=path:return
                 embed=discord.Embed(title="Trial Member Ready for Staff Review",description=f"**Trial Member:** {live.mention}",color=discord.Color.green(),timestamp=datetime.datetime.now(datetime.timezone.utc))
                 embed.add_field(name="Trial Member Graduation",value=current["summary"],inline=False)
-                embed.add_field(name="Application Status",value="Mentor/proof review and staff approval pending" if path=="rpp" else "KC requirement met • Staff approval pending",inline=False)
+                cp_status=await add_trial_cp_notice(embed,self.bot,guild,live,eid)
+                status="Mentor/proof review and staff approval pending" if path=="rpp" else "KC requirement met • Staff approval pending"
+                if cp_status in ("remaining","unverified"):
+                    status="Pathway requirements met • CP requirement pending"
+                embed.add_field(name="Application Status",value=status,inline=False)
                 embed.set_footer(text=footer)
                 embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
                 roles=" ".join(f"<@&{rid}>" for rid in STAFF_ROLE_IDS)
@@ -473,7 +478,11 @@ class VouchesCog(commands.Cog):
                 timestamp=datetime.datetime.now(datetime.timezone.utc),
             )
             embed.add_field(name="Vouch Progress", value=f"{check()} **{len(rows)}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
-            embed.add_field(name="Application Status", value="Vouch requirement met • Staff approval pending", inline=False)
+            cp_status=await add_trial_cp_notice(embed,self.bot,guild,trial,window[0])
+            status="Vouch requirement met • Staff approval pending"
+            if cp_status in ("remaining","unverified"):
+                status="Vouch requirement met • CP requirement pending"
+            embed.add_field(name="Application Status", value=status, inline=False)
             embed.set_footer(text=f"Novus Sync - Trial Review | {window[0]} | raidtrial")
             embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
             add_vouch_feedback(embed, rows, limit=3)

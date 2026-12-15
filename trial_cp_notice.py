@@ -1,0 +1,77 @@
+"""Optional, read-only trial CP notice projection. No approval or role mutations.
+
+A trusted async provider must be explicitly installed by the cross-bot adapter.
+Missing/stale/wrong-episode data stays unknown. Disabled by default.
+"""
+import asyncio
+import os
+import time
+from novus_roles import GUILD_ID, ROLE_IDS
+
+FIELDS=frozenset(("guild_id","discord_id","episode_id","observed_at",
+    "membership_observed_at","deadline","trial_points","lifetime_points","required_trial_points"))
+
+def positive(value):
+    return type(value) is int and 0<value<=2**63-1
+
+def notice_enabled():
+    return os.getenv("CP_TRIAL_NOTICE_ENABLED","").lower()=="true"
+
+def valid_projection(data, *, discord_id, episode_id, now):
+    if not isinstance(data,dict) or set(data)!=FIELDS:
+        return False
+    if not all(positive(data[k]) for k in ("guild_id","discord_id","episode_id",
+            "observed_at","membership_observed_at","deadline","required_trial_points")):
+        return False
+    if (data["guild_id"]!=GUILD_ID or data["discord_id"]!=discord_id
+            or data["episode_id"]!=episode_id or data["required_trial_points"]!=300
+            or not 0<=now-data["observed_at"]<=120
+            or not 0<=now-data["membership_observed_at"]<=120
+            or data["membership_observed_at"]>data["observed_at"]
+            or data["deadline"]<=now):
+        return False
+    trial,lifetime=data["trial_points"],data["lifetime_points"]
+    return (type(trial) is int and type(lifetime) is int
+            and 0<=trial<=lifetime<=2**63-1)
+
+def progress_text(data):
+    if data is None:
+        return "Trial-earned CP: **Awaiting verification**\nLifetime CP: **Awaiting verification**\n-# CP requirement not yet confirmed."
+    points,required=data["trial_points"],data["required_trial_points"]
+    lifetime=data["lifetime_points"]
+    filled=min(10,points*10//required)
+    bar="🟩"*filled+"⬛"*(10-filled)
+    status="CP requirement met" if points>=required else f"{required-points:,} CP remaining"
+    return (f"{bar} **{points:,}/{required:,} CP**\n"
+            f"Lifetime CP: **{lifetime:,}**\n"
+            f"-# {status} • Retroactive credit does not count toward graduation.")
+
+async def add_trial_cp_notice(embed,bot,guild,member,episode_id):
+    """Append one field only when the draft notice feature is enabled.
+
+    Preserve the existing message identity and review workflow. No new posts,
+    pings, commands or network calls without an installed trusted provider.
+    """
+    if not notice_enabled():
+        return None
+    data=None
+    roles={r.id for r in getattr(member,"roles",())}
+    provider=getattr(bot,"trial_cp_notice_provider",None)
+    if (guild.id==GUILD_ID and not getattr(member,"bot",True)
+            and {ROLE_IDS["trial member"],ROLE_IDS["verified"]}<=roles
+            and ROLE_IDS["member"] not in roles and ROLE_IDS["clan friend"] not in roles
+            and positive(episode_id) and callable(provider)):
+        try:
+            candidate=await asyncio.wait_for(provider(member.id,episode_id),timeout=3)
+            if valid_projection(candidate,discord_id=member.id,episode_id=episode_id,now=int(time.time())):
+                data=candidate
+        except Exception:
+            pass
+    value=progress_text(data)
+    for i,field in enumerate(embed.fields):
+        if field.name=="Clan Points":
+            embed.set_field_at(i,name="Clan Points",value=value,inline=False)
+            break
+    else:
+        embed.add_field(name="Clan Points",value=value,inline=False)
+    return "unverified" if data is None else "met" if data["trial_points"]>=data["required_trial_points"] else "remaining"
