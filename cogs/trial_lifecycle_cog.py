@@ -7,6 +7,7 @@ from contextlib import closing
 
 import discord
 from novus_artwork import novus_icon_url
+from novus_brand_palette import BLUE
 from discord.ext import commands, tasks
 
 import trial_lifecycle as store
@@ -128,11 +129,11 @@ def final_week_due(deadline,now):
 
 def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None,marker=None):
     """Consistent member-facing card with contextual resources and next actions."""
-    titles={"midpoint":"✦ Novus Trial • Midpoint Check",
-            "week":"✦ Novus Trial • Final Week",
+    titles={"midpoint":"Novus Trial | Midpoint Check",
+            "week":"Novus Trial | Final Week",
             "soon":f"{STATUS_WARNING} Novus Trial • Ending Soon",
             "expired":f"{STATUS_WARNING} Novus Trial • Deadline Passed",
-            "status":"✦ Novus Trial • Status Update",
+            "status":"Novus Trial | Status Update",
             "extended":f"{check()} Novus Trial • Extended",
             "concluded":f"{STATUS_X} Novus Trial • Concluded",
             "approved":f"{check()} Novus Membership • Approved"}
@@ -146,7 +147,7 @@ def trial_notice_embed(kind,pathway,deadline,progress="",ready=False,*,logo=None
         "concluded":"Trial Member access removed. Verified status is unchanged.",
         "approved":"Welcome to full membership!",
     }
-    color=0xEAC17B if kind in ("week","soon","expired") else 0x00A8E1
+    color=0xEAC17B if kind in ("week","soon","expired") else BLUE
     embed=discord.Embed(title=titles[kind],description=descriptions[kind],color=color)
     if pathway in PATHS and kind!="approved":
         embed.add_field(name="Pathway",value=PATHS[pathway],inline=True)
@@ -207,7 +208,7 @@ class StatusResponseView(discord.ui.View):
     async def withdraw(self,interaction,button):
         await self.cog.record_status_response(interaction,"Withdraw Application")
 
-class ConclusionReasonModal(discord.ui.Modal,title="✦ NOVUS | Conclude Trial"):
+class ConclusionReasonModal(discord.ui.Modal,title="NOVUS | Conclude Trial"):
     def __init__(self,cog,message_id,actor_id,default):
         super().__init__(timeout=300)
         self.cog,self.message_id,self.actor_id=cog,message_id,actor_id
@@ -774,7 +775,7 @@ class TrialLifecycleCog(commands.Cog):
         embed=discord.Embed.from_dict(copy.deepcopy(msg.embeds[0].to_dict()))
         names={"extended":"Trial Extended","concluded":"Trial Concluded","approved":"Membership Approved","ended":"Trial Closed","superseded":"Trial Review Superseded"}
         embed.title=f"{check() if decision in ('extended','approved') else STATUS_X} {names[decision]}"
-        embed.color=0x00A8E1
+        embed.color=BLUE
         embed.timestamp=store.parse(row["decided_at"])
         status=names[decision]
         if row["actor"]:

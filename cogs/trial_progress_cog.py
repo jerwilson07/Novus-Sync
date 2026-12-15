@@ -11,11 +11,11 @@ from zoneinfo import ZoneInfo
 import discord
 from discord.ext import commands,tasks
 from novus_roles import ROLE_IDS
+from novus_brand_palette import CHAMPAGNE
 from cogs.application_cog import GUILD,EXTRAS,RAIDS
 from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB,rpp_benchmark_icon
 from cogs.vouches_cog import is_trial,get_vouches
 from trial_policy import STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, PATHWAY_NAMES
-from cogs.tasks_cog import COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID
 from novus_logging import check, STATUS_WARNING
 from novus_progress import load_progress_emojis, style_progress, style_trial_kc
 
@@ -29,7 +29,7 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
-IMMEDIATE_REFRESH_KEY="2026-12-14-rpp-11-ca-refresh-v1"
+IMMEDIATE_REFRESH_KEY="2026-12-15-trial-report-no-staff-pings-v4"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
 
@@ -90,6 +90,132 @@ def format_trial_report_resources(content):
     return compact
 
 
+def overflow_report(content, members, footer, *, ping_members=False):
+    """Return a single report header and Discord-safe pages; never attach files."""
+    names = {str(m.id): discord.utils.escape_mentions(
+        discord.utils.escape_markdown(" ".join(m.display_name.split()) or str(m.id)))
+        for m in members}
+    def name_label(match):
+        return "**" + names.get(match.group(1), "Unresolved member (" + match.group(1) + ")") + "**"
+    lines = content.splitlines()[1:]
+    # Accept old report inputs without carrying the former staff mention row.
+    if lines and re.fullmatch(r"<@&\d+>(?:\s+<@&\d+>)*",lines[0].strip()):
+        lines=lines[1:]
+    body = "\n".join(lines)
+    body = re.sub(r"\*\*<@!?(\d+)>\*\*", name_label, body)
+    body = "\n".join(line for line in body.splitlines()
+                     if line not in (REPORT_COMMANDS, footer)).strip()
+    header = f"## {TITLE}"
+    resources = f"\n\n{REPORT_COMMANDS}\n\n{footer}"
+    if ping_members and members:
+        mentions = "\n" + " ".join(m.mention for m in members)
+        if len(header + mentions + resources) <= 1900:
+            header += mentions
+        else:
+            # Names and every progress row remain available in the report pages.
+            logger.warning("Trial report member pings exceed message limit")
+    header += resources
+    parts = re.split(r"(?m)^### (.+)\n", body)
+    groups = [(None, parts[0].strip())] if parts[0].strip() else []
+    groups.extend((parts[i], parts[i+1].strip()) for i in range(1,len(parts),2))
+    cards = []
+    for title, detail in groups:
+        chunks = []
+        current = ""
+        # Prefer whole member blocks; for an oversized block split by line,
+        # and split exceptionally long lines only when unavoidable.
+        for block in detail.split("\n\n"):
+            units = [block] if len(block) <= 3900 else block.split("\n")
+            for unit in units:
+                pieces = [unit[i:i+3900] for i in range(0,len(unit),3900)] or [""]
+                for piece in pieces:
+                    joined = current + ("\n\n" if len(units)==1 else "\n") + piece if current else piece
+                    if len(joined) > 3900:
+                        chunks.append(current)
+                        current = piece
+                    else:
+                        current = joined
+        if current:
+            chunks.append(current)
+        for index, chunk in enumerate(chunks):
+            label = (title or "Progress") + (" (continued)" if index else "")
+            cards.append(discord.Embed(title=label, description=chunk, color=CHAMPAGNE))
+    pages = []
+    page = []
+    for card in cards:
+        if page and (len(page) >= 10 or sum(len(c) for c in page)+len(card)>6000):
+            pages.append(page)
+            page = []
+        page.append(card)
+    if page:
+        pages.append(page)
+    if not pages:
+        pages = [[]]
+    if len(pages)>1:
+        header += f"\n-# Page 1 of {len(pages)} • View full progress below"
+    if len(header)>2000:
+        raise ValueError("Trial report header exceeds Discord message limit")
+    return header, pages
+
+
+class ProgressPages(discord.ui.View):
+    """Private per-reader navigation; never edits the shared pinned report."""
+    def __init__(self, pages, owner):
+        super().__init__(timeout=300)
+        self.pages=pages
+        self.owner=owner
+        self.index=0
+        self.update_buttons()
+
+    def update_buttons(self):
+        self.previous.disabled=self.index==0
+        self.next.disabled=self.index==len(self.pages)-1
+
+    def page_label(self):
+        return f"**Novus Trial Member Progress** • Page {self.index+1}/{len(self.pages)}"
+
+    async def interaction_check(self, interaction):
+        return interaction.user.id==self.owner
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    async def previous(self, interaction, button):
+        self.index=max(0,self.index-1)
+        self.update_buttons()
+        await interaction.response.edit_message(content=self.page_label(),embeds=self.pages[self.index],view=self)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
+    async def next(self, interaction, button):
+        self.index=min(len(self.pages)-1,self.index+1)
+        self.update_buttons()
+        await interaction.response.edit_message(content=self.page_label(),embeds=self.pages[self.index],view=self)
+
+
+class ProgressReportView(discord.ui.View):
+    """Persistent entry point, scoped to the bot's current hub report."""
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="View full progress",style=discord.ButtonStyle.primary,
+                       custom_id="novus:trial-progress:pages:v1")
+    async def open_pages(self, interaction, button):
+        message=interaction.message
+        guild=interaction.guild
+        if (not guild or guild.id!=GUILD or interaction.channel_id!=HUB
+                or not message or message.author.id!=interaction.client.user.id):
+            return await interaction.response.send_message("This report is unavailable.",ephemeral=True)
+        with closing(db()) as c:
+            row=c.execute("""SELECT p.header,p.pages FROM trial_progress_pages p
+                JOIN trial_progress_current t ON t.message_id=p.message_id
+                WHERE p.message_id=?""",(message.id,)).fetchone()
+        if not row or row[0]!=message.content:
+            return await interaction.response.send_message("The report is refreshing. Please try again.",ephemeral=True)
+        pages=[[discord.Embed.from_dict(e) for e in page] for page in json.loads(row[1])]
+        if not pages or [(e.title,e.description) for e in pages[0]]!=[(e.title,e.description) for e in message.embeds]:
+            return await interaction.response.send_message("The report is refreshing. Please try again.",ephemeral=True)
+        view=ProgressPages(pages,interaction.user.id)
+        await interaction.response.send_message(view.page_label(),embeds=pages[0],view=view,ephemeral=True)
+
+
 def db():
     return sqlite3.connect("wom_multi.db",timeout=5)
 
@@ -98,6 +224,7 @@ def init():
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_deliveries (day TEXT PRIMARY KEY,message_id INTEGER NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_ca (episode_id INTEGER PRIMARY KEY,completed TEXT NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_current (id INTEGER PRIMARY KEY CHECK(id=1),message_id INTEGER NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS trial_progress_pages (message_id INTEGER PRIMARY KEY,header TEXT NOT NULL,pages TEXT NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_retired (message_id INTEGER PRIMARY KEY)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_refreshes (day TEXT PRIMARY KEY,message_id INTEGER NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS trial_progress_one_time_refreshes (key TEXT PRIMARY KEY,message_id INTEGER NOT NULL)")
@@ -225,10 +352,13 @@ class TrialProgressCog(commands.Cog):
         self.progress_emojis={}
         self.publish_lock=asyncio.Lock()
         init()
+        self.report_view=ProgressReportView()
+        self.bot.add_view(self.report_view)
         self.run.start()
 
     def cog_unload(self):
         self.run.cancel()
+        self.report_view.stop()
 
     async def entry(self,tc,guild,member,now):
         pathway,start,deadline=await tc.trial_timing(guild,member)
@@ -384,7 +514,7 @@ class TrialProgressCog(commands.Cog):
         msg=await hub.fetch_message(message_id)
         if msg.author.id!=self.bot.user.id or not msg.content.startswith(f"## {TITLE}\n"):
             return
-        if msg.created_at.astimezone(ET).date().isoformat()!=day or msg.attachments:
+        if msg.created_at.astimezone(ET).date().isoformat()!=day or msg.attachments or msg.embeds:
             return
         styled=style_progress(remove_section_counts(place_membership_links(msg.content)),self.progress_emojis)
         if styled!=msg.content:
@@ -408,8 +538,8 @@ class TrialProgressCog(commands.Cog):
                 msg=await hub.fetch_message(message_id)
                 if msg.author.id!=self.bot.user.id or not msg.content.startswith(f"## {TITLE}\n") or msg.created_at.astimezone(ET).date().isoformat()!=day:
                     continue
-                if msg.attachments:
-                    logger.info("Trial historical restyle skipped attachment report message=%s",msg.id)
+                if msg.attachments or msg.embeds:
+                    logger.info("Trial historical restyle skipped rich report message=%s",msg.id)
                     continue
                 updated=remove_section_counts(place_membership_links(msg.content.replace("https://discord.com/channels/1532817291048124466/1537889319220551753/1565523333762785311",LINK)))
                 old=f"-# {legacy_marker(day)} • Mondays & Thursdays, 5 PM ET"
@@ -521,7 +651,7 @@ class TrialProgressCog(commands.Cog):
                 await self.cleanup_report_pin_notices(hub,existing)
             # Refresh the current pinned report in place, preserving its
             # progress, dates, mentions, and pin, without sending new pings.
-            if existing and not existing.attachments:
+            if existing and not existing.attachments and not existing.embeds:
                 revised=style_trial_kc(format_trial_report_resources(existing.content),self.progress_emojis)
                 if revised!=existing.content and len(revised)<=2000:
                     await existing.edit(content=revised,allowed_mentions=discord.AllowedMentions.none())
@@ -560,13 +690,6 @@ class TrialProgressCog(commands.Cog):
             if existing and not immediate_refresh and scheduled_replacement(scheduled,force,delivered,existing.id):
                 replace=existing
                 existing=None
-            roles=[guild.get_role(r) for r in (COUNCIL_ROLE_ID,MODERATOR_ROLE_ID,TRIAL_MOD_ROLE_ID)]
-            if any(r is None for r in roles):
-                logger.warning("Trial progress staff role mapping unavailable")
-                return
-            if existing is None and scheduled and any(not r.mentionable for r in roles) and not perms.mention_everyone:
-                logger.warning("Trial progress staff ping permission unavailable")
-                return
             if not guild.chunked:
                 await guild.chunk(cache=True)
             if not guild.chunked:
@@ -600,7 +723,7 @@ class TrialProgressCog(commands.Cog):
                 logger.warning("Trial progress report withheld: %s member checks failed; will retry",failures)
                 return
             headings={**PATHWAY_NAMES,"unknown":"Pending Classification"}
-            content=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+"\n"
+            content=f"## {TITLE}\n"
             if not verified_members:
                 content+="\nNo active trials.\n"
             for key,entries in sections.items():
@@ -610,33 +733,30 @@ class TrialProgressCog(commands.Cog):
             content=format_trial_report_resources(content)
             content=style_trial_kc(content,self.progress_emojis)
             content=style_progress(content,self.progress_emojis)
-            # Don't truncate member mentions or progress. Rare larger reports
-            # use a single message with text attachment rather than losing rows.
-            if len(content)>2000:
-                import io
-                mentions=" ".join(m.mention for m in verified_members)
-                header=f"## {TITLE}\n"+" ".join(r.mention for r in roles)+"\n"+mentions+f"\n\n{REPORT_COMMANDS}\n\n{footer} • Full progress attached"
-                if review_members:
-                    review_header="\n**Ready for staff review:**\n"+"\n".join(f"{m.mention} • {REVIEW_LINK}" for m in review_members)
-                    header+=review_header if len(header+review_header)<=2000 else "\n-# Individual review links in attached report"
-                if len(header)>2000:
-                    logger.warning("Trial progress report exceeds safe Discord mention limit")
-                    return
-                file=discord.File(io.BytesIO(content.encode()),filename="trial-progress.txt")
-                if existing:
-                    msg=await existing.edit(content=header,attachments=[file],allowed_mentions=discord.AllowedMentions.none())
-                else:
-                    msg=await hub.send(header,file=file,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False) if scheduled else discord.AllowedMentions.none())
+            # Preserve a single pinned report. Rich overflow avoids forcing
+            # members to download a text file for ordinary larger rosters.
+            notify=scheduled and existing is None
+            allowed=discord.AllowedMentions(users=verified_members,roles=False,everyone=False,replied_user=False) if notify else discord.AllowedMentions.none()
+            content,pages=overflow_report(content,verified_members,footer,ping_members=notify)
+            if not pages[0]:
+                pages=[[discord.Embed(description="No active trials.",color=CHAMPAGNE)]]
+            cards=pages[0]
+            view=ProgressReportView() if len(pages)>1 else None
+            if existing:
+                msg=await existing.edit(content=content,embeds=cards,
+                    attachments=[],view=view,allowed_mentions=allowed)
             else:
-                if existing:
-                    msg=await existing.edit(content=content,attachments=[],allowed_mentions=discord.AllowedMentions.none())
-                else:
-                    msg=await hub.send(content,allowed_mentions=discord.AllowedMentions(users=verified_members,roles=roles,everyone=False,replied_user=False) if scheduled else discord.AllowedMentions.none())
+                msg=await hub.send(content,embeds=cards,view=view,allowed_mentions=allowed)
             confirmed=await hub.fetch_message(msg.id)
-            if confirmed.author.id!=self.bot.user.id or footer not in confirmed.content:
+            if (confirmed.author.id!=self.bot.user.id or confirmed.content!=content
+                    or [(e.title,e.description,e.colour) for e in confirmed.embeds]!=[(e.title,e.description,e.colour) for e in cards]
+                    or confirmed.attachments or bool(confirmed.components)!=(view is not None)):
                 raise RuntimeError("Trial progress report readback mismatch")
             with closing(db()) as c,c:
                 c.execute("INSERT OR REPLACE INTO trial_progress_current VALUES (1,?)",(msg.id,))
+                c.execute("DELETE FROM trial_progress_pages")
+                if len(pages)>1:
+                    c.execute("INSERT INTO trial_progress_pages VALUES (?,?,?)",(msg.id,content,json.dumps([[e.to_dict() for e in page] for page in pages])))
                 if scheduled and not force:
                     c.execute("INSERT OR REPLACE INTO trial_progress_deliveries VALUES (?,?)",(day,msg.id))
                 if now.astimezone(ET).hour>=12:

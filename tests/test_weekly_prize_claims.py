@@ -93,6 +93,7 @@ class WinnerClaimsTests(unittest.TestCase):
             (w.BASE+"123",w.BASE+"456"))
         self.assertEqual(final.description,public.description)
         self.assertEqual(final.colour,public.colour)
+        self.assertEqual(public.colour.value,w.CHAMPAGNE)
         for private_field,public_field in zip(final.fields,public.fields):
             self.assertEqual(private_field.name,public_field.name)
             self.assertEqual(private_field.value.splitlines()[0],public_field.value.splitlines()[0])

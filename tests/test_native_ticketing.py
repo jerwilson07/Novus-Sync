@@ -33,6 +33,49 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(participant_actor_allowed("application",staff=True,owner=False,public=True,add=True))
         self.assertNotIn("Only staff can remove",PANEL_TEXT["general"][1])
 
+    def test_concise_ticket_intros_preserve_type_specific_content(self):
+        from cogs.native_ticket_cog import intro_embed
+        for kind,spec in TYPES.items():
+            with self.subTest(kind=kind):
+                answers=tuple("Example answer" for _ in spec.fields)
+                embed=intro_embed(kind,answers)
+                self.assertTrue(embed.title.startswith("NOVUS | "))
+                self.assertNotIn("What happens next",embed.description)
+                self.assertIn(spec.intro,embed.description)
+                self.assertFalse(embed.description.endswith("\n"))
+                self.assertEqual(embed.colour.value,intro_color(kind))
+                self.assertEqual("**Add Member**" in embed.description,
+                                 kind in ("support","suggestions","feedback",*RAIDS))
+                for label,_ in spec.fields:
+                    self.assertIn(label,[f.name for f in embed.fields])
+        report=intro_embed("report")
+        self.assertIn("screenshots, clips or evidence",report.description)
+        self.assertIn("Staff may invite relevant participants",report.description)
+        self.assertNotIn("**Add Member**",report.description)
+        self.assertIn("trial teaching runs",intro_embed("raid-elder").description)
+
+    def test_existing_report_refresh_is_exact_and_preserves_fields(self):
+        from types import SimpleNamespace as NS
+        from cogs.native_ticket_cog import intro_embed, updated_ticket_intro
+        embed=intro_embed("report")
+        embed.description=("Please describe the issue, including any members involved and relevant evidence.\n\n"
+            "**What happens next**\nProvide relevant details, screenshots or clips here. "
+            "Keep discussion constructive and allow reviewers time to respond.\n\n"
+            "Staff can invite relevant participants if needed. Ask staff before involving others.")
+        embed.add_field(name="Existing field",value="Preserve")
+        controls=[NS(custom_id="novus:ticket:v1:"+key) for key in ("add","remove","archive")]
+        msg=NS(author=NS(id=42),webhook_id=None,embeds=[embed],components=[NS(children=controls)])
+        revised=updated_ticket_intro(msg,"report",42,public=True)
+        self.assertEqual(revised.description,intro_embed("report").description)
+        self.assertEqual(revised.to_dict().get("fields"),embed.to_dict().get("fields"))
+        self.assertEqual(revised.colour,embed.colour)
+        self.assertIsNone(updated_ticket_intro(msg,"report",99,public=True))
+        msg.embeds=[revised]
+        self.assertIsNone(updated_ticket_intro(msg,"report",42,public=True))
+        msg.embeds=[embed]
+        msg.components=[]
+        self.assertIsNone(updated_ticket_intro(msg,"report",42,public=True))
+
     def test_options_and_branding(self):
         self.assertEqual(GENERAL_OPTIONS, ("report","support","suggestions","feedback","staff"))
         self.assertNotIn("donation", TYPES)
@@ -53,7 +96,26 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(intro_color("report"),RED)
         self.assertEqual(intro_color("raid-elder"),RED)
         self.assertEqual(intro_color("support"),CYAN)
+        self.assertEqual(intro_color("application"),0xD2AA7A)
         self.assertNotIn("volunteers",PANEL_TEXT["academy"][1])
+
+    def test_readable_ticket_topics_preserve_identity_and_legacy_compatibility(self):
+        from native_ticket_policy import native_ticket_marker, native_topic_identity, TOPIC_LABELS
+        self.assertEqual(set(TOPIC_LABELS),set(TYPES))
+        self.assertEqual(len(set(TOPIC_LABELS.values())),len(TYPES))
+        for kind,spec in TYPES.items():
+            with self.subTest(kind=kind):
+                topic=ticket_topic(kind,OWNER)
+                old=ticket_topic(kind,OWNER,readable=False)
+                self.assertEqual(parse_topic(topic,GUILD_ID,spec.category),(kind,OWNER))
+                self.assertEqual(parse_topic(old,GUILD_ID,spec.category),(kind,OWNER))
+                self.assertTrue(native_ticket_marker(topic))
+                self.assertIsNone(native_topic_identity(topic+" extra"))
+                self.assertIsNone(parse_topic(topic,0,spec.category))
+        self.assertEqual(ticket_topic("report",OWNER),f"Novus Ticket | Report an Issue | Owner: <@{OWNER}>")
+        self.assertTrue(native_ticket_marker("Novus Ticket | malformed"))
+        self.assertIsNone(native_topic_identity("Novus Ticket | malformed"))
+        self.assertEqual(ticket_topic("pvm-diary",OWNER),f"Novus Ticket | PvM Diary Application | Owner: <@{OWNER}>")
 
     def test_identity_requires_category_and_guild(self):
         topic = ticket_topic("application", OWNER)
@@ -386,6 +448,7 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
             default=public_panel_embed(name,guild,artwork)
             custom=public_panel_embed(name,guild,artwork,config)
             expected=0x654321 if name in ("raid-elder","pvm-diary") else 0x123456
+            self.assertEqual(default.colour.value,RED if name in ("raid-elder","pvm-diary") else 0xD2AA7A)
             self.assertEqual(custom.colour.value,expected)
             self.assertEqual(custom.title,default.title)
             self.assertEqual(custom.description,default.description)

@@ -46,3 +46,54 @@ class TwiceWeeklyScheduleTests(unittest.TestCase):
     def test_quiet_refresh_never_suppresses_scheduled_replacement(self):
         self.assertFalse(scheduled_replacement(True,True,None,12))
         self.assertTrue(scheduled_replacement(True,False,None,12))
+
+
+class TrialReportOverflowTests(unittest.TestCase):
+    def fixture(self, detail):
+        from cogs.trial_progress_cog import REPORT_COMMANDS
+        members=[SimpleNamespace(id=123,display_name="Actual RSN",mention="<@123>")]
+        footer=report_footer("2026-12-15")
+        content=f"## {TITLE}\n<@&789>\n\n### Raid Prep Program\n**<@123>**\n{detail}\n\n{REPORT_COMMANDS}\n\n{footer}"
+        return content,members,footer
+
+    def test_normal_overflow_renders_progress_and_preserves_links(self):
+        from cogs.trial_progress_cog import overflow_report, REVIEW_LINK
+        data=self.fixture("Progress "+("x"*2100)+"\n"+REVIEW_LINK)
+        header,pages=overflow_report(*data)
+        self.assertEqual(len(pages),1)
+        cards=pages[0]
+        self.assertEqual(len(cards),1)
+        self.assertEqual(cards[0].title,"Raid Prep Program")
+        self.assertEqual(cards[0].colour.value,0xD2AA7A)
+        self.assertIn("**Actual RSN**",cards[0].description)
+        self.assertIn(REVIEW_LINK,cards[0].description)
+        self.assertNotIn("<@123>",header)
+        self.assertNotIn("<@&789>",header)
+        self.assertNotIn("<@&789>",cards[0].description)
+        self.assertIn(data[-1],header)
+        scheduled_header,_=overflow_report(*data,ping_members=True)
+        self.assertIn("<@123>",scheduled_header)
+        self.assertNotIn("<@&789>",scheduled_header)
+
+    def test_report_without_staff_row_preserves_first_section(self):
+        from cogs.trial_progress_cog import overflow_report
+        content,members,footer=self.fixture("Progress")
+        header,pages=overflow_report(content.replace("<@&789>\n",""),members,footer)
+        self.assertEqual(pages[0][0].title,"Raid Prep Program")
+        self.assertIn("Progress",pages[0][0].description)
+        self.assertNotIn("<@&",header)
+
+    def test_large_report_paginates_without_losing_progress(self):
+        from cogs.trial_progress_cog import overflow_report
+        data=self.fixture("x"*6500)
+        header,pages=overflow_report(*data)
+        self.assertGreater(len(pages),1)
+        self.assertIn("View full progress",header)
+        self.assertNotIn("attached",header)
+        combined="".join(e.description for page in pages for e in page)
+        self.assertIn("Actual RSN",combined)
+        self.assertEqual(combined.count("x"),6500)
+        for page in pages:
+            self.assertLessEqual(len(page),10)
+            self.assertLessEqual(sum(len(e) for e in page),6000)
+            self.assertTrue(all(len(e.description)<=4096 for e in page))

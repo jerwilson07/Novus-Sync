@@ -55,7 +55,7 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message.embeds[0].description,STANDARD_INTRO)
         self.assertIn("**Home World:** 346",STANDARD_INTRO)
         self.assertIn("PvM-first, social-second",STANDARD_INTRO)
-        self.assertEqual(message.embeds[0].colour.value,CYAN)
+        self.assertEqual(message.embeds[0].colour.value,0xD2AA7A)
 
     async def test_missing_roster_does_not_create_replacement(self):
         async def history(**kwargs):

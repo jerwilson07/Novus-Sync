@@ -5,7 +5,7 @@ import uuid
 import discord
 from discord.ext import commands
 from novus_emojis import emoji_parts
-from novus_brand_palette import BLUE
+from novus_brand_palette import BLUE, CHAMPAGNE
 from novus_channels import CREATE_LFG_CHANNEL, LEGACY_ASSIGN_ROLES_CHANNEL, EVENTS_CHANNEL_ID
 from novus_roles import GUILD_ID, ROLE_IDS, STAFF_IDS
 from cogs import event_subscriptions_cog as defaults
@@ -209,6 +209,14 @@ def button_layout(parts):
             result.extend(button_layout(children))
     return result
 
+def panel_accent(parts):
+    """Normalize the native container accent from API and UI objects."""
+    for part in parts:
+        value=getattr(part,"accent_colour",None)
+        if value is not None:
+            return getattr(value,"value",value)
+    return None
+
 def panel_text(parts):
     """Read authored text independent of Discord-generated component identifiers."""
     result=[]
@@ -237,7 +245,7 @@ class NotificationPanel(discord.ui.LayoutView):
         self.member_id=member.id if private else None
         active={r.id for r in member.roles}&ALL_IDS if private else set()
         prefix=PREFIX+("private:"+uuid.uuid4().hex[:12]+":" if private else "")
-        box=discord.ui.Container(accent_colour=CYAN)
+        box=discord.ui.Container(accent_colour=CYAN if private else CHAMPAGNE)
         box.add_item(discord.ui.TextDisplay(
             "## "+("✦ My Preferences" if private else TITLE)+"\n"+
             (f"**{len(active)} of {len(ALL_IDS)} enabled**" if private else
@@ -403,11 +411,13 @@ class NotificationRoles(commands.Cog):
                 raise ValueError("Existing unified panel identity changed")
             expected=button_layout(view.children)
             if (button_layout(confirmed.components)!=expected
-                    or panel_text(confirmed.components)!=panel_text(view.children)):
+                    or panel_text(confirmed.components)!=panel_text(view.children)
+                        or panel_accent(confirmed.components)!=CHAMPAGNE):
                 await confirmed.edit(view=view,allowed_mentions=discord.AllowedMentions.none())
                 confirmed=await channel.fetch_message(confirmed.id)
                 if (not is_unified_panel(confirmed,self.bot.user.id) or button_layout(confirmed.components)!=expected
-                        or panel_text(confirmed.components)!=panel_text(view.children)):
+                        or panel_text(confirmed.components)!=panel_text(view.children)
+                        or panel_accent(confirmed.components)!=CHAMPAGNE):
                     raise ValueError("Updated notification layout readback failed")
                 log.info("Novus notification layout refined in place message=%s",confirmed.id)
         else:
@@ -415,7 +425,8 @@ class NotificationRoles(commands.Cog):
             confirmed=await channel.fetch_message(sent.id)
             if (not is_unified_panel(confirmed,self.bot.user.id) or confirmed.id<=after
                     or button_layout(confirmed.components)!=button_layout(view.children)
-                    or panel_text(confirmed.components)!=panel_text(view.children)):
+                    or panel_text(confirmed.components)!=panel_text(view.children)
+                        or panel_accent(confirmed.components)!=CHAMPAGNE):
                 raise ValueError("Unified panel readback failed; existing panels retained")
         log.info("Unified Novus notification panel verified channel=%s message=%s",channel.id,confirmed.id)
         for old in legacy:
@@ -452,13 +463,13 @@ class NotificationRoles(commands.Cog):
                 policy=await channel.fetch_message(LFG_POLICY_MESSAGE)
                 if (not policy.author.bot or policy.author.id==self.bot.user.id or policy.webhook_id
                         or len(policy.embeds)!=1 or policy.components
-                        or policy.embeds[0].title!="NOVUS | Split Policy"
+                        or policy.embeds[0].title not in ("NOVUS | Split Policy","✦ NOVUS | Split Policy")
                         or policy.embeds[0].description!=LFG_POLICY_COPY):
                     raise ValueError("Revised split policy not verified")
                 lfg=[]
                 async for msg in channel.history(limit=100):
                     if (msg.id<policy.id and msg.author.id==policy.author.id and not msg.webhook_id
-                            and len(msg.embeds)==1 and msg.embeds[0].title=="NOVUS | Looking for Group"
+                            and len(msg.embeds)==1 and msg.embeds[0].title in ("NOVUS | Looking for Group","✦ NOVUS | Looking for Group")
                             and set(nested_ids(msg.components))=={"create_raid","create_boss"}):
                         lfg.append(msg)
                 if len(lfg)!=1:

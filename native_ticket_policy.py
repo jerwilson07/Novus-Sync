@@ -8,7 +8,7 @@ import re
 import unicodedata
 
 from novus_emojis import EMOJIS
-from novus_brand_palette import DIARY_RED
+from novus_brand_palette import DIARY_RED, CHAMPAGNE
 from novus_channels import RAID_GUIDE_CHANNELS
 from novus_channels import JOIN_CHANNEL, SUPPORT_CHANNEL, LEGACY_ACADEMY_CHANNEL, GENERAL_CATEGORY, DIARY_CATEGORY, ELDER_CATEGORY, ACADEMY_CATEGORY, TRANSCRIPT_CHANNEL
 from novus_roles import ROLE_IDS, STAFF_IDS, GUILD_ID, APPLICATION_CATEGORY_ID, NOVUS_ACCENT
@@ -118,13 +118,13 @@ TYPES = {
         "Competition prize claim.", "Staff will coordinate your reward delivery.", EMOJIS["pb1"]),
     "report": TicketType("Report an Issue", GENERAL_CATEGORY, SUPPORT_CHANNEL,
         "Report member conduct or server issues.",
-        "Please describe the issue, including any members involved and relevant evidence.", "‼️"),
+        "Describe the issue, identify any members involved and provide relevant screenshots, clips or evidence.", "‼️"),
     "support": TicketType("Request Help", GENERAL_CATEGORY, SUPPORT_CHANNEL,
-        "General questions or assistance.", "Please describe what you need assistance with.", "✉️"),
+        "General questions or assistance.", "Describe what you need help with and include any relevant details or screenshots.", "✉️"),
     "suggestions": TicketType("Suggestion", GENERAL_CATEGORY, SUPPORT_CHANNEL,
-        "Ideas to improve Novus.", "Tell us your suggestion and how it could improve Novus.", "💌"),
+        "Ideas to improve Novus.", "Share your suggestion and how it could improve Novus.", "💌"),
     "feedback": TicketType("Feedback", GENERAL_CATEGORY, SUPPORT_CHANNEL,
-        "Share your thoughts about the clan.", "Share your feedback with our staff team.", "💬"),
+        "Share your thoughts about the clan.", "Share your feedback with staff, including any relevant context.", "💬"),
     "staff": TicketType("Become Staff", GENERAL_CATEGORY, SUPPORT_CHANNEL,
         "Apply to join the Novus staff team.", "Your staff application has been submitted for review.",
         "⚕️", fields=STAFF_FIELDS),
@@ -151,26 +151,61 @@ PANEL_TEXT = {
 }
 CONTROLS = ("Add Member", "Remove Member", "Transcript & Delete")
 TOPIC_RE = re.compile(r"novus-native-ticket:v1:([a-z0-9-]+):([1-9][0-9]{16,19})")
+# Stable display identities, separate from changeable ticket-card wording.
+TOPIC_LABELS = {
+    "winnings": "Competition Rewards", "report": "Report an Issue",
+    "support": "Request Help", "suggestions": "Suggestion", "feedback": "Feedback",
+    "staff": "Become Staff", "application": "Membership Application",
+    "pvm-diary": "PvM Diary Application", "raid-elder": "Raid Elder Application",
+    "cox": "Raid Academy: Chambers of Xeric",
+    "cmcox": "Raid Academy: Chambers of Xeric Challenge Mode",
+    "tob": "Raid Academy: Theatre of Blood",
+    "hmt": "Raid Academy: Theatre of Blood Hard Mode",
+    "toa": "Raid Academy: Tombs of Amascut",
+    "tfa": "Raid Academy: The Fractured Archive",
+}
+TOPIC_KINDS = {label:kind for kind,label in TOPIC_LABELS.items()}
+READABLE_TOPIC_RE = re.compile(r"Novus Ticket \| ([^|\n]+) \| Owner: <@([1-9][0-9]{16,19})>")
 
-def ticket_topic(kind, owner_id):
+def native_ticket_marker(topic):
+    # Recognize malformed native prefixes too, so they fail closed rather
+    # than accidentally invoking the legacy MEE6 authorization path.
+    return (topic or "").startswith(("novus-native-ticket:", "Novus Ticket |"))
+
+def native_topic_identity(topic):
+    match = TOPIC_RE.fullmatch(topic or "")
+    if match:
+        kind, owner = match.groups()
+    else:
+        match = READABLE_TOPIC_RE.fullmatch(topic or "")
+        if not match:
+            return None
+        label, owner = match.groups()
+        kind = TOPIC_KINDS.get(label)
+    return (kind,int(owner)) if kind in TYPES else None
+
+def ticket_topic(kind, owner_id, *, readable=True):
     if kind not in TYPES or type(owner_id) is not int:
         raise ValueError("Invalid ticket identity")
-    result = f"novus-native-ticket:v1:{kind}:{owner_id}"
-    if not TOPIC_RE.fullmatch(result):
+    legacy = f"novus-native-ticket:v1:{kind}:{owner_id}"
+    if not TOPIC_RE.fullmatch(legacy):
         raise ValueError("Invalid owner ID")
-    return result
+    # Apex's compatible topic reader is now deployed.
+    if not readable:
+        return legacy
+    return f"Novus Ticket | {TOPIC_LABELS[kind]} | Owner: <@{owner_id}>"
 
 def parse_topic(topic, guild_id, category_id):
     """Only recognize native markers in the canonical guild/category.
     A topic alone is not authorization: runtime must verify persisted ownership.
     """
-    match = TOPIC_RE.fullmatch(topic or "")
-    if guild_id != GUILD_ID or not match:
+    identity = native_topic_identity(topic)
+    if guild_id != GUILD_ID or not identity:
         return None
-    kind, owner = match.groups()
-    if kind not in TYPES or TYPES[kind].category != category_id:
+    kind, owner = identity
+    if TYPES[kind].category != category_id:
         return None
-    return kind, int(owner)
+    return kind, owner
 
 def primary_ticket_name(linked_rsn, nickname, username):
     """Use the linked main RSN first, then the first valid nickname segment."""
@@ -208,7 +243,7 @@ def validate_answers(kind, answers):
 
 
 def intro_color(kind):
-    return RED if kind in ("report","raid-elder") else CYAN
+    return RED if kind in ("report","raid-elder") else CHAMPAGNE if kind=="application" else CYAN
 
 def panel_options(panel):
     if panel=="general":

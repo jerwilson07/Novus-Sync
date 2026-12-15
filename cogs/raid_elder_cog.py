@@ -11,6 +11,7 @@ from discord.ext import commands, tasks
 from cogs.ticket_access_cog import GUILD_ID, is_staff, reminder_db
 from cogs.ticket_introduction import RAID_ELDER, metadata, opening
 from novus_roles import ROLE_IDS
+from native_ticket_policy import native_ticket_marker, native_topic_identity
 from novus_logging import check, STATUS_X, STATUS_WARNING, notice, start_logged_task, _dismiss_private
 
 logger = logging.getLogger("WOMBot")
@@ -163,7 +164,7 @@ def eligible(channel):
 async def owner(channel,bot=None):
     if not eligible(channel):
         return None
-    if (channel.topic or "").startswith("novus-native-ticket:"):
+    if native_ticket_marker(channel.topic):
         adapter=bot.get_cog("NativeTicketCog") if bot else None
         return await adapter.verified_owner(channel,"raid-elder") if adapter else None
     data=metadata(channel.topic)
@@ -232,7 +233,8 @@ def staff(i):
     if not eligible(i.channel) or not isinstance(i.user,discord.Member):
         return False
     # Existing Raid Elders can evaluate other applicants in native Elder tickets.
-    if not (i.channel.topic or "").startswith("novus-native-ticket:v1:raid-elder:"):
+    identity=native_topic_identity(i.channel.topic)
+    if not identity or identity[0]!="raid-elder":
         return False
     if not any(role.id==ROLE_IDS["raid elder"] for role in i.user.roles):
         return False
@@ -495,7 +497,7 @@ class Confirm(discord.ui.View):
             applicant=await owner(i.channel,self.cog.bot)
             if not r or r["decision"] or r["attempt"]!=self.attempt or r["ratings"]!=self.values or not applicant or applicant.id!=r["applicant"]:
                 return await deny(i,"Evaluation changed or ticket closed. Resume and review again.")
-            native=(i.channel.topic or "").startswith("novus-native-ticket:")
+            native=native_ticket_marker(i.channel.topic)
             test=is_staff(applicant) or native
             if native:
                 adapter=self.cog.bot.get_cog("NativeTicketCog")
@@ -590,7 +592,7 @@ class ElderCog(commands.Cog):
             return
         score=tally(raid,r["ratings"])
         d=r["details"]
-        if (channel.topic or "").startswith("novus-native-ticket:") and d.get("test") is not True:
+        if native_ticket_marker(channel.topic) and d.get("test") is not True:
             adapter=self.bot.get_cog("NativeTicketCog")
             verified=await adapter.production_ticket_owner(channel,"raid-elder") if adapter else None
             reviewer=await channel.guild.fetch_member(d["evaluator"])
@@ -657,7 +659,7 @@ class ElderCog(commands.Cog):
                 if message:
                     logger.info("Raid Elder application detected but ticket opener not verified channel=%s",channel.id)
                 return
-            if (channel.topic or "").startswith("novus-native-ticket:"):
+            if native_ticket_marker(channel.topic):
                 adapter=self.bot.get_cog("NativeTicketCog")
                 verified,answers=await adapter.verified_form(channel,"raid-elder") if adapter else (None,None)
                 if not verified or verified.id!=applicant.id or not answers:

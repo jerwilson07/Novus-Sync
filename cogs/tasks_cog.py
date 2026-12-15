@@ -6408,8 +6408,8 @@ class TasksCog(commands.Cog):
             )
 
             embed.description = (
-                f"Checked **{active_links_checked}** active Novus members | "
-                f"**{len(group_data.get('memberships', []))}** WOM clan accounts"
+                f"**Active Novus members checked:** {active_links_checked:,}\n"
+                f"**WOM clan accounts:** {len(group_data.get('memberships', [])):,}"
             )
 
             embed.set_footer(text="Novus Sync - Staff Sync")
@@ -6604,7 +6604,9 @@ class TasksCog(commands.Cog):
                 embed.add_field(
                     name="Users Removed",
                     value=(
-                        f"{removed_users_count} linked user(s) were no longer in the Discord server."
+                        f"**{removed_users_count}** linked "
+                        + ("user is" if removed_users_count == 1 else "users are")
+                        + " no longer in the Discord server."
                     ),
                     inline=False
                 )

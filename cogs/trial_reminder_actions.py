@@ -4,6 +4,8 @@ import logging
 import re
 
 import discord
+from novus_brand_palette import CHAMPAGNE
+from trial_ticket_topic import trial_ticket_identity, trial_ticket_topic
 
 from novus_roles import GUILD_ID, STAFF_IDS, APPLICATION_CATEGORY_ID
 from trial_policy import TRIAL_HUB_URL, REQUIRED_VOUCHES, RAIDS, EXTRAS, STANDARD_RAID_KC, ALTERNATE_RAID_KC, kc_qualification
@@ -170,8 +172,8 @@ async def open_ticket(cog, interaction, kind):
             category = await guild.fetch_channel(category_id)
             if not isinstance(category, discord.CategoryChannel):
                 raise RuntimeError("Ticket category unavailable")
-            marker = (f"novus-raidtrial-review:{member.id}:{current['episode_id']}" if kind == "application"
-                      else f"novus-trial-support:{member.id}:{current['episode_id']}")
+            identity = (kind, member.id, current["episode_id"])
+            marker = trial_ticket_topic(*identity)
             candidates = []
             for ch in await guild.fetch_channels():
                 if not isinstance(ch, discord.TextChannel) or ch.category_id != category_id:
@@ -180,12 +182,12 @@ async def open_ticket(cog, interaction, kind):
                 if row and row[0] == member.id and app.final_approval(ch.id, row[2]):
                     continue
                 info = metadata(ch.topic)
-                native_owner = re.fullmatch(r"novus-(?:raidtrial-review|trial-support):(\d+):(\d+)", ch.topic or "")
-                if native_owner and int(native_owner[1]) == member.id:
+                native_owner = trial_ticket_identity(ch.topic)
+                if native_owner and native_owner[0]==kind and native_owner[1]==member.id:
                     # Do not reuse approved applications or support tickets from an older episode.
                     if kind == "application" and row and app.final_approval(ch.id, row[2]):
                         continue
-                    if ch.topic == marker or (kind == "application" and row and row[0] == member.id):
+                    if native_owner == identity or (kind == "application" and row and row[0] == member.id):
                         candidates.append(ch)
                     continue
                 if row and row[0] == member.id and not app.final_approval(ch.id, row[2]):
@@ -221,6 +223,12 @@ async def open_ticket(cog, interaction, kind):
                 channel = await guild.fetch_channel(channel.id)
                 if not private_ticket(channel, member):
                     raise RuntimeError("New ticket privacy verification failed")
+            # Update a matching private current-episode legacy topic on reuse.
+            if trial_ticket_identity(channel.topic)==identity and channel.topic!=marker:
+                await channel.edit(topic=marker,reason="Readable trial ticket topic")
+                channel=await guild.fetch_channel(channel.id)
+                if channel.topic!=marker or not private_ticket(channel,member):
+                    raise RuntimeError("Trial ticket topic readback failed")
             # Recover context if a prior click created a channel but did not finish.
             context_marker = f"Novus Sync - Trial Ticket | {current['episode_id']} | {kind}"
             existing = False
@@ -230,8 +238,9 @@ async def open_ticket(cog, interaction, kind):
                     break
             if not existing:
                 card = interaction.message.embeds[0].copy()
-                card.title = "✦ Novus Trial | " + ("Membership Application" if kind == "application" else "Support Request")
+                card.title = "Novus Trial | " + ("Membership Application" if kind == "application" else "Support Request")
                 card.description = ("Requested full membership review." if kind == "application" else "Requested an extension or pathway review. Please explain what you would like changed.")
+                card.colour=discord.Colour(CHAMPAGNE)
                 card.set_footer(text=context_marker)
                 roles = [guild.get_role(rid) for rid in STAFF_IDS]
                 roles = [role for role in roles if role is not None]

@@ -128,6 +128,11 @@ class TicketStore:
             return [TicketRecord(*row) for row in db.execute(
                 "SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE owner_id=? AND state='open' AND channel_id IS NOT NULL",(owner_id,)).fetchall()]
 
+    def open_records(self):
+        with self.transaction() as db:
+            return [TicketRecord(*row) for row in db.execute(
+                "SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE state='open' AND channel_id IS NOT NULL ORDER BY number").fetchall()]
+
     def by_channel(self, channel_id):
         with self.transaction() as db:
             row = db.execute("SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE channel_id=?", (channel_id,)).fetchone()

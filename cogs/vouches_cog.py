@@ -293,7 +293,9 @@ class VouchesCog(commands.Cog):
             category=guild.get_channel(APPLICATION_CATEGORY_ID)
             if not cog or not isinstance(category,discord.CategoryChannel) or category.id!=1560643746188632205:
                 raise RuntimeError("Application service/category unavailable")
-            marker=f"novus-raidtrial-review:{member.id}:{evidence['episode_id']}"
+            from trial_ticket_topic import trial_ticket_identity, trial_ticket_topic
+            identity=("application",member.id,evidence["episode_id"])
+            marker=trial_ticket_topic(*identity)
             def private(ch):
                 if ch.permissions_for(guild.default_role).view_channel:return False
                 if not ch.permissions_for(member).view_channel or not ch.permissions_for(member).send_messages:return False
@@ -307,7 +309,7 @@ class VouchesCog(commands.Cog):
             channel=None
             for ch in category.text_channels:
                 row=app.get_report(ch.id)
-                if ch.topic==marker or (row and row[0]==member.id and not app.final_approval(ch.id,row[2]) and private(ch)):
+                if trial_ticket_identity(ch.topic)==identity or (row and row[0]==member.id and not app.final_approval(ch.id,row[2]) and private(ch)):
                     if not private(ch):raise RuntimeError("Existing review permissions unsafe")
                     if channel and channel.id!=ch.id:raise RuntimeError("Multiple active application tickets")
                     channel=ch
@@ -322,6 +324,11 @@ class VouchesCog(commands.Cog):
                 channel=await guild.create_text_channel(f"{name[:70]}-application",category=category,topic=marker,overwrites=overwrites,reason="Completed trial application review")
                 channel=await self.bot.fetch_channel(channel.id)
                 if not private(channel):raise RuntimeError("New application permissions unsafe")
+            if trial_ticket_identity(channel.topic)==identity and channel.topic!=marker:
+                await channel.edit(topic=marker,reason="Readable trial ticket topic")
+                channel=await guild.fetch_channel(channel.id)
+                if channel.topic!=marker or not private(channel):
+                    raise RuntimeError("Trial ticket topic readback failed")
             await cog.publish(channel)
             row=app.get_report(channel.id)
             if not row or row[0]!=member.id:raise RuntimeError("Eligibility report not published")

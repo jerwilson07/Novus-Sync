@@ -32,6 +32,17 @@ class UnifiedPanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(private.total_children_count,40)
         self.assertEqual(sum(isinstance(x,discord.ui.Button) and x.style==discord.ButtonStyle.success for x in private.walk_children()),1)
 
+    async def test_unified_panel_accents(self):
+        from types import SimpleNamespace
+        from cogs.notification_roles_cog import NotificationPanel, panel_accent, CHAMPAGNE
+        guild=SimpleNamespace(get_emoji=lambda eid:None,emojis=[])
+        public=NotificationPanel(None,guild)
+        private=NotificationPanel(None,guild,member=SimpleNamespace(id=123,roles=[]))
+        self.assertEqual(panel_accent(public.children),CHAMPAGNE)
+        self.assertEqual(panel_accent(private.children),CYAN)
+        self.assertEqual(panel_accent([SimpleNamespace(accent_colour=CYAN)]),CYAN)
+        self.assertIsNone(panel_accent([]))
+
     async def test_readback_identity(self):
         from types import SimpleNamespace
         from cogs.notification_roles_cog import NotificationPanel, is_unified_panel
