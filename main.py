@@ -1379,6 +1379,8 @@ class WOMBot(
             "ticket",
             "rsn",
             "approve",
+            "warn",
+            "strike",
         }
         # Panel publication and branding are maintained through deployment.
         # Keep the private Dink pilot's independent registration intact.
