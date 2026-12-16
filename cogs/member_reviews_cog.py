@@ -575,10 +575,9 @@ async def migrate_legacy_thread(store,chat,source):
 def conduct_alert(timestamp=None,marker=None):
     embed=discord.Embed(title="NOVUS | Conduct Record Updated",color=CHAMPAGNE,
                         description="A new disciplinary report has been recorded.",timestamp=timestamp)
-    footer="Restricted to Moderator and above"
+    # Only a temporary recovery marker; successful alerts retain the timestamp alone.
     if marker:
-        footer+=f" • {marker}"
-    embed.set_footer(text=footer)
+        embed.set_footer(text=marker)
     return embed
 
 
@@ -591,7 +590,7 @@ async def sanitize_review_alerts(store,chat):
     for row in store.archive_rows():
         if not row["alert_id"]:
             continue
-        key=f"conduct_alert_v3:{row['alert_id']}"
+        key=f"conduct_alert_v4:{row['alert_id']}"
         if store.legacy_status(key):
             continue
         try:
@@ -1479,10 +1478,11 @@ class MemberReviews(commands.Cog):
                 if msg.author.id!=self.bot.user.id:
                     continue
                 if any((e.footer.text or "")==f"Case {row['case_id']}" or
+                       (e.footer.text or "")==marker or
                        (e.footer.text or "").endswith(" • "+marker) for e in msg.embeds):
                     self.store.notified(row["case_id"],msg.id)
                     await msg.edit(embed=conduct_alert(msg.created_at),allowed_mentions=NONE)
-                    self.store.legacy_status(f"conduct_alert_v3:{msg.id}","1")
+                    self.store.legacy_status(f"conduct_alert_v4:{msg.id}","1")
                     return True
             # Temporary opaque recovery marker is removed immediately after durable recording.
             msg=await chat.send(embed=conduct_alert(discord.utils.utcnow(),marker),allowed_mentions=NONE,
@@ -1490,7 +1490,7 @@ class MemberReviews(commands.Cog):
             self.store.notified(row["case_id"],msg.id)
             try:
                 await msg.edit(embed=conduct_alert(msg.created_at),allowed_mentions=NONE)
-                self.store.legacy_status(f"conduct_alert_v3:{msg.id}","1")
+                self.store.legacy_status(f"conduct_alert_v4:{msg.id}","1")
             except discord.HTTPException:
                 log.warning("Conduct notification cosmetic cleanup pending")
             return True

@@ -220,7 +220,8 @@ class ConductVisualTests(unittest.TestCase):
         from cogs.member_reviews_cog import conduct_alert
         e=conduct_alert()
         self.assertEqual(e.title,"NOVUS | Conduct Record Updated")
-        self.assertEqual(e.footer.text,"Restricted to Moderator and above")
+        self.assertIsNone(e.footer.text)
+        self.assertEqual(conduct_alert(marker="Ref test").footer.text,"Ref test")
         self.assertIsNone(e.author.name)
 
     def test_historical_card_retains_source_text(self):
