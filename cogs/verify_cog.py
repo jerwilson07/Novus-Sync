@@ -680,7 +680,7 @@ class VerifyCog(commands.Cog):
         message += delivery
         await notice(interaction, True, message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-    async def approve_member(self, guild, actor, member, *, pathway=None):
+    async def approve_member(self, guild, actor, member, *, pathway=None, pathway_verified=False):
         """Shared role transition for /approve and ticket approval."""
         staff_ids = set(NOVUS_COMMAND_ROLE_IDS) | {1532829195657285843}
         if guild.id != NOVUS_GUILD_ID or not any(r.id in staff_ids for r in actor.roles):
@@ -719,7 +719,7 @@ class VerifyCog(commands.Cog):
                 projection = await provider(member.id, graduation_episode)
                 if projection["trial_points"] < projection["required_trial_points"]:
                     raise ValueError("Trial member has not earned 300 eligible CP.")
-                if not pathway:
+                if not pathway or pathway_verified is not True:
                     raise ValueError("Verified trial pathway completion is required.")
             add = []
             if not already:
