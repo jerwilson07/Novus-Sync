@@ -17,6 +17,8 @@ class ApprovalJournalTests(unittest.TestCase):
         self.mock=patch.object(app,"db",lambda:sqlite3.connect(self.path))
         self.mock.start()
         self.addCleanup(self.mock.stop)
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE bot_stats (key TEXT PRIMARY KEY,value TEXT)")
         app.initialize()
 
     def authorize(self,reviewer=40,episode=5,required={1,2,3}):
