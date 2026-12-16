@@ -90,6 +90,7 @@ def build_rows(guild,group,primary,alts,stamp,tasks,path):
     return rows,missing
 
 PROFILE_PATH="/contributions/vecs-profile-preview"
+COUNCIL_PATH="/contributions/council-rank-preview"
 
 def vecs_profile_document(env,guild,group,primary,rows,stamp):
     # The user authorized Vecs only. Require the configured Dink tester to
@@ -97,13 +98,22 @@ def vecs_profile_document(env,guild,group,primary,rows,stamp):
     actor=env.get("DINK_PILOT_USER_ID","")
     if not re.fullmatch(r"[0-9]{17,20}",actor) or env.get("DINK_PILOT_RSN","").strip().casefold()!="vecs":
         raise ValueError("Explicit Vecs test identity required")
-    did=int(actor)
+    return personal_profile_document(guild,group,primary,rows,stamp,int(actor),expected_name="vecs")
+
+def council_member(guild,did):
+    member=guild.get_member(did)
+    return member is not None and not member.bot and bool({r.id for r in member.roles}&{ROLE_IDS["founder"],ROLE_IDS["council"]})
+
+def personal_profile_document(guild,group,primary,rows,stamp,did,*,expected_name=None):
     linked=[wid for owner,_,wid in primary if owner==did]
     if len(linked)!=1 or type(linked[0]) is not int or linked[0]<=0:
         raise ValueError("Unique linked primary required")
     wid=linked[0]
     profiles=[p["player"] for p in group["memberships"] if p["player"]["id"]==wid]
-    if len(profiles)!=1 or profiles[0]["username"].strip().casefold()!="vecs":
+    if len(profiles)!=1:
+        raise ValueError("Current WOM identity mismatch")
+    name=profiles[0]["username"].strip().casefold()
+    if expected_name is not None and name!=expected_name:
         raise ValueError("Current WOM identity mismatch")
     matches=[r for r in rows if r["discord_id"]==did]
     if len(matches)!=1 or matches[0]["membership"]!="member":
@@ -119,7 +129,7 @@ def vecs_profile_document(env,guild,group,primary,rows,stamp):
         raise ValueError("Verified exclusive membership required")
     skills=[n for n in ("challenger","vanguard","paragon","master","grandmaster") if ROLE_IDS[n] in roles]
     return {"schema_version":2,"guild_id":GUILD_ID,"group_id":GROUP_ID,"generated_at":stamp,"complete":True,
-            "roster":[{"wom_id":wid,"rsn":"vecs"}],"external_trial_accounts":[],
+            "roster":[{"wom_id":wid,"rsn":name}],"external_trial_accounts":[],
             "links":[{"wom_id":wid,"discord_id":did,"primary":True}],
             "active_discord_ids":[did],"trial_discord_ids":[],"ineligible_wom_ids":[],
             "rank_evidence":[{"discord_id":did,"current_rank":row["rank"],"completed_months":row["completed_months"],
@@ -156,9 +166,9 @@ def provider_update_time(raw):
         raise ValueError("Invalid provider update time")
     return updated,"offset_verified"
 
-def cp_evidence(summary,collection,tasks):
+def cp_evidence(summary,collection,tasks,*,expected_name="Vecs"):
     from cogs.runeprofile_cog import parse_tasks
-    if not isinstance(summary,dict) or str(summary.get("username","")).casefold()!="vecs":
+    if not isinstance(summary,dict) or str(summary.get("username","")).strip().casefold()!=expected_name.casefold():
         raise ValueError("RuneProfile identity mismatch")
     updated,timestamp_kind=provider_update_time(summary.get("updatedAt"))
     if not isinstance(collection,dict) or not isinstance(collection.get("tabs"),list) or not collection["tabs"]:
@@ -191,23 +201,23 @@ def cp_evidence(summary,collection,tasks):
     completed=sorted({t["name"].casefold() for t in tasks["data"] if isinstance(t,dict)
         and t.get("completed") is True and t.get("exempt") is False and isinstance(t.get("name"),str)
         and t["name"].casefold() in CP_TASK_NAMES})
-    return {"username":"Vecs","updated_at":updated.isoformat(),"timestamp_kind":timestamp_kind,
+    return {"username":expected_name,"updated_at":updated.isoformat(),"timestamp_kind":timestamp_kind,
             "observed_at":dt.datetime.now(dt.timezone.utc).isoformat(),"diagnostic_only":True,"collection_obtained":expected,
             "items":[{"id":i,"name":n} for i,n in sorted(found.items())],
             "ca_tier":tier,"ca_points":points,"completed_tasks":completed}
 
-async def vecs_achievement_document(bot):
+async def vecs_achievement_document(bot,rsn="Vecs"):
     cog=bot.get_cog("RuneProfileCog")
     if cog is None:
         raise ValueError("RuneProfile unavailable")
     results=[]
     for suffix in ("","/collection-log","/combat-achievements/tasks"):
-        data,status=await cog.audit_request("Vecs",suffix)
+        data,status=await cog.audit_request(rsn,suffix)
         if status!=200:
             __import__("logging").getLogger(__name__).warning("Vecs RuneProfile endpoint unavailable endpoint=%s status=%s",suffix or "summary",status)
             raise ValueError("RuneProfile evidence unavailable")
         results.append(data)
-    return cp_evidence(*results)
+    return cp_evidence(*results,expected_name=rsn)
 
 def attach_cohort(bot,app,env):
     if env.get("CP_COHORT_PILOT_ENABLED")!="true":
@@ -246,6 +256,21 @@ def attach_cohort(bot,app,env):
                 rows,missing=build_rows(guild,group,primary,alts,stamp,tasks,path)
                 if len(rows)>1000 or not 0<=int(time.time())-stamp<=30:
                     raise ValueError("Cohort out of bounds")
+                if request.path==COUNCIL_PATH:
+                    raw=request.headers.get("X-Novus-Council-User","")
+                    if not re.fullmatch(r"[0-9]{17,20}",raw) or not council_member(guild,int(raw)):
+                        return web.Response(status=404,headers=headers)
+                    did=int(raw)
+                    document=personal_profile_document(guild,group,primary,rows,stamp,did)
+                    name=document["roster"][0]["rsn"]
+                    evidence=None
+                    try:
+                        evidence=await asyncio.wait_for(vecs_achievement_document(bot,name),timeout=15)
+                    except Exception:
+                        pass
+                    if not council_member(guild,did) or did not in eligibility(guild) or read_links(path,GUILD_ID)!=(primary,alts):
+                        return web.Response(status=404,headers=headers)
+                    return web.json_response({"nonce":nonce,"snapshot":document,"evidence":evidence},headers=headers)
                 if request.path in (PROFILE_PATH,ACHIEVEMENT_PATH):
                     document=vecs_profile_document(env,guild,group,primary,rows,stamp)
                     if request.path==ACHIEVEMENT_PATH:
@@ -266,3 +291,6 @@ def attach_cohort(bot,app,env):
     if env.get("CP_VECS_PROFILE_PILOT_ENABLED")=="true":
         app.router.add_get(PROFILE_PATH,serve,allow_head=False)
         app.router.add_get(ACHIEVEMENT_PATH,serve,allow_head=False)
+
+    if env.get("CP_COUNCIL_RANK_PILOT_ENABLED")=="true":
+        app.router.add_get(COUNCIL_PATH,serve,allow_head=False)
