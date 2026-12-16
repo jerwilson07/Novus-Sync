@@ -244,6 +244,7 @@ class OSRSNewsRelay(commands.Cog):
         await self.move_dec9_to_standalone(dest)
         await self.title_dec9(dest)
         await self.clean_thread_notices(dest)
+        await self.consolidate_dec16(dest)
         ready = incoming == SOURCES and direct == set()
         if ready:
             await self.manual_dec9(dest, roles, now)
@@ -349,6 +350,77 @@ class OSRSNewsRelay(commands.Cog):
         self.db.commit()
         self.setting("backfill_20261209", "done")
         log.info("OSRS news relay manual backfill posted: destination=%s message=%s", DEST, post.id)
+
+    async def consolidate_dec16(self, dest):
+        """One-time safe repair of duplicate bot-created December 16 link posts.
+
+        Preserve the old thread and all source messages. Never delete a channel,
+        thread or member message. Do not touch cards with unverified provenance.
+        """
+        if self.get_setting("dec16_changelog_consolidated_v1"):
+            return
+        title = "Changelog | December 16th"
+        parents = [m async for m in dest.history(limit=150)
+                   if m.author.id == self.bot.user.id and m.content.strip() == title]
+        if len(parents) < 2:
+            return
+        parents.sort(key=lambda m: m.id)
+        verified = []
+        for parent in parents:
+            saved = self.get_setting(f"standalone_changelog:{parent.id}")
+            if not saved or not saved.isdigit():
+                log.warning("OSRS news relay Dec16 repair: unverified parent; no cleanup")
+                return
+            thread = await self.bot.fetch_channel(int(saved))
+            if not isinstance(thread, discord.Thread) or thread.parent_id != dest.id or thread.name != title:
+                return
+            link = f"https://discord.com/channels/{dest.guild.id}/{thread.id}"
+            urls = [getattr(b, "url", None) for row in parent.components
+                    for b in getattr(row, "children", ())]
+            if urls != [link] or parent.attachments or parent.embeds:
+                return
+            messages = [m async for m in thread.history(limit=201, oldest_first=True)]
+            if not messages or len(messages) >= 201 or any(
+                m.author.id != self.bot.user.id or m.attachments or m.components or
+                any(e.type != "rich" or e.image or e.thumbnail or e.video for e in m.embeds)
+                for m in messages):
+                log.warning("OSRS news relay Dec16 repair: thread contains discussion or unsupported media; manual review required")
+                return
+            verified.append((parent, thread, messages))
+        primary, target, original = verified[0]
+        def signature(message):
+            # All accepted messages are bot-generated text/rich text embeds.
+            return (message.content or "", tuple(
+                (e.title, e.description, e.url, e.colour.value if e.colour else None,
+                 tuple((f.name, f.value, f.inline) for f in e.fields),
+                 e.footer.text, e.author.name) for e in message.embeds))
+        if target.archived:
+            await target.edit(archived=False)
+        existing = {signature(m) for m in original}
+        for parent, thread, messages in verified[1:]:
+            for message in messages:
+                sig = signature(message)
+                if sig in existing:
+                    continue
+                await target.send(content=message.content or None,
+                                  embeds=[discord.Embed.from_dict(e.to_dict()) for e in message.embeds],
+                                  allowed_mentions=discord.AllowedMentions.none())
+                existing.add(sig)
+        readback = {signature(m) async for m in target.history(limit=201)}
+        if not all(signature(m) in readback for _, _, messages in verified for m in messages):
+            log.warning("OSRS news relay Dec16 repair: readback incomplete; no cleanup")
+            return
+        # Point future source updates to the retained parent before removing
+        # redundant bot-owned link messages. Old threads remain intact.
+        for parent, thread, _ in verified[1:]:
+            self.db.execute("UPDATE relayed SET post_id=? WHERE post_id=?", (primary.id, parent.id))
+            self.db.commit()
+            await parent.delete()
+            log.info("OSRS news relay Dec16 duplicate link removed: parent=%s retained=%s preserved_thread=%s",
+                     parent.id, primary.id, thread.id)
+        self.setting("dec16_changelog_consolidated_v1", "done")
+        log.info("OSRS news relay Dec16 changelog consolidation verified: parent=%s thread=%s",
+                 primary.id, target.id)
 
     async def changelog_thread(self, dest, parent, name):
         key = f"standalone_changelog:{parent.id}"
