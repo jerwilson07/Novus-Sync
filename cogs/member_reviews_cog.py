@@ -1929,6 +1929,13 @@ class MemberReviews(commands.Cog):
             return
         action=entry.action.name
         labels={"ban":"Member banned","unban":"Member unbanned","kick":"Member kicked","role_create":"Role created","role_update":"Role updated","role_delete":"Role deleted","channel_create":"Channel created","channel_update":"Channel updated","channel_delete":"Channel deleted","overwrite_create":"Channel permissions created","overwrite_update":"Channel permissions updated","overwrite_delete":"Channel permissions removed","guild_update":"Server updated"}
+        if action=="member_update":
+            before=entry.before
+            after=entry.after
+            if hasattr(after,"timed_out_until"):
+                labels[action]="Member timed out" if after.timed_out_until else "Member timeout removed"
+            elif hasattr(after,"nick"):
+                labels[action]="Nickname changed"
         if action not in labels:
             return
         try:
@@ -1940,6 +1947,16 @@ class MemberReviews(commands.Cog):
             target_label=getattr(target,"mention",None) or str(target)
             colour=discord.Colour.red() if action in {"ban","kick"} or action.endswith("delete") else discord.Colour.green() if action=="unban" or action.endswith("create") else discord.Colour.orange()
             embed=discord.Embed(description=f"**{labels[action]}: {target_label}**\nBy {entry.user.mention}",colour=colour,timestamp=entry.created_at)
+            changes=[]
+            for key,value in entry.after:
+                if key in {"permissions","allow","deny"} and isinstance(value,discord.Permissions):
+                    previous=getattr(entry.before,key,discord.Permissions.none())
+                    if isinstance(previous,discord.Permissions):
+                        changes.extend(f"{key}: {name} {'enabled' if enabled else 'disabled'}" for name,enabled in value if getattr(previous,name,None)!=enabled)
+                elif key in {"name","nick","timed_out_until","slowmode_delay","nsfw","topic"}:
+                    changes.append(f"{key}: {getattr(entry.before,key,None)} → {value}")
+            if changes:
+                embed.add_field(name="Changes",value="\n".join(changes)[:1024],inline=False)
             if entry.reason:
                 embed.add_field(name="Reason",value=entry.reason[:1024],inline=False)
             embed.set_author(name=str(entry.user),icon_url=entry.user.display_avatar.url)
