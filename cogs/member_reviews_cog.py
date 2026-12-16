@@ -1894,6 +1894,15 @@ class MemberReviews(commands.Cog):
         except Exception:
             log.exception("Native audit deletion delivery failed")
 
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self,payload):
+        if payload.guild_id!=GUILD_ID:
+            return
+        from types import SimpleNamespace
+        cached={m.id:m for m in payload.cached_messages}
+        for message_id in sorted(payload.message_ids):
+            await self.on_raw_message_delete(SimpleNamespace(guild_id=payload.guild_id,channel_id=payload.channel_id,message_id=message_id,cached_message=cached.get(message_id)))
+
     @app_commands.command(name="warn",description="Record a member warning in a private moderator archive.")
     @app_commands.guild_only()
     @app_commands.describe(member="Member being warned")
