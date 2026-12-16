@@ -1386,7 +1386,6 @@ class WOMBot(
             "serverexport",
             "ticket",
             "rsn",
-            "approve",
         }
         # Panel publication and branding are maintained through deployment.
         # Keep the private Dink pilot's independent registration intact.
@@ -1420,7 +1419,7 @@ class WOMBot(
             else:
                 logger.info("Discord command registration verified: %s", ", ".join(sorted(actual_names)))
             for command in synced_commands:
-                if command.name in {"rsn", "approve"}:
+                if command.name in {"rsn"}:
                     logger.info("Novus command mention: </%s:%s>", command.name, command.id)
 
             logger.info(
