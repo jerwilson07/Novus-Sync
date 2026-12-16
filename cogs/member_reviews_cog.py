@@ -1968,6 +1968,33 @@ class MemberReviews(commands.Cog):
         except Exception:
             log.exception("Native moderation audit delivery failed")
 
+    @commands.Cog.listener()
+    async def on_message(self,message):
+        if message.guild is None or message.guild.id!=GUILD_ID or message.author.bot:
+            return
+        channel=message.channel
+        ignored={1532825723511767246,MOD_CHAT_ID,1554662796979863592,1534250518107390067}
+        if channel.id in ignored or getattr(channel,"parent_id",None) in ignored:
+            return
+        if any(getattr(c,"name","").casefold() in {"event-planning","event planning","audit logs","osrs updates"} for c in (channel,getattr(channel,"parent",None))):
+            return
+        invites=re.findall(r"(?:https?://)?(?:discord\.gg/|discord(?:app)?\.com/invite/)[A-Za-z0-9-]+",message.content,re.I)
+        if not invites:
+            return
+        try:
+            destination=await self.moderation_audit_destination(message.guild)
+            if destination is None:
+                return
+            embed=discord.Embed(description=f"**Invite posted by {message.author.mention} in {channel.mention}**\n"+ "\n".join(dict.fromkeys(invites))[:3000]+f"\n[Jump to message]({message.jump_url})",colour=discord.Colour.orange(),timestamp=message.created_at)
+            embed.set_author(name=str(message.author),icon_url=message.author.display_avatar.url)
+            embed.set_footer(text=f"Message ID: {message.id}")
+            if destination.archived:
+                await destination.edit(archived=False)
+            await destination.send(embed=embed,allowed_mentions=NONE)
+            log.info("Native audit invite delivered")
+        except Exception:
+            log.exception("Native audit invite delivery failed")
+
     @app_commands.command(name="warn",description="Record a member warning in a private moderator archive.")
     @app_commands.guild_only()
     @app_commands.describe(member="Member being warned")
