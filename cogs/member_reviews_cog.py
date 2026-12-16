@@ -2,6 +2,8 @@
 import asyncio
 from contextlib import closing
 import logging
+import io
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -12,7 +14,7 @@ from discord.ext import commands, tasks
 
 from novus_artwork import novus_icon_url
 from novus_brand_palette import CHAMPAGNE, DIARY_RED
-from novus_channels import GUILD_ID, MOD_CHAT_ID
+from novus_channels import GUILD_ID, MOD_CHAT_ID, MEMBER_REVIEWS_ID
 from novus_roles import STAFF_IDS, ROLE_IDS
 
 log = logging.getLogger("WOMBot")
@@ -37,6 +39,11 @@ class ReviewStore:
                 staff_id INTEGER NOT NULL, thread_id INTEGER NOT NULL UNIQUE,
                 strike_count INTEGER NOT NULL, alert_id INTEGER,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS legacy_review_migration (
+                source_id INTEGER PRIMARY KEY, target_id INTEGER NOT NULL UNIQUE,
+                completed INTEGER NOT NULL DEFAULT 0)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS legacy_review_status (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL)""")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15)
@@ -70,6 +77,29 @@ class ReviewStore:
     def notified(self, case_id, alert_id):
         with closing(self.connect()) as db, db:
             db.execute("UPDATE member_reviews SET alert_id=? WHERE case_id=?", (alert_id,case_id))
+
+
+    def migration(self, source_id):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT * FROM legacy_review_migration WHERE source_id=?", (source_id,)).fetchone()
+
+    def migration_start(self, source_id, target_id):
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT OR IGNORE INTO legacy_review_migration(source_id,target_id) VALUES (?,?)",
+                       (source_id,target_id))
+
+    def migration_finish(self, source_id, target_id):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE member_reviews SET thread_id=? WHERE thread_id=?", (target_id,source_id))
+            db.execute("UPDATE legacy_review_migration SET completed=1 WHERE source_id=? AND target_id=?", (source_id,target_id))
+
+    def legacy_status(self, key, value=None):
+        with closing(self.connect()) as db, db:
+            if value is not None:
+                db.execute("INSERT INTO legacy_review_status(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,str(value)))
+            row=db.execute("SELECT value FROM legacy_review_status WHERE key=?",(key,)).fetchone()
+            return row[0] if row else None
 
 
 def staff_allowed(interaction):
@@ -138,6 +168,197 @@ async def archive_destination(guild):
         log.warning("Member review archive withheld: effective mod-chat permissions are unsafe")
         return None
     return chat
+
+
+async def legacy_source(guild):
+    forum=guild.get_channel(MEMBER_REVIEWS_ID)
+    if not isinstance(forum,discord.ForumChannel) or guild.me is None:
+        return None
+    bot=forum.permissions_for(guild.me)
+    if not (bot.view_channel and bot.read_message_history and bot.manage_roles):
+        return None
+    # Restrict legacy originals to the same senior staff; retain channel and content.
+    for name, allowed in (("trial moderator",False),("moderator",True)):
+        role=guild.get_role(ROLE_IDS[name])
+        if role is None:
+            return None
+        overwrite=forum.overwrites_for(role)
+        if overwrite.view_channel is not allowed:
+            overwrite.view_channel=allowed
+            await forum.set_permissions(role,overwrite=overwrite,
+                reason="Restrict legacy disciplinary records to Moderator and above")
+    # Refresh overwrites from the API rather than relying on a delayed gateway update.
+    forum=await guild.fetch_channel(MEMBER_REVIEWS_ID)
+    members=guild.members if guild.chunked else [m async for m in guild.fetch_members(limit=None)]
+    for member in members:
+        if member.bot:
+            continue
+        perms=forum.permissions_for(member)
+        if archive_staff(member):
+            if not (perms.view_channel and perms.read_message_history):
+                return None
+        elif perms.view_channel:
+            log.warning("Legacy member review migration withheld: source permissions unsafe")
+            return None
+    return forum
+
+
+def legacy_thread_name(source_id):
+    return f"Member Review | Legacy {source_id}"
+
+
+def legacy_record(message):
+    return {
+        "message_id":message.id, "author":str(message.author), "author_id":message.author.id,
+        "created_at":message.created_at.isoformat(),
+        "edited_at":message.edited_at.isoformat() if message.edited_at else None,
+        "content":message.content,
+        "embeds":[e.to_dict() for e in message.embeds],
+        "attachments":[{"id":a.id,"filename":a.filename,"size":a.size,
+                        "description":a.description,"content_type":a.content_type,
+                        "url":a.url} for a in message.attachments],
+        "reply_to":message.reference.message_id if message.reference else None,
+        "stickers":[{"id":x.id,"name":x.name} for x in message.stickers],
+    }
+
+
+def legacy_preview(record):
+    lines=[f"Original author: {record['author']} (ID {record['author_id']})",
+           f"Original timestamp: {record['created_at']}","",record["content"]]
+    for embed in record["embeds"]:
+        if embed.get("title"):
+            lines.append("**"+embed["title"]+"**")
+        if embed.get("description"):
+            lines.append(embed["description"])
+        for field in embed.get("fields",[]):
+            lines.append(f"**{field['name']}**: {field['value']}")
+    return "\n".join(lines).strip()
+
+
+def legacy_marker(message_id, part):
+    return f"Original message ID: {message_id} | Part {part}"
+
+
+async def find_legacy_target(chat, source_id):
+    name=legacy_thread_name(source_id)
+    matches={t.id:t for t in await chat.guild.active_threads() if t.parent_id==chat.id and t.name==name}
+    async for t in chat.archived_threads(private=True,limit=None):
+        if t.name==name:
+            matches[t.id]=t
+    if len(matches)>1:
+        raise ValueError("Multiple possible legacy archive destinations")
+    return next(iter(matches.values()),None)
+
+
+async def verify_legacy_target(chat, thread):
+    if not isinstance(thread,discord.Thread) or not thread.is_private() or thread.parent_id!=chat.id or thread.invitable:
+        raise ValueError("Legacy archive target is not private and non-invitable")
+    if thread.owner_id!=chat.guild.me.id:
+        raise ValueError("Legacy archive target has an unexpected owner")
+    for member in await thread.fetch_members():
+        if member.id!=chat.guild.me.id:
+            raise ValueError("Legacy archive has an unexpected individual invitation")
+    return thread
+
+
+async def copy_legacy_message(target, message, size_limit, existing):
+    record=legacy_record(message)
+    data=json.dumps(record,ensure_ascii=False,indent=2).encode("utf-8")
+    if len(data)>size_limit or any(a.size>size_limit for a in message.attachments):
+        raise ValueError("Legacy message or evidence exceeds server attachment limit")
+    preview=legacy_preview(record)
+    # JSON carries the complete original text, embed data and attribution even when
+    # the visible preview is abbreviated. Reupload every original attachment.
+    groups=[message.attachments[i:i+9] for i in range(0,len(message.attachments),9)] or [[]]
+    for i, group in enumerate(groups):
+        marker=legacy_marker(message.id,i+1)
+        expected=[(a.filename,a.size) for a in group]
+        if i==0:
+            expected.insert(0,(f"original-{message.id}.json",len(data)))
+        if marker in existing:
+            actual=[(a.filename,a.size) for a in existing[marker].attachments]
+            if sorted(actual)!=sorted(expected):
+                raise ValueError("Previously copied evidence does not match the source")
+            continue
+        files=[]
+        try:
+            if i==0:
+                files.append(discord.File(io.BytesIO(data),filename=f"original-{message.id}.json"))
+            for attachment in group:
+                files.append(await attachment.to_file())
+            content=marker+"\n"+(preview[:1650]+("\n[Full original in attached JSON]" if len(preview)>1650 else "") if i==0 else "Additional original evidence.")
+            sent=await target.send(content=content,files=files,allowed_mentions=NONE,suppress_embeds=True)
+            actual=[(a.filename,a.size) for a in sent.attachments]
+            if sorted(actual)!=sorted(expected):
+                raise ValueError("Copied evidence did not match the source")
+            existing[marker]=sent
+        finally:
+            for file in files:
+                file.close()
+
+
+async def migrate_legacy_thread(store,chat,source):
+    row=store.migration(source.id)
+    if row:
+        target=await chat.guild.fetch_channel(row["target_id"])
+    else:
+        target=await find_legacy_target(chat,source.id)
+        if target is None:
+            target=await chat.create_thread(name=legacy_thread_name(source.id),
+                type=discord.ChannelType.private_thread,invitable=False,
+                auto_archive_duration=1440,reason="Copy historical Novus disciplinary record")
+        await verify_legacy_target(chat,target)
+        store.migration_start(source.id,target.id)
+    await verify_legacy_target(chat,target)
+    if target.archived or target.locked:
+        target=await target.edit(archived=False,locked=False)
+    existing={}
+    async for message in target.history(limit=None):
+        if message.author.id==chat.guild.me.id and message.content.startswith("Original message ID: "):
+            marker=message.content.split("\n",1)[0]
+            if marker in existing:
+                raise ValueError("Duplicate historical message marker")
+            existing[marker]=message
+    if not any(m.content.startswith("NOVUS | Legacy Member Review") for m in [m async for m in target.history(limit=10,oldest_first=True)] if m.author.id==chat.guild.me.id):
+        await target.send(content=f"NOVUS | Legacy Member Review\n**Original post:** {source.name}\n**Original thread ID:** {source.id}\n**Original author ID:** {source.owner_id}\nOriginal messages follow in chronological order. Historical records do not automatically add strikes.",allowed_mentions=NONE,suppress_embeds=True)
+    messages=[m async for m in source.history(limit=None,oldest_first=True)]
+    if not messages or messages[0].id!=source.id:
+        raise ValueError("Original forum starter message missing; source retained")
+    for message in messages:
+        await copy_legacy_message(target,message,chat.guild.filesize_limit,existing)
+    # Do not declare a source complete if it changed while it was being copied.
+    source_ids=[m.id async for m in source.history(limit=None,oldest_first=True)]
+    if source_ids!=[m.id for m in messages]:
+        raise ValueError("Source changed during migration; will retry")
+    await target.edit(archived=True,locked=True)
+    store.migration_finish(source.id,target.id)
+
+
+async def migrate_legacy_reviews(store,chat):
+    if store.legacy_status("verified_complete"):
+        return
+    forum=await legacy_source(chat.guild)
+    if forum is None:
+        return
+    sources={t.id:t for t in await chat.guild.active_threads() if t.parent_id==forum.id}
+    async for t in forum.archived_threads(limit=None):
+        sources[t.id]=t
+    for source in sorted(sources.values(),key=lambda t:t.id):
+        await migrate_legacy_thread(store,chat,source)
+    # Repeat enumeration before reporting completion, including archived posts.
+    latest={t.id for t in await chat.guild.active_threads() if t.parent_id==forum.id}
+    async for t in forum.archived_threads(limit=None):
+        latest.add(t.id)
+    if latest!=set(sources):
+        raise ValueError("Forum changed during migration; will retry")
+    marker="NOVUS | Legacy Review Migration Verified"
+    async for message in chat.history(limit=100):
+        if message.author.id==chat.guild.me.id and message.content.startswith(marker):
+            store.legacy_status("verified_complete",len(sources))
+            return
+    await chat.send(f"{marker}\nCopied and checked **{len(sources)}** historical forum posts into private moderator archives. Original forum and its contents have not been deleted. Historical unstructured records do not add strikes automatically. Council should check the copies before manually deleting the original forum.",allowed_mentions=NONE)
+    store.legacy_status("verified_complete",len(sources))
+    log.info("Legacy member review migration verified: %s posts",len(sources))
 
 
 def primary_rsn(member):
@@ -360,6 +581,10 @@ class MemberReviews(commands.Cog):
                     return
                 for row in self.store.pending():
                     await self.notify(chat,row)
+                try:
+                    await migrate_legacy_reviews(self.store,chat)
+                except (ValueError,OSError,asyncio.TimeoutError,discord.HTTPException,sqlite3.Error):
+                    log.exception("Historical member review migration incomplete; originals retained")
             except (sqlite3.Error,discord.HTTPException):
                 log.exception("Member review archive permission check or alert retry failed")
 

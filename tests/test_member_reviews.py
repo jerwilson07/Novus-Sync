@@ -89,3 +89,29 @@ class ArchivePrivacyTests(unittest.TestCase):
         trial.perms.administrator=False
         mod.perms.manage_threads=False
         self.assertFalse(archive_permissions_safe(chat,[mod,trial]))
+
+
+class LegacyMigrationTests(unittest.TestCase):
+    def test_migration_repoints_ledger_without_adding_strikes(self):
+        with tempfile.TemporaryDirectory() as d:
+            store=ReviewStore(Path(d)/"reviews.db")
+            store.record(1,10,"Strike",20,101)
+            store.migration_start(101,501)
+            store.migration_start(101,502)
+            self.assertEqual(store.migration(101)["target_id"],501)
+            self.assertFalse(store.migration(101)["completed"])
+            store.migration_finish(101,501)
+            self.assertEqual(store.get(1)["thread_id"],501)
+            self.assertEqual(store.strikes(10),1)
+            self.assertTrue(store.migration(101)["completed"])
+            store.legacy_status("verified_complete",2)
+            self.assertEqual(store.legacy_status("verified_complete"),"2")
+
+    def test_preview_preserves_text_and_embed_fields(self):
+        from cogs.member_reviews_cog import legacy_preview, legacy_marker
+        data={"author":"Staff","author_id":123,"created_at":"original time","content":"Report text",
+              "embeds":[{"title":"Review","description":"Incident","fields":[{"name":"Reason","value":"Original reason"}]}]}
+        preview=legacy_preview(data)
+        for text in ("Staff","123","original time","Report text","Review","Incident","Original reason"):
+            self.assertIn(text,preview)
+        self.assertNotEqual(legacy_marker(123,1),legacy_marker(123,2))
