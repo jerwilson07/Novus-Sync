@@ -3714,6 +3714,11 @@ class ApplicationCog(commands.Cog):
                                         card.set_thumbnail(url=novus_icon_url(channel.guild))
                             if [e.to_dict() for e in cards]!=[e.to_dict() for e in report.embeds]:
                                 await self.edit_preserving_gear(report,cards)
+                                if self.uses_native_ticket_marker(channel) and current.thumbnail.url:
+                                    confirmed=await channel.fetch_message(rid)
+                                    if not confirmed.embeds or confirmed.embeds[0].thumbnail.url:
+                                        raise RuntimeError("Native application thumbnail removal readback mismatch")
+                                    logger.info("Native application thumbnail removal verified channel=%s report=%s",cid,rid)
                             await self.consolidate_native_application_intro(channel,rid,did)
                             if final_approval(cid,rid) and (cid,rid) not in self.welcome_layout_checked:
                                 await self.refresh_full_welcome_layout(channel,rid,did)
