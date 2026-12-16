@@ -155,11 +155,11 @@ class ReviewModal(discord.ui.Modal):
         self.cog,self.member,self.kind,self.test = cog,member,kind,test
 
     async def on_submit(self,interaction):
-        fields = [("Other accounts involved",plain(self.related.value)),("Reason for report",plain(self.reason.value)),
-                  ("Detailed description",plain(self.detail.value)),("Evidence",plain(self.evidence.value)),
-                  ("Action already taken",plain(self.action.value))]
-        # Prevent escaped Markdown from expanding past field limits.
-        fields = [(k,v[:3500 if k=="Detailed description" else 1024]) for k,v in fields]
+        # Staff-entered content can use Markdown and links. All outgoing messages
+        # disable mentions; the input limits keep every field and the embed within Discord limits.
+        fields = [("Other accounts involved",self.related.value.strip()),("Reason for report",self.reason.value.strip()),
+                  ("Detailed description",self.detail.value.strip()),("Evidence",self.evidence.value.strip()),
+                  ("Action already taken",self.action.value.strip())]
         await self.cog.submit(interaction,self.member,self.kind,fields,self.test)
 
 
