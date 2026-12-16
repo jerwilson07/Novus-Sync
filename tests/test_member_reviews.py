@@ -182,7 +182,7 @@ class MemberArchiveConsolidationTests(unittest.TestCase):
             self.assertEqual(store.strikes(10),2)
             with self.assertRaises(ValueError):
                 store.bind_member_thread(10,999)
-            self.assertEqual(member_archive_title("Vecs"),"Vecs | Member Reviews")
+            self.assertEqual(member_archive_title("Vecs"),"Vecs | Conduct Record")
 
     def test_historical_subject_matching(self):
         from cogs.member_reviews_cog import legacy_subject_id

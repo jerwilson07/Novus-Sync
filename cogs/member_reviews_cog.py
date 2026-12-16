@@ -119,6 +119,10 @@ class ReviewStore:
             row=db.execute("SELECT thread_id FROM member_review_threads WHERE member_id=?",(member_id,)).fetchone()
             return row[0] if row else None
 
+    def canonical_threads(self):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT member_id,thread_id FROM member_review_threads ORDER BY member_id").fetchall()
+
     def bind_member_thread(self,member_id,thread_id):
         with closing(self.connect()) as db, db:
             db.execute("INSERT OR IGNORE INTO member_review_threads(member_id,thread_id) VALUES (?,?)",(member_id,thread_id))
@@ -586,7 +590,7 @@ async def safe_archive_rename(chat,thread_id,title):
 
 
 def member_archive_title(name):
-    return bounded_thread_title("",name," | Member Reviews")
+    return bounded_thread_title("",name," | Conduct Record")
 
 
 def legacy_subject_id(record,original,linked_names,known_ids):
@@ -727,8 +731,35 @@ async def merge_member_archive(store,chat,source,target,member_id):
             await source.edit(archived=True,locked=True)
 
 
+async def rename_conduct_records(store,chat):
+    for row in store.canonical_threads():
+        key=f"conduct_title_v1:{row['thread_id']}"
+        if store.legacy_status(key):
+            continue
+        thread=await chat.guild.fetch_channel(row["thread_id"])
+        if not isinstance(thread,discord.Thread) or not thread.is_private() or thread.parent_id!=chat.id:
+            continue
+        if thread.name.endswith(" | Member Reviews"):
+            name=thread.name.removesuffix(" | Member Reviews")
+        elif thread.name.endswith(" | Conduct Record"):
+            store.legacy_status(key,"1")
+            continue
+        else:
+            member=chat.guild.get_member(row["member_id"])
+            if member is None:
+                try:
+                    member=await chat.guild.fetch_member(row["member_id"])
+                except discord.NotFound:
+                    member=None
+            rsn=primary_rsn(member) if member else "Unlinked / verify manually"
+            name=rsn if rsn!="Unlinked / verify manually" else (member.display_name if member else f"Member {row['member_id']}")
+        if await safe_archive_rename(chat,thread.id,member_archive_title(name)):
+            store.legacy_status(key,"1")
+
+
 async def refresh_archive_titles(store,chat):
     await sanitize_review_alerts(store,chat)
+    await rename_conduct_records(store,chat)
     if not store.legacy_status("verified_complete"):
         return
     if store.legacy_status("member_consolidation_v1"):
