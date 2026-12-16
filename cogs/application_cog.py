@@ -514,6 +514,9 @@ def save_final_approval(channel_id, message_id, reviewer_id, pathway, *, trial_e
         if trial_episode_id is not None and applicant_id is not None:
             conn.execute("INSERT OR IGNORE INTO application_trial_graduations VALUES (?, ?, ?, ?, ?, ?)",
                          (trial_episode_id, applicant_id, channel_id, message_id, pathway, datetime.datetime.now(datetime.timezone.utc).isoformat()))
+        # Clear the intent only in the same transaction as final approval and delivery.
+        conn.execute("DELETE FROM application_approval_journal WHERE channel_id=? AND report_id=?",
+                     (channel_id,message_id))
 
 def pending_deliveries():
     with closing(db()) as conn:
