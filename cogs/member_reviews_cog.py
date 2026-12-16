@@ -43,6 +43,22 @@ class ReviewStore:
                 staff_id INTEGER NOT NULL, thread_id INTEGER NOT NULL UNIQUE,
                 strike_count INTEGER NOT NULL, alert_id INTEGER,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+            schema=db.execute("SELECT sql FROM sqlite_master WHERE name='member_reviews'").fetchone()[0]
+            if "THREAD_ID INTEGER NOT NULL UNIQUE" in schema.upper():
+                db.execute("ALTER TABLE member_reviews RENAME TO member_reviews_v1")
+                db.execute("""CREATE TABLE member_reviews (
+                    case_id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('Warning','Strike')),
+                    staff_id INTEGER NOT NULL, thread_id INTEGER NOT NULL,
+                    strike_count INTEGER NOT NULL, alert_id INTEGER,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+                db.execute("INSERT INTO member_reviews SELECT * FROM member_reviews_v1")
+                db.execute("DROP TABLE member_reviews_v1")
+            db.execute("CREATE INDEX IF NOT EXISTS member_reviews_member_idx ON member_reviews(member_id)")
+            db.execute("""CREATE TABLE IF NOT EXISTS member_review_threads (
+                member_id INTEGER PRIMARY KEY, thread_id INTEGER NOT NULL UNIQUE)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS member_review_consolidated (
+                source_id INTEGER PRIMARY KEY, target_id INTEGER NOT NULL, member_id INTEGER NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS legacy_review_migration (
                 source_id INTEGER PRIMARY KEY, target_id INTEGER NOT NULL UNIQUE,
                 completed INTEGER NOT NULL DEFAULT 0)""")
@@ -98,13 +114,38 @@ class ReviewStore:
             db.execute("UPDATE member_reviews SET thread_id=? WHERE thread_id=?", (target_id,source_id))
             db.execute("UPDATE legacy_review_migration SET completed=1 WHERE source_id=? AND target_id=?", (source_id,target_id))
 
+    def member_thread(self,member_id):
+        with closing(self.connect()) as db:
+            row=db.execute("SELECT thread_id FROM member_review_threads WHERE member_id=?",(member_id,)).fetchone()
+            return row[0] if row else None
+
+    def bind_member_thread(self,member_id,thread_id):
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT OR IGNORE INTO member_review_threads(member_id,thread_id) VALUES (?,?)",(member_id,thread_id))
+            row=db.execute("SELECT thread_id FROM member_review_threads WHERE member_id=?",(member_id,)).fetchone()
+            if not row or row[0]!=thread_id:
+                raise ValueError("Conflicting canonical member archive")
+
+    def consolidated(self,source_id):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT * FROM member_review_consolidated WHERE source_id=?",(source_id,)).fetchone()
+
+    def consolidate(self,source_id,target_id,member_id):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT OR IGNORE INTO member_review_consolidated VALUES (?,?,?)",(source_id,target_id,member_id))
+            row=db.execute("SELECT * FROM member_review_consolidated WHERE source_id=?",(source_id,)).fetchone()
+            if row["target_id"]!=target_id or row["member_id"]!=member_id:
+                raise ValueError("Conflicting archive consolidation")
+            db.execute("UPDATE member_reviews SET thread_id=? WHERE thread_id=? AND member_id=?",(target_id,source_id,member_id))
+
     def archive_rows(self):
         with closing(self.connect()) as db:
             return db.execute("SELECT * FROM member_reviews ORDER BY case_id").fetchall()
 
     def archive_thread_ids(self):
         with closing(self.connect()) as db:
-            return {r[0] for r in db.execute("SELECT thread_id FROM member_reviews UNION SELECT target_id FROM legacy_review_migration")}
+            return {r[0] for r in db.execute("SELECT thread_id FROM member_reviews UNION SELECT target_id FROM legacy_review_migration UNION SELECT thread_id FROM member_review_threads UNION SELECT source_id FROM member_review_consolidated")}
 
     def completed_migrations(self):
         with closing(self.connect()) as db:
@@ -533,85 +574,205 @@ async def safe_archive_rename(chat,thread_id,title):
         if member is None or not archive_staff(member):
             return False
     if thread.name!=title:
-        await thread.edit(name=title,archived=thread.archived,locked=thread.locked,
-                          reason="Make confidential member review identifiable to senior staff")
+        archived,locked=thread.archived,thread.locked
+        if archived:
+            thread=await thread.edit(archived=False,locked=False)
+        try:
+            thread=await thread.edit(name=title,reason="Make confidential member review identifiable to senior staff")
+        finally:
+            if archived:
+                await thread.edit(archived=True,locked=locked)
     return True
+
+
+def member_archive_title(name):
+    return bounded_thread_title("",name," | Member Reviews")
+
+
+def legacy_subject_id(record,original,linked_names,known_ids):
+    # Only explicit subject fields/labels or exact whole-name titles can establish identity.
+    # Never extract identities from the narrative, reporter or other involved members.
+    subjects=[]
+    def add(label,value):
+        label=" ".join(re.sub(r"[^a-z0-9 ]","",str(label).casefold()).split())
+        if label in {"subject","member","member reviewed","member name","member rsn","rsn",
+                     "subject rsn","subject rsns","discord id","discord user id","discord username",
+                     "subject discord id","discord idsusernames","discord id username",
+                     "primary rsn","subject rsns discord idsusernames"}:
+            subjects.append(str(value).strip())
+    def scan(content):
+        for line in str(content or "").splitlines():
+            line=line.strip().lstrip("#> ").replace("**","").replace("__","")
+            if ":" in line:
+                label,value=line.split(":",1)
+                add(label,value)
+    scan(record.get("content"))
+    for embed in record.get("embeds",[]):
+        scan(embed.get("description"))
+        for field in embed.get("fields",[]):
+            add(field.get("name",""),field.get("value",""))
+            if str(field.get("name","")).casefold()=="subject":
+                scan(field.get("value",""))
+    explicit=set()
+    for value in subjects:
+        explicit.update(int(x) for x in re.findall(r"<@!?(\d{17,20})>|(?<!\d)(\d{17,20})(?!\d)",value) for x in x if x)
+        clean=value.strip("*_ \x60").casefold()
+        explicit.update(linked_names.get(clean,set()))
+    if len(explicit)>1:
+        return None
+    if len(explicit)==1:
+        candidate=next(iter(explicit))
+        return candidate if candidate in known_ids else None
+    title_parts=[x.strip().casefold() for x in original.split("|")]
+    candidates=set()
+    for part in title_parts:
+        candidates.update(linked_names.get(part,set()))
+    return next(iter(candidates)) if len(candidates)==1 else None
+
+
+async def archive_identities(guild):
+    members=guild.members if guild.chunked else [m async for m in guild.fetch_members(limit=None)]
+    known={m.id for m in members if not m.bot}
+    names={}
+    def add(name,member_id):
+        if name and member_id in known:
+            names.setdefault(str(name).strip().casefold(),set()).add(member_id)
+    for m in members:
+        add(m.name,m.id)
+        add(m.display_name,m.id)
+    try:
+        with closing(sqlite3.connect("wom_multi.db",timeout=5)) as db:
+            for member_id,rsn in db.execute("SELECT discord_id,rsn FROM links WHERE guild_id=?",(guild.id,)):
+                add(rsn,int(member_id))
+    except sqlite3.Error:
+        log.warning("Legacy review RSN lookup unavailable")
+    return names,known
+
+
+async def read_legacy_starter(chat,row):
+    target=await chat.guild.fetch_channel(row["target_id"])
+    if not isinstance(target,discord.Thread) or not target.is_private() or target.parent_id!=chat.id:
+        raise ValueError("Unexpected legacy archive destination")
+    original=None
+    record=None
+    async for msg in target.history(limit=None,oldest_first=True):
+        if msg.author.id!=chat.guild.me.id:
+            continue
+        if msg.content.startswith("NOVUS | Legacy Member Review"):
+            for line in msg.content.splitlines():
+                if line.startswith("**Original post:** "):
+                    original=line.removeprefix("**Original post:** ").strip()
+                    break
+        if msg.content.startswith(legacy_marker(row["source_id"],1)+"\n"):
+            for attachment in msg.attachments:
+                if attachment.filename==f"original-{row['source_id']}.json":
+                    record=json.loads(await attachment.read())
+                    if record.get("message_id")!=row["source_id"]:
+                        raise ValueError("Unexpected original report identity")
+                    break
+        if original and record is not None:
+            return target,original,record
+    raise ValueError("Original report metadata missing")
+
+
+async def member_archive_thread(store,chat,member_id,name,preferred=None):
+    current=store.member_thread(member_id)
+    if current:
+        thread=await chat.guild.fetch_channel(current)
+    elif preferred is not None:
+        thread=preferred
+    else:
+        # Use a deterministic recovery name until its durable mapping is recorded.
+        recovery=f"Member Reviews | {member_id}"
+        matches={t.id:t for t in await chat.guild.active_threads() if t.parent_id==chat.id and t.name==recovery}
+        async for t in chat.archived_threads(private=True,limit=None):
+            if t.name==recovery:
+                matches[t.id]=t
+        if len(matches)>1:
+            raise ValueError("Multiple potential canonical member archives")
+        thread=next(iter(matches.values()),None)
+        if thread is None:
+            thread=await chat.create_thread(name=recovery,type=discord.ChannelType.private_thread,
+                invitable=False,auto_archive_duration=1440,reason="Confidential Novus member review history")
+    if not await safe_archive_rename(chat,thread.id,thread.name):
+        raise ValueError("Unsafe canonical member archive")
+    store.bind_member_thread(member_id,thread.id)
+    if thread.archived or thread.locked:
+        thread=await thread.edit(archived=False,locked=False)
+    title=member_archive_title(name)
+    if thread.name!=title:
+        thread=await thread.edit(name=title)
+    return thread
+
+
+async def merge_member_archive(store,chat,source,target,member_id):
+    if source.id==target.id:
+        return
+    if store.consolidated(source.id):
+        return
+    if not await safe_archive_rename(chat,source.id,source.name):
+        raise ValueError("Unsafe source archive")
+    existing={}
+    async for message in target.history(limit=None):
+        if message.author.id==chat.guild.me.id and message.content.startswith("Original message ID: "):
+            existing[message.content.split("\n",1)[0]]=message
+    for message in [m async for m in source.history(limit=None,oldest_first=True)]:
+        await copy_legacy_message(target,message,chat.guild.filesize_limit,existing)
+    store.consolidate(source.id,target.id,member_id)
+    # Retain the verified previous thread as a locked backup; never delete records automatically.
+    backup_title=bounded_thread_title("Merged backup | ",source.name)
+    if await safe_archive_rename(chat,source.id,backup_title):
+        source=await chat.guild.fetch_channel(source.id)
+        if not source.archived:
+            await source.edit(archived=True,locked=True)
 
 
 async def refresh_archive_titles(store,chat):
     await sanitize_review_alerts(store,chat)
-    for row in store.completed_migrations():
-        key=f"archive_title_v3:{row['target_id']}"
-        if store.legacy_status(key):
-            continue
-        target=await chat.guild.fetch_channel(row["target_id"])
-        if not isinstance(target,discord.Thread) or not target.is_private() or target.parent_id!=chat.id:
-            continue
-        original=None
-        record=None
-        async for msg in target.history(limit=None,oldest_first=True):
-            if msg.author.id!=chat.guild.me.id:
-                continue
-            if msg.content.startswith("NOVUS | Legacy Member Review"):
-                for line in msg.content.splitlines():
-                    if line.startswith("**Original post:** "):
-                        original=line.removeprefix("**Original post:** ").strip()
-                        break
-            if msg.content.startswith(legacy_marker(row["source_id"],1)+"\n"):
-                for attachment in msg.attachments:
-                    if attachment.filename==f"original-{row['source_id']}.json":
-                        record=json.loads(await attachment.read())
-                        if record.get("message_id")!=row["source_id"]:
-                            raise ValueError("Unexpected original report identity")
-                        break
-            if original and record is not None:
-                break
-        if original and record is not None:
-            date=extract_legacy_date(record,row["source_id"])
-            if await safe_archive_rename(chat,target.id,legacy_display_title(original,date)):
-                store.legacy_status(key,"1")
-    migrated={row["target_id"] for row in store.completed_migrations()}
+    if not store.legacy_status("verified_complete"):
+        return
+    if store.legacy_status("member_consolidation_v1"):
+        return
+    names,known=await archive_identities(chat.guild)
+    mapped={}
     for row in store.archive_rows():
-        if row["thread_id"] in migrated:
+        mapped.setdefault(row["thread_id"],set()).add(row["member_id"])
+    grouped={}
+    unresolved=0
+    for row in store.completed_migrations():
+        source,original,record=await read_legacy_starter(chat,row)
+        members=mapped.get(source.id,set())
+        member_id=next(iter(members)) if len(members)==1 else legacy_subject_id(record,original,names,known)
+        if member_id is None:
+            unresolved+=1
+            date=extract_legacy_date(record,row["source_id"])
+            await safe_archive_rename(chat,source.id,legacy_display_title(original,date))
             continue
-        key=f"archive_title_v2:{row['thread_id']}"
-        if store.legacy_status(key):
+        grouped.setdefault(member_id,{})[source.id]=source
+    for row in store.archive_rows():
+        if store.consolidated(row["thread_id"]):
             continue
         try:
-            thread=await chat.guild.fetch_channel(row["thread_id"])
+            source=await chat.guild.fetch_channel(row["thread_id"])
         except discord.NotFound:
             continue
-        if not isinstance(thread,discord.Thread) or not thread.is_private() or thread.parent_id!=chat.id:
-            continue
-        old_prefix=f"{row['kind']} | "
-        old_suffix=f" | {discord.utils.snowflake_time(row['case_id']).strftime('%Y-%m-%d')}"
-        if thread.name.startswith(old_prefix) and thread.name.endswith(old_suffix):
-            old_name=thread.name[len(old_prefix):-len(old_suffix)]
-            if await safe_archive_rename(chat,thread.id,review_thread_title(row["kind"],old_name,row["case_id"])):
-                store.legacy_status(key,"1")
-            continue
-        if thread.name!=f"Member Review | {row['case_id']}":
-            store.legacy_status(key,"1")
-            continue
-        name=None
-        async for msg in thread.history(limit=10,oldest_first=True):
-            if msg.author.id!=chat.guild.me.id:
-                continue
-            for embed in msg.embeds:
-                for field in embed.fields:
-                    if field.name=="Subject":
-                        for line in field.value.splitlines():
-                            if line.startswith("Primary RSN: **") and line.endswith("**"):
-                                candidate=line[len("Primary RSN: **"):-2]
-                                if candidate!="Unlinked / verify manually":
-                                    name=candidate
-            if name:
-                break
-        if not name:
-            member=chat.guild.get_member(row["member_id"])
-            name=member.display_name if member else f"Member {row['member_id']}"
-        if await safe_archive_rename(chat,thread.id,review_thread_title(row["kind"],name,row["case_id"])):
-            store.legacy_status(key,"1")
+        if isinstance(source,discord.Thread) and source.is_private() and source.parent_id==chat.id:
+            grouped.setdefault(row["member_id"],{})[source.id]=source
+    for member_id,sources in grouped.items():
+        member=chat.guild.get_member(member_id)
+        if member is None:
+            try:
+                member=await chat.guild.fetch_member(member_id)
+            except discord.NotFound:
+                member=None
+        rsn=primary_rsn(member) if member else "Unlinked / verify manually"
+        name=rsn if rsn!="Unlinked / verify manually" else (member.display_name if member else f"Member {member_id}")
+        target=await member_archive_thread(store,chat,member_id,name,preferred=min(sources.values(),key=lambda x:x.id))
+        for source in sorted(sources.values(),key=lambda x:x.id):
+            await merge_member_archive(store,chat,source,target,member_id)
+    await chat.send(f"NOVUS | Member Review Consolidation\nVerified canonical member archives: **{len(grouped)}**. Historical posts requiring identity review: **{unresolved}**. Older copied threads are retained as locked backups; no strikes were added.",allowed_mentions=NONE)
+    store.legacy_status("member_consolidation_v1",f"{len(grouped)}:{unresolved}")
+    log.info("Member review consolidation complete: %s members, %s unresolved",len(grouped),unresolved)
 
 
 async def migrate_legacy_reviews(store,chat):
@@ -783,7 +944,6 @@ class MemberReviews(commands.Cog):
             embed=case_embed(interaction.guild,member,interaction.user,kind,fields,interaction.id,count)
             rsn=primary_rsn(member)
             name=member.display_name if rsn=="Unlinked / verify manually" else rsn
-            title=review_thread_title(kind,name,interaction.id)
             files=[]
             thread=None
             try:
@@ -793,15 +953,12 @@ class MemberReviews(commands.Cog):
                         return
                     files=await evidence_files(attachments,interaction.guild.filesize_limit)
                     embed.add_field(name="Supporting evidence",value=f"{len(files)} file(s) attached below.",inline=False)
-                thread=await chat.create_thread(name=title,type=discord.ChannelType.private_thread,
-                                                invitable=False,auto_archive_duration=1440,
-                                                reason="Confidential Novus disciplinary record")
-                if not thread.is_private() or thread.parent_id!=chat.id or thread.invitable:
-                    raise ValueError("Archive thread is not private and non-invitable")
+                thread=await member_archive_thread(self.store,chat,member.id,name)
+                embed.title=f"NOVUS | {kind} | {discord.utils.snowflake_time(interaction.id).date().isoformat()}"
                 # No role/user mentions or invites: only current Manage Threads holders can see the case.
                 kwargs={"files":files} if files else {}
                 await thread.send(embed=embed,allowed_mentions=NONE,**kwargs)
-            except (ValueError, OSError, asyncio.TimeoutError, discord.HTTPException):
+            except (ValueError, OSError, asyncio.TimeoutError, discord.HTTPException, sqlite3.Error):
                 log.exception("Member review private archive delivery failed")
                 await interaction.followup.send("Unable to complete the private case. No strike was added to the ledger; contact Council before retrying.",ephemeral=True)
                 return

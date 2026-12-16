@@ -165,3 +165,31 @@ class MigrationEvidenceAuditTests(unittest.IsolatedAsyncioTestCase):
         saved["content"]="different report"
         metadata.read.return_value=json.dumps(saved).encode()
         self.assertFalse(await copied_part_matches(copied,record,[original],True))
+
+
+class MemberArchiveConsolidationTests(unittest.TestCase):
+    def test_many_cases_share_one_thread(self):
+        from cogs.member_reviews_cog import member_archive_title
+        with tempfile.TemporaryDirectory() as d:
+            store=ReviewStore(Path(d)/"reviews.db")
+            store.bind_member_thread(10,100)
+            store.record(1,10,"Warning",20,100)
+            store.record(2,10,"Strike",20,100)
+            store.record(3,10,"Strike",20,101)
+            store.consolidate(101,100,10)
+            self.assertEqual(store.member_thread(10),100)
+            self.assertEqual(store.get(3)["thread_id"],100)
+            self.assertEqual(store.strikes(10),2)
+            with self.assertRaises(ValueError):
+                store.bind_member_thread(10,999)
+            self.assertEqual(member_archive_title("Vecs"),"Vecs | Member Reviews")
+
+    def test_historical_subject_matching(self):
+        from cogs.member_reviews_cog import legacy_subject_id
+        member=123456789012345678
+        other=223456789012345678
+        names={"vecs":{member},"other":{other}}
+        self.assertEqual(legacy_subject_id({"content":"Subject: <@123456789012345678>","embeds":[]},"Warning",names,{member,other}),member)
+        self.assertEqual(legacy_subject_id({"content":"","embeds":[]},"Vecs | Warning",names,{member,other}),member)
+        self.assertIsNone(legacy_subject_id({"content":"Subject: <@123456789012345678> <@223456789012345678>","embeds":[]},"Warning",names,{member,other}))
+        self.assertIsNone(legacy_subject_id({"content":"Other members involved: Vecs","embeds":[]},"Unknown",names,{member,other}))
