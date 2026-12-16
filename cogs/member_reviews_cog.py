@@ -12,12 +12,13 @@ from discord.ext import commands, tasks
 
 from novus_artwork import novus_icon_url
 from novus_brand_palette import CHAMPAGNE, DIARY_RED
-from novus_channels import GUILD_ID, MOD_CHAT_ID, MEMBER_REVIEWS_ID
-from novus_roles import STAFF_IDS
+from novus_channels import GUILD_ID, MOD_CHAT_ID
+from novus_roles import STAFF_IDS, ROLE_IDS
 
 log = logging.getLogger("WOMBot")
 NONE = discord.AllowedMentions.none()
 THRESHOLD = 3
+ARCHIVE_STAFF_IDS = frozenset(ROLE_IDS[name] for name in ('moderator','council','founder'))
 RECOMMENDATION = (
     "Disciplinary review recommended: consider temporary suspension, clan removal "
     "or a server ban based on the severity, circumstances and prior history of the "
@@ -93,13 +94,50 @@ def private_destination(guild, destination, expected_type):
     return perms.view_channel and perms.send_messages and perms.embed_links and perms.read_message_history
 
 
-def destinations(guild):
-    forum = guild.get_channel(MEMBER_REVIEWS_ID)
+def archive_staff(member):
+    return any(r.id in ARCHIVE_STAFF_IDS for r in member.roles)
+
+
+def archive_permissions_safe(chat, members):
+    for member in members:
+        if member.bot:
+            continue
+        perms = chat.permissions_for(member)
+        if archive_staff(member):
+            if not (perms.view_channel and perms.manage_threads and perms.read_message_history):
+                return False
+        elif perms.view_channel and (perms.manage_threads or perms.administrator):
+            return False
+    return True
+
+
+async def archive_destination(guild):
     chat = guild.get_channel(MOD_CHAT_ID)
-    if (private_destination(guild, forum, discord.ForumChannel)
-            and private_destination(guild, chat, discord.TextChannel)):
-        return forum, chat
-    return None, None
+    if not private_destination(guild, chat, discord.TextChannel):
+        return None
+    trial = guild.get_role(ROLE_IDS["trial moderator"])
+    mod = guild.get_role(ROLE_IDS["moderator"])
+    if trial is None or mod is None:
+        return None
+    bot_perms = chat.permissions_for(guild.me)
+    if not (bot_perms.create_private_threads and bot_perms.manage_threads and
+            bot_perms.send_messages_in_threads and bot_perms.manage_roles):
+        return None
+    # Restrict only this channel; preserve all other overwrite bits.
+    # Never add individual members to archive threads: access follows current staff roles.
+    for role, allowed in ((trial, False), (mod, True)):
+        overwrite = chat.overwrites_for(role)
+        if overwrite.manage_threads is not allowed:
+            overwrite.manage_threads = allowed
+            await chat.set_permissions(role,overwrite=overwrite,
+                                       reason="Novus private disciplinary archives: moderator and above")
+    # Check combined roles/member-specific overrides, not merely the Trial Moderator role.
+    # Fetch a complete membership list when the cache is not complete; fail closed on error.
+    members = guild.members if guild.chunked else [m async for m in guild.fetch_members(limit=None)]
+    if not archive_permissions_safe(chat,members):
+        log.warning("Member review archive withheld: effective mod-chat permissions are unsafe")
+        return None
+    return chat
 
 
 def primary_rsn(member):
@@ -198,13 +236,13 @@ class MemberReviews(commands.Cog):
     async def cog_unload(self):
         self.retry_alerts.cancel()
 
-    @app_commands.command(name="warn",description="Record a member warning in the private staff forum.")
+    @app_commands.command(name="warn",description="Record a member warning in a private moderator archive.")
     @app_commands.guild_only()
     @app_commands.describe(member="Member being warned")
     async def warn(self,interaction:discord.Interaction,member:discord.Member):
         await self.open_modal(interaction,member,"Warning")
 
-    @app_commands.command(name="strike",description="Record a member strike in the private staff forum.")
+    @app_commands.command(name="strike",description="Record a member strike in a private moderator archive.")
     @app_commands.guild_only()
     @app_commands.describe(member="Member receiving the strike")
     async def strike(self,interaction:discord.Interaction,member:discord.Member):
@@ -228,48 +266,56 @@ class MemberReviews(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True,thinking=True)
         async with self.lock:
-            forum,chat=destinations(interaction.guild)
-            if not forum or not chat or not forum.permissions_for(interaction.user).view_channel:
-                await interaction.followup.send("Private staff destinations unavailable or permissions changed. Nothing recorded.",ephemeral=True)
+            try:
+                chat=await archive_destination(interaction.guild)
+            except discord.HTTPException:
+                log.exception("Member review archive permissions could not be verified")
+                chat=None
+            if not chat:
+                await interaction.followup.send("Private moderator archive unavailable or permissions unsafe. Nothing recorded; contact Council.",ephemeral=True)
                 return
             existing=self.store.get(interaction.id)
             if existing:
-                await interaction.followup.send(f"Case already recorded: <#{existing['thread_id']}>.",ephemeral=True)
+                await interaction.followup.send("This case was already recorded.",ephemeral=True)
                 return
             count=self.store.strikes(member.id)+int(kind=="Strike")
             embed=case_embed(interaction.guild,member,interaction.user,kind,fields,interaction.id,count)
-            title=f"{kind} | {member.display_name} | {interaction.id}"[:100]
-            # Respect required forum tags without inventing a tag or changing channel settings.
-            tags=[t for t in forum.available_tags if t.name.casefold() in {kind.casefold(),kind.casefold()+"s"}]
-            if forum.flags.require_tag and not tags:
-                await interaction.followup.send("Member reviews requires a matching Warning or Strike forum tag. Nothing recorded.",ephemeral=True)
-                return
+            # Neutral thread name avoids exposing identities in the shared parent.
+            title=f"Member Review | {interaction.id}"
             files=[]
+            thread=None
             try:
                 if attachments:
-                    if not forum.permissions_for(interaction.guild.me).attach_files:
-                        await interaction.followup.send("Cannot attach evidence to the private forum. Nothing recorded.",ephemeral=True)
+                    if not chat.permissions_for(interaction.guild.me).attach_files:
+                        await interaction.followup.send("Cannot attach evidence to the private archive. Nothing recorded.",ephemeral=True)
                         return
                     files=await evidence_files(attachments,interaction.guild.filesize_limit)
                     embed.add_field(name="Supporting evidence",value=f"{len(files)} file(s) attached below.",inline=False)
+                thread=await chat.create_thread(name=title,type=discord.ChannelType.private_thread,
+                                                invitable=False,auto_archive_duration=1440,
+                                                reason="Confidential Novus disciplinary record")
+                if not thread.is_private() or thread.parent_id!=chat.id or thread.invitable:
+                    raise ValueError("Archive thread is not private and non-invitable")
+                # No role/user mentions or invites: only current Manage Threads holders can see the case.
                 kwargs={"files":files} if files else {}
-                result=await forum.create_thread(name=title,embed=embed,applied_tags=tags[:1],allowed_mentions=NONE,**kwargs)
+                await thread.send(embed=embed,allowed_mentions=NONE,**kwargs)
             except (ValueError, OSError, asyncio.TimeoutError, discord.HTTPException):
-                log.exception("Member review forum creation failed")
-                await interaction.followup.send("Unable to create the case or attach evidence. Check the forum before retrying; no strike was added to the ledger.",ephemeral=True)
+                log.exception("Member review private archive delivery failed")
+                await interaction.followup.send("Unable to complete the private case. No strike was added to the ledger; contact Council before retrying.",ephemeral=True)
                 return
             finally:
                 for file in files:
                     file.close()
             try:
-                row=self.store.record(interaction.id,member.id,kind,interaction.user.id,result.thread.id)
+                row=self.store.record(interaction.id,member.id,kind,interaction.user.id,thread.id)
             except sqlite3.Error:
-                log.exception("Member review case %s needs ledger reconciliation",result.thread.id)
-                await interaction.followup.send(f"Case created: {result.thread.jump_url}. Ledger write failed; contact Council before resubmitting.",ephemeral=True)
+                log.exception("Member review case %s needs ledger reconciliation",thread.id)
+                await interaction.followup.send("Private case created, but ledger write failed. Contact Council before resubmitting.",ephemeral=True)
                 return
             delivered=await self.notify(chat,row)
             status="Mod-chat notified." if delivered else "Mod-chat notification pending; automatic retry enabled."
-            await interaction.followup.send(f"{kind} recorded: {result.thread.jump_url}. {status}",ephemeral=True,allowed_mentions=NONE)
+            link=f" {thread.jump_url}" if archive_staff(interaction.user) else ""
+            await interaction.followup.send(f"{kind} recorded in the private moderator archive.{link} {status}",ephemeral=True,allowed_mentions=NONE)
 
     async def notify(self,chat,row):
         marker=f"Case {row['case_id']}"
@@ -279,14 +325,21 @@ class MemberReviews(commands.Cog):
                 if msg.author.id == self.bot.user.id and any(e.footer.text == marker for e in msg.embeds):
                     self.store.notified(row["case_id"],msg.id)
                     return True
-            kind,count=row["kind"],row["strike_count"]
-            escalation=disciplinary(kind,count)
-            embed=discord.Embed(title="NOVUS | Disciplinary Review Required" if escalation else f"NOVUS | {kind} Recorded",
-                                color=DIARY_RED if escalation else CHAMPAGNE,timestamp=discord.utils.utcnow())
+            # Parent mod-chat includes Trial Moderators. Never publish subject, reporter,
+            # warning/strike type, strike count, evidence or escalation in this shared channel.
+            embed=discord.Embed(title="NOVUS | Confidential Member Review",
+                                color=CHAMPAGNE,timestamp=discord.utils.utcnow())
             embed.set_author(name="Member Reviews",icon_url=novus_icon_url(chat.guild))
-            embed.description=f"**Member:** <@{row['member_id']}>\n**Submitted by:** <@{row['staff_id']}>\n**Action:** {kind}\n**Recorded strikes:** {count}/{THRESHOLD}\n**Case:** <#{row['thread_id']}>"
-            if escalation:
-                embed.add_field(name="Recommended action",value=RECOMMENDATION,inline=False)
+            embed.description="A new confidential member review has been recorded. Moderator and above may access the private archive."
+            # Older ledger rows can point to the legacy forum; do not link them in mod-chat.
+            thread=chat.guild.get_thread(row["thread_id"])
+            if thread is None:
+                try:
+                    thread=await chat.guild.fetch_channel(row["thread_id"])
+                except discord.HTTPException:
+                    thread=None
+            if isinstance(thread,discord.Thread) and thread.is_private() and thread.parent_id==chat.id:
+                embed.description+=f"\n**Private case:** <#{thread.id}>"
             embed.set_footer(text=marker)
             msg=await chat.send(embed=embed,allowed_mentions=NONE)
             self.store.notified(row["case_id"],msg.id)
@@ -300,15 +353,15 @@ class MemberReviews(commands.Cog):
         guild=self.bot.get_guild(GUILD_ID)
         if guild is None:
             return
-        _,chat=destinations(guild)
-        if not chat:
-            return
         async with self.lock:
             try:
+                chat=await archive_destination(guild)
+                if not chat:
+                    return
                 for row in self.store.pending():
                     await self.notify(chat,row)
-            except sqlite3.Error:
-                log.exception("Member review alert retry failed")
+            except (sqlite3.Error,discord.HTTPException):
+                log.exception("Member review archive permission check or alert retry failed")
 
     @retry_alerts.before_loop
     async def before_retry(self):

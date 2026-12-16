@@ -65,3 +65,27 @@ class ModalTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(OSError):
             await evidence_files([a,bad],100)
         file.close.assert_called_once()
+
+
+class ArchivePrivacyTests(unittest.TestCase):
+    def test_trial_mod_and_combined_role_permissions(self):
+        from types import SimpleNamespace as S
+        from cogs.member_reviews_cog import archive_permissions_safe, archive_staff
+        from novus_roles import ROLE_IDS
+        def member(role, manage=False, view=True, admin=False):
+            return S(bot=False,roles=[S(id=ROLE_IDS[role])],
+                     perms=S(view_channel=view,manage_threads=manage,administrator=admin,read_message_history=True))
+        chat=S(permissions_for=lambda m:m.perms)
+        mod=member("moderator",True)
+        trial=member("trial moderator")
+        self.assertTrue(archive_staff(mod))
+        self.assertFalse(archive_staff(trial))
+        self.assertTrue(archive_permissions_safe(chat,[mod,trial]))
+        trial.perms.manage_threads=True
+        self.assertFalse(archive_permissions_safe(chat,[mod,trial]))
+        trial.perms.manage_threads=False
+        trial.perms.administrator=True
+        self.assertFalse(archive_permissions_safe(chat,[mod,trial]))
+        trial.perms.administrator=False
+        mod.perms.manage_threads=False
+        self.assertFalse(archive_permissions_safe(chat,[mod,trial]))
