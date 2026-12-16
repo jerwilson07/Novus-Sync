@@ -1860,14 +1860,23 @@ class MemberReviews(commands.Cog):
             message=payload.cached_message
             if message is not None and message.author.bot:
                 return
-            destination=await guild.fetch_channel(1582866921513291796)
             council=await guild.fetch_channel(1532825723511767246)
-            if not isinstance(destination,discord.Thread) or destination.parent_id!=council.id or council.permissions_for(guild.default_role).view_channel:
+            if not isinstance(council,discord.TextChannel) or council.permissions_for(guild.default_role).view_channel:
                 log.warning("Native audit destination validation blocked")
                 return
             if any(council.permissions_for(m).view_channel and not m.bot and not m.guild_permissions.administrator and not any(r.name.casefold() in ("council","founder") for r in m.roles) for m in guild.members):
                 log.warning("Native audit Council viewer validation blocked")
                 return
+            async with self.lock:
+                candidates=[t for t in await guild.active_threads() if t.parent_id==council.id and t.name=="Audit Logs" and not t.is_private()]
+                async for t in council.archived_threads(limit=None):
+                    if t.name=="Audit Logs":
+                        candidates.append(t)
+                if len(candidates)>1:
+                    log.warning("Native audit blocked: multiple Council Audit Logs threads")
+                    return
+                destination=candidates[0] if candidates else await council.create_thread(name="Audit Logs",type=discord.ChannelType.public_thread,auto_archive_duration=1440,reason="Native Council audit logging")
+                log.info("Native audit destination resolved: %s",destination.id)
             if message is None:
                 description=f"Message deleted in <#{channel.id}>. Original author and content unavailable."
             else:
