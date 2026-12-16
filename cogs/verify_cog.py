@@ -221,7 +221,7 @@ class VerifyCog(commands.Cog):
             title = "RSN Updated" if was_verified else "Verification Successful!"
             description = (
                 f"**RSN:** {rsn}\n**Server access:** Verified\n\n"
-                "Ready to join Novus? Review our rules and requirements under **Explore Novus**, then submit an application."
+                "Ready to join Novus? Review our requirements and submit an application."
             )
             view.add_item(discord.ui.Button(
                 label="Join Novus",
@@ -406,7 +406,7 @@ class VerifyCog(commands.Cog):
         # message. No separate post, second button, or navigation.
         fresh=await channel.fetch_message(message.id)
         welcome_title="Welcome to Novus!"
-        welcome_text="Select **Verify Your RSN** below to get started.\n\nBefore applying, review our **Community Rules** under **Explore Novus** in <#1537889319220551753>."
+        welcome_text="Select **Verify Your RSN** below to get started."
         verify_title=f"{check()} RSN Verification"
         verify_text="Select **Verify Your RSN** below and enter the OSRS username of the account you intend to join Novus with.\n\n**Single Account**\n`Minor Mohi`\n\n**Multiple Accounts**\n`Minor Mohi | Echo Mohi`\n\nSeparate multiple accounts using `|` or `/`.\n\n🟡 **List your primary clan account first. Only include additional accounts you intend to have in Novus.**\n\nYour Discord nickname will automatically update, and you'll receive the **Verified** role.\n\nAlternatively, use </rsn:1575000836361162773>."
         invite_title="Share our server with your friends!"
