@@ -2029,6 +2029,27 @@ class MemberReviews(commands.Cog):
             return
         async with self.lock:
             try:
+                if not getattr(self,"_audit_thread_ready",False):
+                    try:
+                        council=await guild.fetch_channel(1532825723511767246)
+                        if not isinstance(council,discord.TextChannel):
+                            raise ValueError("Council destination is not a text channel")
+                        threads=[t for t in await guild.active_threads() if t.parent_id==council.id and t.name=="Audit Logs"]
+                        async for t in council.archived_threads(limit=None,private=True):
+                            if t.name=="Audit Logs":
+                                threads.append(t)
+                        if len(threads)>1:
+                            raise ValueError("Multiple Audit Logs threads")
+                        if threads:
+                            audit=threads[0]
+                            if not audit.is_private() or audit.invitable:
+                                raise ValueError("Existing Audit Logs thread is not restricted")
+                        else:
+                            audit=await council.create_thread(name="Audit Logs",type=discord.ChannelType.private_thread,invitable=False,auto_archive_duration=1440,reason="Council audit logging destination")
+                        self._audit_thread_ready=True
+                        log.info("Council Audit Logs destination ready: %s",audit.id)
+                    except (ValueError,discord.HTTPException):
+                        log.exception("Council Audit Logs setup blocked")
                 chat=await archive_destination(guild)
                 if not chat:
                     return
