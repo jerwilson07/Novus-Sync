@@ -1649,7 +1649,36 @@ async def audit_legacy_cutover(store,chat):
             try:
                 target=await chat.guild.fetch_channel(target_id)
             except discord.NotFound as exc:
-                raise ValueError(f"Legacy audit missing destination: source {source_id}, target {target_id}") from exc
+                # Recover stale mappings by exact original message IDs in live archive metadata.
+                starter=await source.fetch_message(source_id)
+                wanted_record=stable_record(legacy_record(starter))
+                candidates=[]
+                for candidate_id in sorted(store.archive_thread_ids()-{target_id}):
+                    try:
+                        candidate=await chat.guild.fetch_channel(candidate_id)
+                    except discord.NotFound:
+                        continue
+                    if not isinstance(candidate,discord.Thread) or candidate.parent_id!=chat.id or not candidate.is_private():
+                        continue
+                    found=False
+                    async for message in candidate.history(limit=None):
+                        for saved in store.saved_metadata(message.id):
+                            record=json.loads(bytes(saved["payload"]))
+                            if stable_record(record)==wanted_record:
+                                found=True
+                        for attachment in message.attachments:
+                            if attachment.filename==f"original-{source_id}.json":
+                                if stable_record(json.loads(await attachment.read()))==wanted_record:
+                                    found=True
+                        if found:
+                            break
+                    if found:
+                        candidates.append(candidate)
+                if len(candidates)!=1:
+                    raise ValueError(f"Legacy audit missing destination: source {source_id}, target {target_id}, exact candidates {len(candidates)}") from exc
+                target=candidates[0]
+                target_id=target.id
+                log.info("Legacy cutover audit recovered stale mapping: source %s, target %s",source_id,target_id)
             await verify_legacy_target(chat,target)
             actual[target_id]=Counter()
             metadata[target_id]={}
