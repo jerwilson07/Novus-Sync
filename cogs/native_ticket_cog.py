@@ -429,6 +429,31 @@ def standard_menu_current(message):
         for row in message.components for component in row.children)
 
 
+# Confirmed prestige sprites from the Council proposal; display only.
+_PRESTIGE_SPRITES = (
+    ("Templar", "iVBORw0KGgoAAAANSUhEUgAAADQAAAA0CAYAAADFeBvrAAABd0lEQVR4nO1aOw7CMAxNql4AiQswwMDFWJDY4AxlQ2LhCowcgGMwwMAFkLhBy+yXKK7VSriW3xY1H786lp+txMCjg3HsseZv6yvh5urhhLQjdx/JnW3blnysquQf4B5k/fv7IB8Xs7VovfR8cx5yQtrBxlCHWQA3gB0wZhC3652Md5stPVx4XvAYmhjMEaq5Ca/DnJnxGcmUcc4z5yEnpB11EGqn5758x1GrnS5nMsa8w2F1pDGTsY/Yb85DTkg7Yhio3QLfI5D2FAbZY85DTkg7Ei03gnbjegqimJLaY85DTkg72HoItVQGxZhBZLRdMdPg+ZyWNOchJ6QddYA8sDp+ilqq69he8yBgvRNjBeMkpr0vNymYIyTuyy0b+g8wxmKU9RTSeofun2o578tNG+YI9XkzQG45p6WWDb3jWPNjzHD1TkZL+juFScMcITYPBUbrIZ6hnDcwZnrUW6K3QeY85IS0Q/p2rQ+4vtvQ93NFmPOQE9KOH4m7c+ONItIHAAAAAElFTkSuQmCC"),
+    ("Sovereign", "iVBORw0KGgoAAAANSUhEUgAAADQAAAA0CAYAAADFeBvrAAABfklEQVR4nO2asW0DMQxFqYMXCJAFXNiFx8gAKbNCGgPp7BnszoCbrJAyA2SMFE6RBQxkg5Nr/jNIMWp4BF8n6yjdN0kcxbtCOlWZL0Z76/Wm/QbFeHakIO/ci0cWwxUiutaRjYdB/k9+/77ZePmwEa8fR75+KQOMJybsl3AeSkHeWWgX/Owf2Xh1sOWMNo85hTmD+xNdxfXDeSgFeUfNofWRx+yF5Jj+/Phi4+eXJ3EewZzB/TXCeSgFeacQ1G7/qKVETu9nNn573ZrsrbVkOA+lIO9McghjVnsuWM87iGZ/2WEtyffHnA7noRTknUktZ80ZRMuJXnutlgznoRTknQVBX2t9vIq95d7zTq/9nfNR9uVmRThB5t421k4N5x3cg62o2Wv74/rhPJSCvNPSIWBRjOeThr6ZmENIw/r5jnXWhBNk7LIRkZID2nOj4bmCmO4xnIdSkHfU90MaWh8Pz/w4X6vcZ7MSzkMpyDudEUtE9u/ber+/EwnnoRTknRsnvYI+IKo71wAAAABJRU5ErkJggg=="),
+    ("Ascendant", "iVBORw0KGgoAAAANSUhEUgAAADQAAAA0CAYAAADFeBvrAAABgUlEQVR4nO1aMU4DQQzcPZEHIPGBFKHIT3gJDVI6IjrapENKky9Q8gAKHkERFPEBJH5wS+250845d0g+y9NZe2vvnG3Z59ucOApZzwN0aDDKXjPhQUwgCFlHXzyKGC4Q0aW0Qm6azjtBnZgT1fW2lfpzbkBGc1KfOw8FIeu4Yg98bW+EvNrRdyBy4vv3Uywur9fVOoM5g/ZT+qkad+ehIGQdNIdu9zJmT6ke05gziJfjQcib+wchY86gfQZ3HgpC1pHTyF6qp84ImeUM26/tJd15KAhZRyeHMGaxLiyePqoK317fhcxyhu2/Oz8LebWTdQlz2p2HgpB1dHo52kvtp60zbP8Gzsd6SXceCkLWoZ7LdRSQ3g7B6pTWXoq53MzgjtAFc7n6N762zmjtx1xu7nBHaMj/UVEZTo/j5mYMA/THP9ZZwx2hS+4YVLst7MWw92LrPVCd0Z2HgpB10F6Ogc3xsPfC9VLqczYt3HkoCFnHFHfdtPfb/vX+nTsPBSHr+AMVi38+AUs63gAAAABJRU5ErkJggg=="),
+)
+
+def prestige_teaser_artwork():
+    import base64
+    from PIL import ImageDraw, ImageFont
+    canvas=Image.new("RGBA",(480,100),(0,0,0,0))
+    draw=ImageDraw.Draw(canvas)
+    font=ImageFont.load_default(size=20)
+    for i,(name,encoded) in enumerate(_PRESTIGE_SPRITES):
+        sprite=Image.open(io.BytesIO(base64.b64decode(encoded))).convert("RGBA")
+        sprite=sprite.crop(sprite.getbbox())
+        sprite.thumbnail((48,48),Image.Resampling.NEAREST)
+        x=80+160*i
+        canvas.alpha_composite(sprite,(x-sprite.width//2,8+(48-sprite.height)//2))
+        draw.text((x,72),name,fill="#D2AA7A",font=font,anchor="mm")
+    out=io.BytesIO()
+    canvas.save(out,format="PNG")
+    return out.getvalue()
+
+
 class StandardInfoView(discord.ui.View):
     """Persistent informational navigation; no ticket or role mutations."""
     def __init__(self,cog):
@@ -525,7 +550,12 @@ class StandardInfoView(discord.ui.View):
         # menu. Keep the information private in a followup, not on the panel.
         await interaction.response.edit_message(view=StandardInfoView(self.cog),
             allowed_mentions=NO_MENTIONS)
-        if filename:
+        if kind=="ranks":
+            data=await asyncio.to_thread(prestige_teaser_artwork)
+            embed.set_image(url="attachment://novus-prestige-preview.png")
+            await interaction.followup.send(embed=embed,file=discord.File(io.BytesIO(data),filename="novus-prestige-preview.png"),
+                ephemeral=True,allowed_mentions=NO_MENTIONS)
+        elif filename:
             artwork_key={"requirements":"application","trials":"trials","diary":"pvm-diary"}[kind]
             try:
                 data=await asyncio.to_thread(panel_artwork,artwork_key)
