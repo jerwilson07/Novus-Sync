@@ -708,14 +708,37 @@ class VerifyCog(commands.Cog):
                         if len(saved)==1:graduation_episode=saved[0][0]
                 except sqlite3.Error:
                     logger.exception("Trial graduation episode lookup failed member=%s",member.id)
+            from trial_cp_graduation import gate_requested, policy_ready, require_trial_graduation, entry_rank_plan
+            staged_policy = gate_requested()
+            if staged_policy and (was_trial or not already):
+                if not policy_ready():
+                    raise ValueError("Trial graduation policy is not fully enabled.")
+                if actor.id == member.id:
+                    raise ValueError("Another staff member must approve your membership.")
+                if was_trial:
+                    await require_trial_graduation(self.bot, guild, actor, member, graduation_episode)
+                    # Evidence requests can overlap a role or episode change. Re-read
+                    # before using the shared transition; never reuse an old episode.
+                    member = await guild.fetch_member(member.id)
+                    if verified not in member.roles or trial not in member.roles or full in member.roles or friend in member.roles:
+                        raise ValueError("Trial membership changed during verification. Refresh the review.")
+                    with sqlite3.connect("wom_multi.db",timeout=15) as conn:
+                        current = conn.execute("SELECT episode_id FROM trial_analytics_episodes WHERE guild_id=? AND discord_id=? AND ended_at IS NULL",(guild.id,member.id)).fetchall()
+                    if current != [(graduation_episode,)]:
+                        raise ValueError("Trial episode changed during verification. Refresh the review.")
             add = []
+            remove_rank = []
             if not already:
                 add.append(full)
-            if not any(r.id in TENURE_IDS for r in member.roles):
+            if staged_policy and (was_trial or not already):
+                rank_add, rank_remove = entry_rank_plan(r.id for r in member.roles)
+                add.extend(unique_role(guild, "Duellist") for _ in rank_add)
+                remove_rank.extend(unique_role(guild, "Squire") for _ in rank_remove)
+            elif not any(r.id in TENURE_IDS for r in member.roles):
                 add.append(squire)
             if add:
                 await member.add_roles(*add, reason=f"Novus approval by {actor.id}")
-            remove = [r for r in (friend, trial) if r in member.roles]
+            remove = [r for r in (friend, trial) if r in member.roles] + remove_rank
             if remove:
                 await member.remove_roles(*remove, reason=f"Novus approval by {actor.id}")
             if graduation_episode is not None:
