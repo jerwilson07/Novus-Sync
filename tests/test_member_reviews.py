@@ -115,3 +115,16 @@ class LegacyMigrationTests(unittest.TestCase):
         for text in ("Staff","123","original time","Report text","Review","Incident","Original reason"):
             self.assertIn(text,preview)
         self.assertNotEqual(legacy_marker(123,1),legacy_marker(123,2))
+
+
+class ArchiveTitleTests(unittest.TestCase):
+    def test_identifiable_private_titles_and_bounded_names(self):
+        import discord
+        from datetime import datetime, timezone
+        from cogs.member_reviews_cog import review_thread_title, legacy_display_title
+        case=discord.utils.time_snowflake(datetime(2026,12,16,tzinfo=timezone.utc))
+        self.assertEqual(review_thread_title("Strike","Vecs",case),"Strike | Vecs | 2026-12-16")
+        self.assertEqual(legacy_display_title("Original member report"),"Legacy | Original member report")
+        long=review_thread_title("Warning","😀"*100,case)
+        self.assertLessEqual(len(long.encode("utf-16-le"))//2,100)
+        self.assertTrue(long.endswith(" | 2026-12-16"))

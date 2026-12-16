@@ -94,6 +94,14 @@ class ReviewStore:
             db.execute("UPDATE member_reviews SET thread_id=? WHERE thread_id=?", (target_id,source_id))
             db.execute("UPDATE legacy_review_migration SET completed=1 WHERE source_id=? AND target_id=?", (source_id,target_id))
 
+    def archive_rows(self):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT * FROM member_reviews ORDER BY case_id").fetchall()
+
+    def completed_migrations(self):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT * FROM legacy_review_migration WHERE completed=1 ORDER BY source_id").fetchall()
+
     def legacy_status(self, key, value=None):
         with closing(self.connect()) as db, db:
             if value is not None:
@@ -161,6 +169,7 @@ async def archive_destination(guild):
             overwrite.manage_threads = allowed
             await chat.set_permissions(role,overwrite=overwrite,
                                        reason="Novus private disciplinary archives: moderator and above")
+    chat=await guild.fetch_channel(MOD_CHAT_ID)
     # Check combined roles/member-specific overrides, not merely the Trial Moderator role.
     # Fetch a complete membership list when the cache is not complete; fail closed on error.
     members = guild.members if guild.chunked else [m async for m in guild.fetch_members(limit=None)]
@@ -201,6 +210,23 @@ async def legacy_source(guild):
             log.warning("Legacy member review migration withheld: source permissions unsafe")
             return None
     return forum
+
+
+def bounded_thread_title(prefix, name, suffix=""):
+    clean=" ".join(str(name).split()) or "Unidentified member"
+    # Keep prefix and suffix intact within Discord's 100-character limit.
+    budget=100-len((prefix+suffix).encode("utf-16-le"))//2
+    clean=clean.encode("utf-16-le")[:max(0,budget)*2].decode("utf-16-le",errors="ignore").rstrip()
+    return prefix+clean+suffix
+
+
+def review_thread_title(kind, name, case_id):
+    date=discord.utils.snowflake_time(case_id).strftime("%Y-%m-%d")
+    return bounded_thread_title(f"{kind} | ",name,f" | {date}")
+
+
+def legacy_display_title(original):
+    return bounded_thread_title("Legacy | ",original)
 
 
 def legacy_thread_name(source_id):
@@ -330,8 +356,109 @@ async def migrate_legacy_thread(store,chat,source):
     source_ids=[m.id async for m in source.history(limit=None,oldest_first=True)]
     if source_ids!=[m.id for m in messages]:
         raise ValueError("Source changed during migration; will retry")
+    # Keep the neutral recovery name until the durable mapping is recorded.
     await target.edit(archived=True,locked=True)
     store.migration_finish(source.id,target.id)
+
+
+async def sanitize_review_alerts(store,chat):
+    if store.legacy_status("anonymous_alerts_v2"):
+        return
+    ids={row["case_id"] for row in store.archive_rows()}
+    if ids:
+        # Include earlier alerts for these cases, even if an alert was not recorded in the ledger.
+        async for msg in chat.history(limit=None,after=discord.Object(id=min(ids))):
+            if msg.author.id!=chat.guild.me.id or len(msg.embeds)!=1:
+                continue
+            e=msg.embeds[0]
+            footer=e.footer.text or ""
+            if not footer.startswith("Case ") or not footer[5:].isdigit() or int(footer[5:]) not in ids:
+                continue
+            if e.title not in ("NOVUS | Confidential Member Review","NOVUS | Warning Recorded",
+                               "NOVUS | Strike Recorded","NOVUS | Disciplinary Review Required"):
+                continue
+            safe=discord.Embed(title="NOVUS | Confidential Member Review",color=CHAMPAGNE,timestamp=e.timestamp)
+            safe.set_author(name="Member Reviews",icon_url=novus_icon_url(chat.guild))
+            safe.description="A confidential member review has been recorded. Moderator and above may access the private archive."
+            safe.set_footer(text=footer)
+            await msg.edit(content=None,embed=safe,allowed_mentions=NONE)
+    store.legacy_status("anonymous_alerts_v2","1")
+
+
+async def safe_archive_rename(chat,thread_id,title):
+    thread=await chat.guild.fetch_channel(thread_id)
+    if (not isinstance(thread,discord.Thread) or not thread.is_private()
+            or thread.parent_id!=chat.id or thread.invitable or thread.owner_id!=chat.guild.me.id):
+        return False
+    # Do not rename a thread with a non-senior participant.
+    for participant in await thread.fetch_members():
+        if participant.id==chat.guild.me.id:
+            continue
+        member=chat.guild.get_member(participant.id)
+        if member is None or not archive_staff(member):
+            return False
+    if thread.name!=title:
+        await thread.edit(name=title,archived=thread.archived,locked=thread.locked,
+                          reason="Make confidential member review identifiable to senior staff")
+    return True
+
+
+async def refresh_archive_titles(store,chat):
+    await sanitize_review_alerts(store,chat)
+    for row in store.completed_migrations():
+        key=f"archive_title_v1:{row['target_id']}"
+        if store.legacy_status(key):
+            continue
+        target=await chat.guild.fetch_channel(row["target_id"])
+        if not isinstance(target,discord.Thread) or not target.is_private() or target.parent_id!=chat.id:
+            continue
+        original=None
+        async for msg in target.history(limit=10,oldest_first=True):
+            if msg.author.id!=chat.guild.me.id or not msg.content.startswith("NOVUS | Legacy Member Review"):
+                continue
+            for line in msg.content.splitlines():
+                if line.startswith("**Original post:** "):
+                    original=line.removeprefix("**Original post:** ").strip()
+                    break
+            if original:
+                break
+        if original and await safe_archive_rename(chat,target.id,legacy_display_title(original)):
+            store.legacy_status(key,"1")
+    migrated={row["target_id"] for row in store.completed_migrations()}
+    for row in store.archive_rows():
+        if row["thread_id"] in migrated:
+            continue
+        key=f"archive_title_v1:{row['thread_id']}"
+        if store.legacy_status(key):
+            continue
+        try:
+            thread=await chat.guild.fetch_channel(row["thread_id"])
+        except discord.NotFound:
+            continue
+        if not isinstance(thread,discord.Thread) or not thread.is_private() or thread.parent_id!=chat.id:
+            continue
+        if thread.name!=f"Member Review | {row['case_id']}":
+            store.legacy_status(key,"1")
+            continue
+        name=None
+        async for msg in thread.history(limit=10,oldest_first=True):
+            if msg.author.id!=chat.guild.me.id:
+                continue
+            for embed in msg.embeds:
+                for field in embed.fields:
+                    if field.name=="Subject":
+                        for line in field.value.splitlines():
+                            if line.startswith("Primary RSN: **") and line.endswith("**"):
+                                candidate=line[len("Primary RSN: **"):-2]
+                                if candidate!="Unlinked / verify manually":
+                                    name=candidate
+            if name:
+                break
+        if not name:
+            member=chat.guild.get_member(row["member_id"])
+            name=member.display_name if member else f"Member {row['member_id']}"
+        if await safe_archive_rename(chat,thread.id,review_thread_title(row["kind"],name,row["case_id"])):
+            store.legacy_status(key,"1")
 
 
 async def migrate_legacy_reviews(store,chat):
@@ -501,8 +628,9 @@ class MemberReviews(commands.Cog):
                 return
             count=self.store.strikes(member.id)+int(kind=="Strike")
             embed=case_embed(interaction.guild,member,interaction.user,kind,fields,interaction.id,count)
-            # Neutral thread name avoids exposing identities in the shared parent.
-            title=f"Member Review | {interaction.id}"
+            rsn=primary_rsn(member)
+            name=member.display_name if rsn=="Unlinked / verify manually" else rsn
+            title=review_thread_title(kind,name,interaction.id)
             files=[]
             thread=None
             try:
@@ -552,15 +680,7 @@ class MemberReviews(commands.Cog):
                                 color=CHAMPAGNE,timestamp=discord.utils.utcnow())
             embed.set_author(name="Member Reviews",icon_url=novus_icon_url(chat.guild))
             embed.description="A new confidential member review has been recorded. Moderator and above may access the private archive."
-            # Older ledger rows can point to the legacy forum; do not link them in mod-chat.
-            thread=chat.guild.get_thread(row["thread_id"])
-            if thread is None:
-                try:
-                    thread=await chat.guild.fetch_channel(row["thread_id"])
-                except discord.HTTPException:
-                    thread=None
-            if isinstance(thread,discord.Thread) and thread.is_private() and thread.parent_id==chat.id:
-                embed.description+=f"\n**Private case:** <#{thread.id}>"
+            # Do not render a private channel mention in the shared parent; it could reveal the case title.
             embed.set_footer(text=marker)
             msg=await chat.send(embed=embed,allowed_mentions=NONE)
             self.store.notified(row["case_id"],msg.id)
@@ -583,6 +703,7 @@ class MemberReviews(commands.Cog):
                     await self.notify(chat,row)
                 try:
                     await migrate_legacy_reviews(self.store,chat)
+                    await refresh_archive_titles(self.store,chat)
                 except (ValueError,OSError,asyncio.TimeoutError,discord.HTTPException,sqlite3.Error):
                     log.exception("Historical member review migration incomplete; originals retained")
             except (sqlite3.Error,discord.HTTPException):
