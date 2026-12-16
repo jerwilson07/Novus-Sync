@@ -2254,12 +2254,17 @@ class MemberReviews(commands.Cog):
                 destination=await self.council_log_destination(guild,destination_name)
                 # Discord currently exposes a channel type unsupported by this discord.py build.
                 # Resolve from the gateway text-channel cache and fetch the single match directly.
-                sources=[c for c in guild.text_channels if c.name.casefold()==source_name]
+                def source_key(name):
+                    return re.sub(r"[^a-z0-9]","",name.casefold())
+                key=source_key(source_name)
+                sources=[c for c in guild.text_channels if source_key(c.name)==key]
                 if len(sources)!=1:
-                    log.warning("Council %s source discovery blocked: found %s exact matches",destination_name,len(sources))
+                    near=[f"{c.id}:{c.name}" for c in guild.text_channels
+                          if any(term in source_key(c.name) for term in ("logged","audit","osrsupdate","messagelog"))]
+                    log.warning("Council %s source discovery blocked: found %s normalized matches; candidates=%s",destination_name,len(sources),near[:20])
                     continue
                 source=await guild.fetch_channel(sources[0].id)
-                if not isinstance(source,discord.TextChannel) or source.name.casefold()!=source_name:
+                if not isinstance(source,discord.TextChannel) or source_key(source.name)!=key:
                     raise ValueError("Legacy source changed during discovery")
                 if source.id in {destination.parent_id,MOD_CHAT_ID}:
                     raise ValueError("Unexpected Council archive source")
