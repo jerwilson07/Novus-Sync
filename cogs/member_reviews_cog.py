@@ -1833,13 +1833,16 @@ class MemberReviews(commands.Cog):
         self.bot = bot
         self.store = ReviewStore(DATA_DIR / "member_reviews.sqlite3")
         self.lock = asyncio.Lock()
+        self.audit_lock = asyncio.Lock()
 
     async def cog_load(self):
         self.retry_alerts.start()
+        self.sync_council_history.start()
         log.info("Native audit listener loaded; guild_messages=%s message_content=%s",self.bot.intents.guild_messages,self.bot.intents.message_content)
 
     async def cog_unload(self):
         self.retry_alerts.cancel()
+        self.sync_council_history.cancel()
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self,payload):
@@ -1860,23 +1863,9 @@ class MemberReviews(commands.Cog):
             message=payload.cached_message
             if message is not None and message.author.bot:
                 return
-            council=await guild.fetch_channel(1532825723511767246)
-            if not isinstance(council,discord.TextChannel) or council.permissions_for(guild.default_role).view_channel:
-                log.warning("Native audit destination validation blocked")
+            destination=await self.moderation_audit_destination(guild)
+            if destination is None:
                 return
-            if any(council.permissions_for(m).view_channel and not m.bot and not m.guild_permissions.administrator and not any(r.name.casefold() in ("council","founder") for r in m.roles) for m in guild.members):
-                log.warning("Native audit Council viewer validation blocked")
-                return
-            async with self.lock:
-                candidates=[t for t in await guild.active_threads() if t.parent_id==council.id and t.name=="Audit Logs" and not t.is_private()]
-                async for t in council.archived_threads(limit=None):
-                    if t.name=="Audit Logs":
-                        candidates.append(t)
-                if len(candidates)>1:
-                    log.warning("Native audit blocked: multiple Council Audit Logs threads")
-                    return
-                destination=candidates[0] if candidates else await council.create_thread(name="Audit Logs",type=discord.ChannelType.public_thread,auto_archive_duration=1440,reason="Native Council audit logging")
-                log.info("Native audit destination resolved: %s",destination.id)
             if message is None:
                 description=f"Message deleted in <#{channel.id}>. Original author and content unavailable."
             else:
@@ -1920,32 +1909,86 @@ class MemberReviews(commands.Cog):
         for message_id in sorted(payload.message_ids):
             await self.on_raw_message_delete(SimpleNamespace(guild_id=payload.guild_id,channel_id=payload.channel_id,message_id=message_id,cached_message=cached.get(message_id)))
 
-    async def moderation_audit_destination(self,guild):
+    @commands.Cog.listener()
+    async def on_message_edit(self,before,after):
+        if (after.guild is None or after.guild.id!=GUILD_ID or after.author.bot
+                or before.content==after.content):
+            return
+        channel=after.channel
+        ignored={1532825723511767246,MOD_CHAT_ID,1554662796979863592,1534250518107390067}
+        if channel.id in ignored or getattr(channel,"parent_id",None) in ignored:
+            return
+        if any(getattr(c,"name","").casefold() in {"event-planning","event planning","audit logs","osrs updates"} for c in (channel,getattr(channel,"parent",None))):
+            return
+        try:
+            destination=await self.moderation_audit_destination(after.guild)
+            embed=discord.Embed(description=f"**Message edited by {after.author.mention} in {channel.mention}**",
+                colour=discord.Colour.orange(),timestamp=after.edited_at or datetime.now(timezone.utc))
+            embed.add_field(name="Before",value=(before.content or "(No text content)")[:1024],inline=False)
+            embed.add_field(name="After",value=(after.content or "(No text content)")[:1024],inline=False)
+            embed.add_field(name="Source",value=f"[Jump to message]({after.jump_url})",inline=False)
+            embed.set_footer(text=f"Message ID: {after.id}")
+            if destination.archived:
+                await destination.edit(archived=False)
+            await destination.send(embed=embed,allowed_mentions=NONE)
+            log.info("Native audit edit delivered")
+        except Exception:
+            log.exception("Native audit edit delivery failed")
+
+    async def council_log_destination(self,guild,name):
+        if guild.id!=GUILD_ID or name not in {"Audit Logs","OSRS Updates"}:
+            raise ValueError("Unexpected Council log destination")
         council=await guild.fetch_channel(1532825723511767246)
         if not isinstance(council,discord.TextChannel) or council.permissions_for(guild.default_role).view_channel:
-            log.warning("Native audit destination validation blocked")
-            return
-        if any(council.permissions_for(m).view_channel and not m.bot and not m.guild_permissions.administrator and not any(r.name.casefold() in ("council","founder") for r in m.roles) for m in guild.members):
-            log.warning("Native audit Council viewer validation blocked")
-            return
-        async with self.lock:
-            candidates=[t for t in await guild.active_threads() if t.parent_id==council.id and t.name=="Audit Logs" and not t.is_private()]
+            raise ValueError("Council log parent is not restricted")
+        allowed={ROLE_IDS["council"],ROLE_IDS["founder"]}
+        # Reject role-based access that could expose the public thread even to uncached members.
+        for role in guild.roles:
+            if (role.id not in allowed and not role.is_bot_managed()
+                    and not role.permissions.administrator and council.permissions_for(role).view_channel):
+                raise ValueError(f"Unexpected Council viewer role: {role.id}")
+        def unauthorized(member):
+            return (not member.bot and not member.guild_permissions.administrator
+                    and not any(role.id in allowed for role in member.roles)
+                    and council.permissions_for(member).view_channel)
+        if any(unauthorized(member) for member in guild.members):
+            raise ValueError("Council parent visible to non-Council members")
+        for target,overwrite in council.overwrites.items():
+            if isinstance(target,discord.Role) or overwrite.view_channel is not True:
+                continue
+            member=guild.get_member(target.id)
+            if member is None:
+                try:
+                    member=await guild.fetch_member(target.id)
+                except discord.NotFound:
+                    continue
+            if unauthorized(member):
+                raise ValueError("Unexpected direct Council viewer")
+        async with self.audit_lock:
+            candidates={t.id:t for t in await guild.active_threads()
+                        if t.parent_id==council.id and t.name==name and not t.is_private()}
             async for t in council.archived_threads(limit=None):
-                if t.name=="Audit Logs":
-                    candidates.append(t)
+                if t.name==name and not t.is_private():
+                    candidates[t.id]=t
             if len(candidates)>1:
-                log.warning("Native audit blocked: multiple Council Audit Logs threads")
-                return
-            destination=candidates[0] if candidates else await council.create_thread(name="Audit Logs",type=discord.ChannelType.public_thread,auto_archive_duration=1440,reason="Native Council audit logging")
-            log.info("Native audit destination resolved: %s",destination.id)
-        return destination
+                raise ValueError(f"Multiple Council {name} threads")
+            destination=next(iter(candidates.values()),None)
+            if destination is None:
+                destination=await council.create_thread(name=name,type=discord.ChannelType.public_thread,
+                    auto_archive_duration=1440,reason="Native Council logging")
+            if destination.parent_id!=council.id or destination.is_private():
+                raise ValueError("Council log destination mismatch")
+            return destination
+
+    async def moderation_audit_destination(self,guild):
+        return await self.council_log_destination(guild,"Audit Logs")
 
     @commands.Cog.listener()
     async def on_audit_log_entry_create(self,entry):
         if entry.guild.id!=GUILD_ID or entry.user is None or entry.user.bot:
             return
         action=entry.action.name
-        labels={"ban":"Member banned","unban":"Member unbanned","kick":"Member kicked","role_create":"Role created","role_update":"Role updated","role_delete":"Role deleted","channel_create":"Channel created","channel_update":"Channel updated","channel_delete":"Channel deleted","overwrite_create":"Channel permissions created","overwrite_update":"Channel permissions updated","overwrite_delete":"Channel permissions removed","guild_update":"Server updated"}
+        labels={"ban":"Member banned","unban":"Member unbanned","kick":"Member kicked","role_create":"Role created","role_update":"Role updated","role_delete":"Role deleted","channel_create":"Channel created","channel_update":"Channel updated","channel_delete":"Channel deleted","overwrite_create":"Channel permissions created","overwrite_update":"Channel permissions updated","overwrite_delete":"Channel permissions removed","guild_update":"Server updated","member_role_update":"Member roles changed","invite_create":"Invite created","invite_delete":"Invite deleted"}
         if action=="member_update":
             before=entry.before
             after=entry.after
@@ -1972,6 +2015,11 @@ class MemberReviews(commands.Cog):
                         changes.extend(f"{key}: {name} {'enabled' if enabled else 'disabled'}" for name,enabled in value if getattr(previous,name,None)!=enabled)
                 elif key in {"name","nick","timed_out_until","slowmode_delay","nsfw","topic"}:
                     changes.append(f"{key}: {getattr(entry.before,key,None)} → {value}")
+            if action=="member_role_update":
+                added=getattr(entry.after,"roles",[]) or []
+                removed=getattr(entry.before,"roles",[]) or []
+                changes.extend(f"Added: {role.name}" for role in added)
+                changes.extend(f"Removed: {role.name}" for role in removed)
             if changes:
                 embed.add_field(name="Changes",value="\n".join(changes)[:1024],inline=False)
             if entry.reason:
@@ -1985,8 +2033,8 @@ class MemberReviews(commands.Cog):
         except Exception:
             log.exception("Native moderation audit delivery failed")
 
-    @commands.Cog.listener()
-    async def on_message(self,message):
+    @commands.Cog.listener("on_message")
+    async def on_audit_invite_message(self,message):
         if message.guild is None or message.guild.id!=GUILD_ID or message.author.bot:
             return
         channel=message.channel
@@ -2195,54 +2243,103 @@ class MemberReviews(commands.Cog):
                 await self.remove_archive_access(thread.guild,thread_member.id)
 
     @tasks.loop(minutes=2)
+    async def sync_council_history(self):
+        """Copy legacy sources in bounded batches; never remove original messages or channels."""
+        guild=self.bot.get_guild(GUILD_ID)
+        if guild is None:
+            return
+        for source_name,destination_name,continuous in (
+                ("loggedmsgs","Audit Logs",False),("osrs-updates","OSRS Updates",True)):
+            try:
+                destination=await self.council_log_destination(guild,destination_name)
+                # Discord currently exposes a channel type unsupported by this discord.py build.
+                # Resolve from the gateway text-channel cache and fetch the single match directly.
+                def source_key(name):
+                    return re.sub(r"[^a-z0-9]","",name.casefold())
+                key=source_key(source_name)
+                sources=[c for c in guild.text_channels if source_key(c.name)==key]
+                if len(sources)!=1:
+                    near=[f"{c.id}:{c.name}" for c in guild.text_channels
+                          if any(term in source_key(c.name) for term in ("logged","audit","osrsupdate","messagelog"))]
+                    log.warning("Council %s source discovery blocked: found %s normalized matches; candidates=%s",destination_name,len(sources),near[:20])
+                    continue
+                source=await guild.fetch_channel(sources[0].id)
+                if not isinstance(source,discord.TextChannel) or source_key(source.name)!=key:
+                    raise ValueError("Legacy source changed during discovery")
+                if source.id in {destination.parent_id,MOD_CHAT_ID}:
+                    raise ValueError("Unexpected Council archive source")
+                prefix=f"council_history_v1:{source.id}:{destination.id}"
+                if not continuous and self.store.legacy_status(prefix+":complete"):
+                    continue
+                newest=[m async for m in source.history(limit=1)]
+                if not newest:
+                    log.info("Council %s source empty: %s",destination_name,source.id)
+                    continue
+                limit_id=newest[0].id
+                if not continuous:
+                    saved=self.store.legacy_status(prefix+":cutoff")
+                    if saved:
+                        limit_id=int(saved)
+                    else:
+                        self.store.legacy_status(prefix+":cutoff",str(limit_id))
+                last=int(self.store.legacy_status(prefix+":cursor") or 0)
+                if continuous and last>=limit_id:
+                    continue
+                batch=[m async for m in source.history(limit=25,oldest_first=True,
+                        after=discord.Object(id=last),before=discord.Object(id=limit_id+1))]
+                # Find only our own copies. A restart between sending and saving the cursor
+                # can leave at most one source message pending reconciliation.
+                existing={}
+                async for message in destination.history(limit=150):
+                    if message.author.id==guild.me.id and message.content.startswith("Original message ID: "):
+                        marker=message.content.split("\n",1)[0]
+                        if marker in existing:
+                            raise ValueError("Duplicate Council archive marker")
+                        existing[marker]=message
+                for message in batch:
+                    if destination.archived:
+                        destination=await destination.edit(archived=False)
+                    await copy_legacy_message(destination,message,guild.filesize_limit,existing)
+                    self.store.legacy_status(prefix+":cursor",str(message.id))
+                    last=message.id
+                log.info("Council %s archive verified batch: source=%s destination=%s count=%s cursor=%s cutoff=%s",
+                         destination_name,source.id,destination.id,len(batch),last,limit_id)
+                if last>=limit_id or not batch:
+                    if not continuous:
+                        # Read back every source record and compare the uploaded metadata and evidence.
+                        originals={m.id:m async for m in source.history(limit=None,oldest_first=True,
+                            before=discord.Object(id=limit_id+1))}
+                        copied={}
+                        async for msg in destination.history(limit=None):
+                            if msg.author.id==guild.me.id and msg.content.startswith("Original message ID: "):
+                                marker=msg.content.split("\n",1)[0]
+                                if marker in copied:
+                                    raise ValueError("Duplicate Council history copy")
+                                copied[marker]=msg
+                        for original in originals.values():
+                            groups=[original.attachments[i:i+9] for i in range(0,len(original.attachments),9)] or [[]]
+                            for i,group in enumerate(groups):
+                                msg=copied.get(legacy_marker(original.id,i+1))
+                                if msg is None or not await copied_part_matches(msg,legacy_record(original),group,i==0):
+                                    raise ValueError("Council history verification failed")
+                        self.store.legacy_status(prefix+":complete",str(len(originals)))
+                        log.info("Council Audit Logs historical snapshot PASS: %s messages; source retained",len(originals))
+                    else:
+                        log.info("Council OSRS Updates caught up through %s; source retained",last)
+            except (ValueError,OSError,discord.DiscordException,sqlite3.Error):
+                log.exception("Council %s migration blocked; source retained",destination_name)
+
+    @sync_council_history.before_loop
+    async def before_council_history(self):
+        await self.bot.wait_until_ready()
+
+    @tasks.loop(minutes=2)
     async def retry_alerts(self):
         guild=self.bot.get_guild(GUILD_ID)
         if guild is None:
             return
         async with self.lock:
             try:
-                if not getattr(self,"_audit_thread_ready",False):
-                    try:
-                        council=await guild.fetch_channel(1532825723511767246)
-                        if not isinstance(council,discord.TextChannel):
-                            raise ValueError("Council destination is not a text channel")
-                        # Public threads inherit the parent channel's view permissions.
-                        if any(council.permissions_for(member).view_channel and not member.bot and not member.guild_permissions.administrator and not any(role.name.casefold() in ("council","founder") for role in member.roles) for member in guild.members):
-                            raise ValueError("Council parent visible to non-Council members; public audit thread blocked")
-                        if council.permissions_for(guild.default_role).view_channel:
-                            raise ValueError("Council parent visible to everyone")
-                        threads=[t for t in await guild.active_threads() if t.parent_id==council.id and t.name=="Audit Logs" and not t.is_private()]
-                        async for t in council.archived_threads(limit=None):
-                            if t.name=="Audit Logs":
-                                threads.append(t)
-                        if len(threads)>1:
-                            raise ValueError("Multiple public Audit Logs threads")
-                        if threads:
-                            audit=threads[0]
-                        else:
-                            audit=await council.create_thread(name="Audit Logs",type=discord.ChannelType.public_thread,auto_archive_duration=1440,reason="Council audit logging destination for MEE6")
-                        self._audit_thread_ready=True
-                        log.info("Council Audit Logs destination ready: %s",audit.id)
-                    except (ValueError,discord.HTTPException):
-                        log.exception("Council Audit Logs setup blocked")
-                if not getattr(self,"_osrs_updates_thread_ready",False):
-                    try:
-                        parent=await guild.fetch_channel(1532825723511767246)
-                        if not isinstance(parent,discord.TextChannel) or parent.permissions_for(guild.default_role).view_channel:
-                            raise ValueError("OSRS Updates parent is not restricted")
-                        if any(parent.permissions_for(m).view_channel and not m.bot and not m.guild_permissions.administrator and not any(r.name.casefold() in ("council","founder") for r in m.roles) for m in guild.members):
-                            raise ValueError("OSRS Updates parent has unexpected viewers")
-                        candidates=[t for t in await guild.active_threads() if t.parent_id==parent.id and t.name=="OSRS Updates" and not t.is_private()]
-                        async for t in parent.archived_threads(limit=None):
-                            if t.name=="OSRS Updates":
-                                candidates.append(t)
-                        if len(candidates)>1:
-                            raise ValueError("Multiple OSRS Updates threads")
-                        thread=candidates[0] if candidates else await parent.create_thread(name="OSRS Updates",type=discord.ChannelType.public_thread,auto_archive_duration=1440,reason="Separate OSRS updates destination")
-                        self._osrs_updates_thread_ready=True
-                        log.info("Council OSRS Updates destination ready: %s",thread.id)
-                    except (ValueError,discord.HTTPException):
-                        log.exception("Council OSRS Updates setup blocked")
                 chat=await archive_destination(guild)
                 if not chat:
                     return
