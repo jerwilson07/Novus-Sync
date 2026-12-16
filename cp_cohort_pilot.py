@@ -136,13 +136,31 @@ CP_LOG_NAMES=frozenset((
     "holy ornament kit","sanguine ornament kit","sanguine dust"))
 CP_TASK_NAMES=frozenset(("vardorvis sleeper","duke sucellus sleeper","leviathan sleeper",
                          "whispered","the vi jad challenge"))
+def provider_update_time(raw):
+    """RuneProfile stores PostgreSQL timestamps without a timezone.
+    Do not assume a timezone for historical, diagnostic-only evidence.
+    """
+    if not isinstance(raw,str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?",raw):
+        raise ValueError("Invalid provider update time")
+    try:
+        updated=dt.datetime.fromisoformat(raw.replace("Z","+00:00"))
+    except ValueError:
+        raise ValueError("Invalid provider update time") from None
+    now=dt.datetime.now(dt.timezone.utc)
+    if updated.tzinfo is None:
+        if updated>now.replace(tzinfo=None)+dt.timedelta(hours=14,minutes=2):
+            raise ValueError("Invalid provider update time")
+        return updated,"timezone_unspecified"
+    if updated>now+dt.timedelta(minutes=2):
+        raise ValueError("Invalid provider update time")
+    return updated,"offset_verified"
+
 def cp_evidence(summary,collection,tasks):
     from cogs.runeprofile_cog import parse_tasks
     if not isinstance(summary,dict) or str(summary.get("username","")).casefold()!="vecs":
         raise ValueError("RuneProfile identity mismatch")
-    updated=dt.datetime.fromisoformat(summary["updatedAt"].replace("Z","+00:00"))
-    if updated.tzinfo is None or updated>dt.datetime.now(dt.timezone.utc)+dt.timedelta(minutes=2):
-        raise ValueError("Invalid provider update time")
+    updated,timestamp_kind=provider_update_time(summary.get("updatedAt"))
     if not isinstance(collection,dict) or not isinstance(collection.get("tabs"),list) or not collection["tabs"]:
         raise ValueError("Missing collection log")
     found={}
@@ -173,7 +191,8 @@ def cp_evidence(summary,collection,tasks):
     completed=sorted({t["name"].casefold() for t in tasks["data"] if isinstance(t,dict)
         and t.get("completed") is True and t.get("exempt") is False and isinstance(t.get("name"),str)
         and t["name"].casefold() in CP_TASK_NAMES})
-    return {"username":"Vecs","updated_at":updated.isoformat(),"collection_obtained":expected,
+    return {"username":"Vecs","updated_at":updated.isoformat(),"timestamp_kind":timestamp_kind,
+            "observed_at":dt.datetime.now(dt.timezone.utc).isoformat(),"diagnostic_only":True,"collection_obtained":expected,
             "items":[{"id":i,"name":n} for i,n in sorted(found.items())],
             "ca_tier":tier,"ca_points":points,"completed_tasks":completed}
 
