@@ -495,13 +495,13 @@ class StandardInfoView(discord.ui.View):
             ))
             filename="reqs.png"
         elif kind=="trials":
-            embed=discord.Embed(title="NOVUS | Trial Membership Pathways",color=CHAMPAGNE,
-                description="Applicants may satisfy entry requirements by completing **one** of the following pathways:")
-            for title,duration,body in (
+            pathways=(
                 ("KC Requirements","1 Month","Meet our standard membership KC requirements."),
                 ("Raid Prep Program (RPP)","1 Month","Complete **Novus-selected KC requirements and Combat Achievements.**"),
-                ("Raid Trial","Up to 2 Weeks","Obtain **3 unique member vouches** from Novus members through raids.")):
-                embed.add_field(name=title,value=f"Duration: {duration}\n{body}",inline=False)
+                ("Raid Trial","Up to 2 Weeks","Obtain **vouches from 3 different Novus members** through raids."))
+            embed=discord.Embed(title="NOVUS | Trial Membership Pathways",color=CHAMPAGNE,
+                description="Applicants may satisfy entry requirements by completing **one** of the following pathways:\n\n"+
+                "\n\n".join(f"**{title}**\nDuration: {duration}\n{body}" for title,duration,body in pathways))
             filename="rpp.png"
         elif kind=="ranks":
             from cogs.tasks_cog import PROMOTION_THRESHOLDS
