@@ -1610,6 +1610,63 @@ async def refresh_archive_titles(store,chat):
     log.info("Member review consolidation complete: %s members, %s unresolved",len(grouped),unresolved)
 
 
+async def audit_legacy_cutover(store,chat):
+    # Read-only Discord reconciliation; no messages, permissions or threads are changed.
+    if not store.legacy_status("verified_complete") or not store.legacy_status("member_consolidation_v2"):
+        return
+    forum=await chat.guild.fetch_channel(MEMBER_REVIEWS_ID)
+    if not isinstance(forum,discord.ForumChannel):
+        raise ValueError("Legacy audit source is not a forum")
+    sources={t.id:t for t in await chat.guild.active_threads() if t.parent_id==forum.id}
+    async for t in forum.archived_threads(limit=None):
+        sources[t.id]=t
+    mappings={r["source_id"]:r["target_id"] for r in store.completed_migrations()}
+    if set(sources)!=set(mappings):
+        raise ValueError("Legacy audit source mapping mismatch")
+    expected={}
+    actual={}
+    metadata={}
+    count=0
+    for source_id,source in sources.items():
+        target_id=mappings[source_id]
+        seen=set()
+        while store.consolidated(target_id):
+            if target_id in seen:
+                raise ValueError("Legacy audit consolidation cycle")
+            seen.add(target_id)
+            target_id=store.consolidated(target_id)["target_id"]
+        if target_id not in actual:
+            target=await chat.guild.fetch_channel(target_id)
+            await verify_legacy_target(chat,target)
+            actual[target_id]=Counter()
+            metadata[target_id]={}
+            async for msg in target.history(limit=None):
+                for row in store.saved_metadata(msg.id):
+                    record=json.loads(bytes(row["payload"]))
+                    if isinstance(record,dict) and "message_id" in record:
+                        metadata[target_id].setdefault(record["message_id"],[]).append(record)
+                for attachment in msg.attachments:
+                    payload=await attachment.read()
+                    if re.fullmatch(r"original-\\d+\\.json",attachment.filename):
+                        record=json.loads(payload)
+                        metadata[target_id].setdefault(record["message_id"],[]).append(record)
+                    else:
+                        actual[target_id][file_digest(payload)]+=1
+        wanted=expected.setdefault(target_id,Counter())
+        async for msg in source.history(limit=None):
+            count+=1
+            record=stable_record(legacy_record(msg))
+            if not any(stable_record(saved)==record for saved in metadata[target_id].get(msg.id,[])):
+                raise ValueError(f"Legacy audit missing or changed metadata: source {source_id}, message {msg.id}")
+            for attachment in msg.attachments:
+                wanted[file_digest(await attachment.read())]+=1
+    for target_id,wanted in expected.items():
+        if wanted-actual[target_id]:
+            raise ValueError(f"Legacy audit missing evidence in target {target_id}")
+    log.info("Legacy cutover audit PASS: %s source posts, %s original messages, %s evidence files, %s destination threads",
+             len(sources),count,sum(sum(c.values()) for c in expected.values()),len(actual))
+
+
 async def migrate_legacy_reviews(store,chat):
     if store.legacy_status("verified_complete"):
         return
@@ -1942,6 +1999,12 @@ class MemberReviews(commands.Cog):
                     await clean_archive_messages(self.store,chat)
                     await final_conduct_cleanup(self.store,chat)
                     await organize_conduct_records(self.store,chat)
+                    if not getattr(self,"_cutover_audit_attempted",False):
+                        self._cutover_audit_attempted=True
+                        try:
+                            await audit_legacy_cutover(self.store,chat)
+                        except (ValueError,KeyError,OSError,discord.HTTPException,sqlite3.Error):
+                            log.exception("Legacy cutover audit BLOCKED; retain original forum")
                     for row in self.store.archive_rows():
                         pending=self.store.legacy_status(f"conduct_split_pending:{row['case_id']}")
                         if not pending or pending=="done":
