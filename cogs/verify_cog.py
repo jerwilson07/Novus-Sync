@@ -689,8 +689,13 @@ class VerifyCog(commands.Cog):
             if not already:
                 add.append(full)
             existing_tenure = {r.id for r in member.roles} & TENURE_IDS
-            upgrade_squire = ranking_enabled and not already and existing_tenure == {ROLE_IDS["squire"]}
-            if not existing_tenure or upgrade_squire:
+            # A retry may find Member already added while Trial/Squire remain.
+            # Never remove a higher tenure rank or downgrade an existing member.
+            squire_id = ROLE_IDS["squire"]
+            upgrade_squire = (ranking_enabled and (not already or was_trial)
+                              and squire_id in existing_tenure
+                              and existing_tenure <= {squire_id, entry_rank.id})
+            if not existing_tenure or (upgrade_squire and entry_rank.id not in existing_tenure):
                 add.append(entry_rank)
             if add:
                 await member.add_roles(*add, reason=f"Novus approval by {actor.id}")
