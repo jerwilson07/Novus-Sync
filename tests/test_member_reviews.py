@@ -193,3 +193,39 @@ class MemberArchiveConsolidationTests(unittest.TestCase):
         self.assertEqual(legacy_subject_id({"content":"","embeds":[]},"Vecs | Warning",names,{member,other}),member)
         self.assertIsNone(legacy_subject_id({"content":"Subject: <@123456789012345678> <@223456789012345678>","embeds":[]},"Warning",names,{member,other}))
         self.assertIsNone(legacy_subject_id({"content":"Other members involved: Vecs","embeds":[]},"Unknown",names,{member,other}))
+
+
+class ConductVisualTests(unittest.TestCase):
+    def test_case_layout_preserves_text_and_omits_empty_fields(self):
+        from cogs.member_reviews_cog import formatted_case
+        e=formatted_case("Strike","<@123>","Hokage",
+            [("Reason for strike","RWT"),("Incident description","Original details"),
+             ("Other members involved",""),("Action taken","Original action")],1,None,1)
+        self.assertEqual(e.title,"NOVUS | Strike")
+        self.assertIn("**Strike 1/3**",e.description)
+        self.assertIn("**Reason**\nRWT\n\n**Incident Description**",e.description)
+        self.assertIn("Original action",e.description)
+        self.assertIn("1 attachment",e.description)
+        self.assertNotIn("Other Members",e.description)
+        self.assertEqual(e.footer.text,"Submitted by Hokage")
+        self.assertIsNone(e.author.name)
+
+    def test_legacy_form_labels(self):
+        from cogs.member_reviews_cog import legacy_subject_id
+        member=123456789012345678
+        data={"content":"**Subject of the Report:**\n• RSN(s) involved: Vecs\n• Discord ID's and usernames: <@123456789012345678>\n\n**Reason for Report:**\nSome text","embeds":[]}
+        self.assertEqual(legacy_subject_id(data,"Report",{"vecs":{member}},{member}),member)
+
+    def test_alert_is_anonymous(self):
+        from cogs.member_reviews_cog import conduct_alert
+        e=conduct_alert()
+        self.assertEqual(e.title,"NOVUS | Conduct Record Updated")
+        self.assertEqual(e.footer.text,"Restricted to Moderator and above")
+        self.assertIsNone(e.author.name)
+
+    def test_historical_card_retains_source_text(self):
+        from cogs.member_reviews_cog import historical_card
+        e=historical_card({"author":"Original Staff","created_at":"2026-09-21T21:46:56+00:00","content":"**Reason:** Original text","embeds":[]},True,1)
+        self.assertIn("Original text",e.description)
+        self.assertIn("1 attachment",e.description)
+        self.assertEqual(e.footer.text,"Submitted by Original Staff")

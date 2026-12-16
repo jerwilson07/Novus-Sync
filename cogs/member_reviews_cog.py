@@ -55,6 +55,8 @@ class ReviewStore:
                 db.execute("INSERT INTO member_reviews SELECT * FROM member_reviews_v1")
                 db.execute("DROP TABLE member_reviews_v1")
             db.execute("CREATE INDEX IF NOT EXISTS member_reviews_member_idx ON member_reviews(member_id)")
+            db.execute("""CREATE TABLE IF NOT EXISTS member_review_messages (
+                case_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL UNIQUE)""")
             db.execute("""CREATE TABLE IF NOT EXISTS member_review_threads (
                 member_id INTEGER PRIMARY KEY, thread_id INTEGER NOT NULL UNIQUE)""")
             db.execute("""CREATE TABLE IF NOT EXISTS member_review_consolidated (
@@ -78,7 +80,7 @@ class ReviewStore:
         with closing(self.connect()) as db:
             return db.execute("SELECT COUNT(*) FROM member_reviews WHERE member_id=? AND kind='Strike'", (member_id,)).fetchone()[0]
 
-    def record(self, case_id, member_id, kind, staff_id, thread_id):
+    def record(self, case_id, member_id, kind, staff_id, thread_id, message_id=None):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             prior = db.execute("SELECT * FROM member_reviews WHERE case_id=?", (case_id,)).fetchone()
@@ -88,7 +90,13 @@ class ReviewStore:
             count += int(kind == "Strike")
             db.execute("INSERT INTO member_reviews(case_id,member_id,kind,staff_id,thread_id,strike_count) VALUES (?,?,?,?,?,?)",
                        (case_id,member_id,kind,staff_id,thread_id,count))
+            if message_id is not None:
+                db.execute("INSERT INTO member_review_messages VALUES (?,?)",(case_id,message_id))
             return db.execute("SELECT * FROM member_reviews WHERE case_id=?", (case_id,)).fetchone()
+
+    def remember_message(self,case_id,message_id):
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT OR IGNORE INTO member_review_messages VALUES (?,?)",(case_id,message_id))
 
     def pending(self):
         with closing(self.connect()) as db:
@@ -541,28 +549,48 @@ async def migrate_legacy_thread(store,chat,source):
     store.migration_finish(source.id,target.id)
 
 
+def conduct_alert(timestamp=None,marker=None):
+    embed=discord.Embed(title="NOVUS | Conduct Record Updated",color=CHAMPAGNE,
+                        description="A new disciplinary report has been recorded.",timestamp=timestamp)
+    footer="Restricted to Moderator and above"
+    if marker:
+        footer+=f" • {marker}"
+    embed.set_footer(text=footer)
+    return embed
+
+
+def alert_marker(case_id):
+    return "Ref "+hashlib.sha256(str(case_id).encode()).hexdigest()[:16]
+
+
 async def sanitize_review_alerts(store,chat):
-    if store.legacy_status("anonymous_alerts_v2"):
-        return
-    ids={row["case_id"] for row in store.archive_rows()}
-    if ids:
-        # Include earlier alerts for these cases, even if an alert was not recorded in the ledger.
-        async for msg in chat.history(limit=None,after=discord.Object(id=min(ids))):
-            if msg.author.id!=chat.guild.me.id or len(msg.embeds)!=1:
-                continue
-            e=msg.embeds[0]
-            footer=e.footer.text or ""
-            if not footer.startswith("Case ") or not footer[5:].isdigit() or int(footer[5:]) not in ids:
-                continue
-            if e.title not in ("NOVUS | Confidential Member Review","NOVUS | Warning Recorded",
-                               "NOVUS | Strike Recorded","NOVUS | Disciplinary Review Required"):
-                continue
-            safe=discord.Embed(title="NOVUS | Confidential Member Review",color=CHAMPAGNE,timestamp=e.timestamp)
-            safe.set_author(name="Member Reviews",icon_url=novus_icon_url(chat.guild))
-            safe.description="A confidential member review has been recorded. Moderator and above may access the private archive."
-            safe.set_footer(text=footer)
-            await msg.edit(content=None,embed=safe,allowed_mentions=NONE)
-    store.legacy_status("anonymous_alerts_v2","1")
+    # Use stored message IDs; never touch unrelated mod-chat posts.
+    for row in store.archive_rows():
+        if not row["alert_id"]:
+            continue
+        key=f"conduct_alert_v3:{row['alert_id']}"
+        if store.legacy_status(key):
+            continue
+        try:
+            msg=await chat.fetch_message(row["alert_id"])
+        except discord.NotFound:
+            store.legacy_status(key,"missing")
+            continue
+        if msg.author.id!=chat.guild.me.id or len(msg.embeds)!=1:
+            continue
+        e=msg.embeds[0]
+        if e.title not in ("NOVUS | Confidential Member Review","NOVUS | Warning Recorded",
+                           "NOVUS | Strike Recorded","NOVUS | Disciplinary Review Required",
+                           "NOVUS | Conduct Record Updated"):
+            continue
+        await msg.edit(content=None,embed=conduct_alert(e.timestamp),allowed_mentions=NONE)
+        store.legacy_status(key,"1")
+    if not store.legacy_status("conduct_diagnostics_removed_v1"):
+        prefixes=("NOVUS | Member Review Consolidation\n","NOVUS | Legacy Review Migration Verified\n")
+        async for msg in chat.history(limit=500):
+            if msg.author.id==chat.guild.me.id and msg.content.startswith(prefixes):
+                await msg.delete()
+        store.legacy_status("conduct_diagnostics_removed_v1","1")
 
 
 async def safe_archive_rename(chat,thread_id,title):
@@ -593,45 +621,69 @@ def member_archive_title(name):
     return bounded_thread_title("",name," | Conduct Record")
 
 
-def legacy_subject_id(record,original,linked_names,known_ids):
-    # Only explicit subject fields/labels or exact whole-name titles can establish identity.
-    # Never extract identities from the narrative, reporter or other involved members.
+def subject_values(record):
     subjects=[]
+    labels={"subject","subject of the report","member","member reviewed","member name","member rsn","rsn","rsns",
+            "rsns involved","rsn involved","subject rsn","subject rsns","discord id","discord user id",
+            "discord username","discord usernames","subject discord id","discord idsusernames","discord id username",
+            "discord ids and usernames","discord id and username","discord ids","primary rsn","subject rsns discord idsusernames"}
+    def label_key(value):
+        return " ".join(re.sub(r"[^a-z0-9 ]","",str(value).casefold()).split())
     def add(label,value):
-        label=" ".join(re.sub(r"[^a-z0-9 ]","",str(label).casefold()).split())
-        if label in {"subject","member","member reviewed","member name","member rsn","rsn",
-                     "subject rsn","subject rsns","discord id","discord user id","discord username",
-                     "subject discord id","discord idsusernames","discord id username",
-                     "primary rsn","subject rsns discord idsusernames"}:
+        if label_key(label) in labels and str(value).strip():
             subjects.append(str(value).strip())
     def scan(content):
-        for line in str(content or "").splitlines():
-            line=line.strip().lstrip("#> ").replace("**","").replace("__","")
+        lines=str(content or "").splitlines()
+        for i,line in enumerate(lines):
+            line=line.strip().lstrip("#>•*- ").replace("**","").replace("__","")
             if ":" in line:
                 label,value=line.split(":",1)
+                if not value.strip() and i+1<len(lines):
+                    candidate=lines[i+1].strip().lstrip("•*- ").strip()
+                    if ":" not in candidate:
+                        value=candidate
                 add(label,value)
     scan(record.get("content"))
     for embed in record.get("embeds",[]):
         scan(embed.get("description"))
         for field in embed.get("fields",[]):
             add(field.get("name",""),field.get("value",""))
-            if str(field.get("name","")).casefold()=="subject":
+            if label_key(field.get("name","")) in labels:
                 scan(field.get("value",""))
+    return subjects
+
+
+def legacy_subject_id(record,original,linked_names,known_ids):
+    # Match only explicitly identified subjects, not names in the incident narrative.
     explicit=set()
-    for value in subjects:
-        explicit.update(int(x) for x in re.findall(r"<@!?(\d{17,20})>|(?<!\d)(\d{17,20})(?!\d)",value) for x in x if x)
-        clean=value.strip("*_ \x60").casefold()
-        explicit.update(linked_names.get(clean,set()))
+    for value in subject_values(record):
+        for pair in re.findall(r"<@!?(\d{17,20})>|(?<!\d)(\d{17,20})(?!\d)",value):
+            for token in pair:
+                if not token:
+                    continue
+                ident=int(token)
+                if ident in known_ids:
+                    explicit.add(ident)
+                else:
+                    # An explicit, valid historical Discord ID can identify a departed member.
+                    try:
+                        if datetime(2015,1,1,tzinfo=timezone.utc)<=discord.utils.snowflake_time(ident)<=datetime.now(timezone.utc):
+                            explicit.add(ident)
+                    except (ValueError,OverflowError,OSError):
+                        pass
+        for part in re.split(r"[,;\n]",value):
+            clean=part.strip("*_ \x60").lstrip("@").strip().casefold()
+            explicit.update(linked_names.get(clean,set()))
     if len(explicit)>1:
         return None
+    title_candidates=set()
+    for part in original.split("|"):
+        title_candidates.update(linked_names.get(part.strip().casefold(),set()))
     if len(explicit)==1:
-        candidate=next(iter(explicit))
-        return candidate if candidate in known_ids else None
-    title_parts=[x.strip().casefold() for x in original.split("|")]
-    candidates=set()
-    for part in title_parts:
-        candidates.update(linked_names.get(part,set()))
-    return next(iter(candidates)) if len(candidates)==1 else None
+        if title_candidates and not explicit.intersection(title_candidates):
+            return None
+        return next(iter(explicit))
+    return next(iter(title_candidates)) if len(title_candidates)==1 else None
 
 
 async def archive_identities(guild):
@@ -653,11 +705,11 @@ async def archive_identities(guild):
     return names,known
 
 
-async def read_legacy_starter(chat,row):
+async def read_legacy_starter(chat,row,store=None):
     target=await chat.guild.fetch_channel(row["target_id"])
     if not isinstance(target,discord.Thread) or not target.is_private() or target.parent_id!=chat.id:
         raise ValueError("Unexpected legacy archive destination")
-    original=None
+    original=store.legacy_status(f"legacy_original_title:{row['source_id']}") if store else None
     record=None
     async for msg in target.history(limit=None,oldest_first=True):
         if msg.author.id!=chat.guild.me.id:
@@ -667,14 +719,15 @@ async def read_legacy_starter(chat,row):
                 if line.startswith("**Original post:** "):
                     original=line.removeprefix("**Original post:** ").strip()
                     break
-        if msg.content.startswith(legacy_marker(row["source_id"],1)+"\n"):
-            for attachment in msg.attachments:
-                if attachment.filename==f"original-{row['source_id']}.json":
-                    record=json.loads(await attachment.read())
-                    if record.get("message_id")!=row["source_id"]:
-                        raise ValueError("Unexpected original report identity")
-                    break
+        for attachment in msg.attachments:
+            if attachment.filename==f"original-{row['source_id']}.json":
+                record=json.loads(await attachment.read())
+                if record.get("message_id")!=row["source_id"]:
+                    raise ValueError("Unexpected original report identity")
+                break
         if original and record is not None:
+            if store:
+                store.legacy_status(f"legacy_original_title:{row['source_id']}",original)
             return target,original,record
     raise ValueError("Original report metadata missing")
 
@@ -757,12 +810,165 @@ async def rename_conduct_records(store,chat):
             store.legacy_status(key,"1")
 
 
+async def archive_blank_template(store,chat,source,original,record):
+    if original.strip().casefold()!="template":
+        return False
+    # Only the known empty original form qualifies. Preserve anything with evidence or replies.
+    content=str(record.get("content","")).casefold()
+    if (record.get("attachments") or record.get("embeds") or subject_values(record)
+            or "please post the reason" not in content or "subject of the report" not in content):
+        return False
+    copies=[m async for m in source.history(limit=5)]
+    if len(copies)!=2 or any(m.author.id!=chat.guild.me.id for m in copies):
+        return False
+    if not await safe_archive_rename(chat,source.id,"Report Template | Archived"):
+        return False
+    current=await chat.guild.fetch_channel(source.id)
+    if not current.archived or not current.locked:
+        await current.edit(archived=True,locked=True)
+    store.legacy_status(f"blank_template:{source.id}","1")
+    log.info("Verified blank conduct form isolated as archived template; no channel deleted")
+    return True
+
+
+def historical_body(record):
+    parts=[]
+    if record.get("content"):
+        parts.append(str(record["content"]).strip())
+    for embed in record.get("embeds",[]):
+        if embed.get("title"):
+            parts.append("**"+str(embed["title"])+"**")
+        if embed.get("description"):
+            parts.append(str(embed["description"]))
+        for field in embed.get("fields",[]):
+            parts.append(f"**{field['name']}**\n{field['value']}")
+    return "\n\n".join(p for p in parts if p)
+
+
+def historical_card(record,is_report,evidence_count=0):
+    kind="Historical Report" if is_report else "Historical Note"
+    body=historical_body(record)
+    if not body:
+        body="Supporting material."
+    suffix=f"\n\n**Supporting Evidence**\n{evidence_label(evidence_count)}" if evidence_count else ""
+    if len(body)+len(suffix)>4000:
+        body=body[:3800].rstrip()+"\n\n*Full original text is preserved in the attached record.*"
+    try:
+        timestamp=datetime.fromisoformat(record["created_at"])
+    except (KeyError,ValueError,TypeError):
+        timestamp=None
+    embed=discord.Embed(title=f"NOVUS | {kind}",description=body+suffix,color=CHAMPAGNE,timestamp=timestamp)
+    embed.set_footer(text=("Submitted by " if is_report else "Original author: ")+str(record.get("author","Unknown"))[:180])
+    return embed
+
+
+async def clean_archive_messages(store,chat):
+    # Only after migration and consolidation are complete; preserve all original evidence/JSON.
+    if not store.legacy_status("member_consolidation_v2"):
+        return
+    legacy_targets={r["target_id"]:r["source_id"] for r in store.completed_migrations()}
+    ledger={r["case_id"]:r for r in store.archive_rows()}
+    for thread_id in sorted(store.archive_thread_ids()):
+        key=f"conduct_format_v1:{thread_id}"
+        if store.legacy_status(key):
+            continue
+        try:
+            thread=await chat.guild.fetch_channel(thread_id)
+        except discord.NotFound:
+            continue
+        if not isinstance(thread,discord.Thread) or not thread.is_private() or thread.parent_id!=chat.id:
+            continue
+        if store.legacy_status(f"blank_template:{thread_id}"):
+            continue
+        if not await safe_archive_rename(chat,thread.id,thread.name):
+            continue
+        messages=[m async for m in thread.history(limit=None,oldest_first=True)]
+        # Editing archived messages requires reopening, then restoring their state.
+        changes=[]
+        for msg in messages:
+            if msg.author.id!=chat.guild.me.id:
+                continue
+            if msg.content.startswith("NOVUS | Legacy Member Review"):
+                original=next((x.removeprefix("**Original post:** ").strip() for x in msg.content.splitlines()
+                               if x.startswith("**Original post:** ")),None)
+                if original:
+                    if thread_id in legacy_targets:
+                        store.legacy_status(f"legacy_original_title:{legacy_targets[thread_id]}",original)
+                    embed=discord.Embed(title="NOVUS | Historical Report",description=plain(original),color=CHAMPAGNE)
+                    changes.append((msg,embed))
+                continue
+            if msg.content.startswith("Original message ID: "):
+                # The original JSON attachment is the source of truth, not the truncated preview.
+                match=re.match(r"Original message ID: (\d+) \| Part (\d+)",msg.content)
+                if not match:
+                    continue
+                original_id,part=map(int,match.groups())
+                record=None
+                if part==1:
+                    attachment=next((x for x in msg.attachments if x.filename==f"original-{original_id}.json"),None)
+                    if attachment is None:
+                        continue
+                    record=json.loads(await attachment.read())
+                    if record.get("message_id")!=original_id:
+                        raise ValueError("Historical message identity mismatch")
+                    # A merged copy can contain the earlier migration JSON; use the original author/text.
+                    nested=re.match(r"Original message ID: (\d+) \| Part 1",str(record.get("content","")))
+                    if nested:
+                        inner=next((x for x in msg.attachments if x.filename==f"original-{nested[1]}.json"),None)
+                        if inner:
+                            candidate=json.loads(await inner.read())
+                            if candidate.get("message_id")==int(nested[1]):
+                                record=candidate
+                    if str(record.get("content","")).startswith("NOVUS | Legacy Member Review"):
+                        # Historical archive header; the original report is separately preserved.
+                        original=next((x.removeprefix("**Original post:** ").strip() for x in record["content"].splitlines()
+                                       if x.startswith("**Original post:** ")),None)
+                        if original:
+                            changes.append((msg,discord.Embed(title="NOVUS | Historical Report",description=plain(original),color=CHAMPAGNE)))
+                        continue
+                    evidence_count=sum(1 for x in msg.attachments if not re.fullmatch(r"original-\d+\.json",x.filename))
+                    is_report=record["message_id"] in legacy_targets.values()
+                    changes.append((msg,historical_card(record,is_report,evidence_count)))
+                else:
+                    changes.append((msg,discord.Embed(title="NOVUS | Supporting Evidence",
+                        description=evidence_label(len(msg.attachments)),color=CHAMPAGNE)))
+                continue
+            for e in msg.embeds:
+                footer=e.footer.text or ""
+                match=re.search(r"Case (\d+)$",footer)
+                if not match:
+                    continue
+                row=ledger.get(int(match[1]))
+                if not row or e.title not in (f"NOVUS | {row['kind']}",f"NOVUS | {row['kind']} | {discord.utils.snowflake_time(row['case_id']).date().isoformat()}"):
+                    continue
+                fields=[(f.name,f.value) for f in e.fields]
+                if e.description and e.description.startswith("**Incident description**\n"):
+                    fields.append(("Incident description",e.description.split("\n",1)[1]))
+                member=chat.guild.get_member(row["staff_id"])
+                author=member.display_name if member else re.sub(r" \(\d+\) • Case \d+$","",footer.removeprefix("Submitted by "))
+                new=formatted_case(row["kind"],f"<@{row['member_id']}>",author,fields,row["strike_count"],e.timestamp,len(msg.attachments))
+                store.remember_message(row["case_id"],msg.id)
+                changes.append((msg,new))
+        if changes:
+            archived,locked=thread.archived,thread.locked
+            if archived:
+                thread=await thread.edit(archived=False,locked=False)
+            try:
+                for msg,embed in changes:
+                    await msg.edit(content=None,embed=embed,allowed_mentions=NONE)
+            finally:
+                if archived:
+                    await thread.edit(archived=True,locked=locked)
+        store.legacy_status(key,"1")
+    log.info("Conduct record visual formatting pass complete")
+
+
 async def refresh_archive_titles(store,chat):
     await sanitize_review_alerts(store,chat)
     await rename_conduct_records(store,chat)
     if not store.legacy_status("verified_complete"):
         return
-    if store.legacy_status("member_consolidation_v1"):
+    if store.legacy_status("member_consolidation_v2"):
         return
     names,known=await archive_identities(chat.guild)
     mapped={}
@@ -770,8 +976,13 @@ async def refresh_archive_titles(store,chat):
         mapped.setdefault(row["thread_id"],set()).add(row["member_id"])
     grouped={}
     unresolved=0
+    historical_names={}
     for row in store.completed_migrations():
-        source,original,record=await read_legacy_starter(chat,row)
+        if store.consolidated(row["target_id"]):
+            continue
+        source,original,record=await read_legacy_starter(chat,row,store)
+        if await archive_blank_template(store,chat,source,original,record):
+            continue
         members=mapped.get(source.id,set())
         member_id=next(iter(members)) if len(members)==1 else legacy_subject_id(record,original,names,known)
         if member_id is None:
@@ -779,6 +990,7 @@ async def refresh_archive_titles(store,chat):
             date=extract_legacy_date(record,row["source_id"])
             await safe_archive_rename(chat,source.id,legacy_display_title(original,date))
             continue
+        historical_names.setdefault(member_id,original.split("|")[0].strip())
         grouped.setdefault(member_id,{})[source.id]=source
     for row in store.archive_rows():
         if store.consolidated(row["thread_id"]):
@@ -797,12 +1009,11 @@ async def refresh_archive_titles(store,chat):
             except discord.NotFound:
                 member=None
         rsn=primary_rsn(member) if member else "Unlinked / verify manually"
-        name=rsn if rsn!="Unlinked / verify manually" else (member.display_name if member else f"Member {member_id}")
+        name=rsn if rsn!="Unlinked / verify manually" else (member.display_name if member else historical_names.get(member_id,f"Member {member_id}"))
         target=await member_archive_thread(store,chat,member_id,name,preferred=min(sources.values(),key=lambda x:x.id))
         for source in sorted(sources.values(),key=lambda x:x.id):
             await merge_member_archive(store,chat,source,target,member_id)
-    await chat.send(f"NOVUS | Member Review Consolidation\nVerified canonical member archives: **{len(grouped)}**. Historical posts requiring identity review: **{unresolved}**. Older copied threads are retained as locked backups; no strikes were added.",allowed_mentions=NONE)
-    store.legacy_status("member_consolidation_v1",f"{len(grouped)}:{unresolved}")
+    store.legacy_status("member_consolidation_v2",f"{len(grouped)}:{unresolved}")
     log.info("Member review consolidation complete: %s members, %s unresolved",len(grouped),unresolved)
 
 
@@ -823,12 +1034,6 @@ async def migrate_legacy_reviews(store,chat):
         latest.add(t.id)
     if latest!=set(sources):
         raise ValueError("Forum changed during migration; will retry")
-    marker="NOVUS | Legacy Review Migration Verified"
-    async for message in chat.history(limit=100):
-        if message.author.id==chat.guild.me.id and message.content.startswith(marker):
-            store.legacy_status("verified_complete",len(sources))
-            return
-    await chat.send(f"{marker}\nCopied and checked **{len(sources)}** historical forum posts into private moderator archives. Original forum and its contents have not been deleted. Historical unstructured records do not add strikes automatically. Council should check the copies before manually deleting the original forum.",allowed_mentions=NONE)
     store.legacy_status("verified_complete",len(sources))
     log.info("Legacy member review migration verified: %s posts",len(sources))
 
@@ -852,22 +1057,36 @@ def disciplinary(kind, count):
     return kind == "Strike" and count >= THRESHOLD
 
 
-def case_embed(guild, member, staff, kind, fields, case_id, count):
-    e = discord.Embed(title=f"NOVUS | {kind}",
-                      color=DIARY_RED if disciplinary(kind,count) else CHAMPAGNE,
-                      timestamp=discord.utils.utcnow())
-    e.set_author(name="Member Review", icon_url=novus_icon_url(guild))
-    e.add_field(name="Subject",value=f"{member.mention} · {plain(member)}\nDiscord ID: `{member.id}`\nPrimary RSN: **{plain(primary_rsn(member))}**",inline=False)
-    for label, value in fields:
-        if label == "Incident description":
-            e.description = f"**Incident description**\n{value}"
-        else:
-            e.add_field(name=label,value=value or "None supplied",inline=False)
-    e.add_field(name="Recorded strikes",value=f"**{count}** / {THRESHOLD} review threshold",inline=False)
+def evidence_label(count):
+    return f"{count} attachment" + ("s" if count!=1 else "")
+
+
+def formatted_case(kind,subject,staff,fields,count,timestamp,evidence_count=0):
+    sections={k:v for k,v in fields}
+    headline=f"{subject}\n**{'Strike' if kind=='Strike' else 'Recorded strikes'} {count}/{THRESHOLD}**"
+    blocks=[headline]
+    for title,keys in (
+        ("Reason",(f"Reason for {kind.lower()}","Reason")),
+        ("Incident Description",("Incident description","Incident Description")),
+        ("Other Members Involved",("Other members involved","Other Members Involved")),
+        ("Action Taken",("Action taken","Action Taken")),
+    ):
+        value=next((str(sections[k]).strip() for k in keys if k in sections),"")
+        if value and not (title=="Other Members Involved" and value.casefold() in ("none","none supplied","n/a")):
+            blocks.append(f"**{title}**\n{value}")
+    if evidence_count:
+        blocks.append(f"**Supporting Evidence**\n{evidence_label(evidence_count)}")
     if disciplinary(kind,count):
-        e.add_field(name="Disciplinary review recommended",value=RECOMMENDATION,inline=False)
-    e.set_footer(text=f"Submitted by {staff} ({staff.id}) • Case {case_id}")
-    return e
+        blocks.append(f"**Disciplinary Review Recommended**\n{RECOMMENDATION}")
+    embed=discord.Embed(title=f"NOVUS | {kind}",description="\n\n".join(blocks),
+                        color=DIARY_RED if disciplinary(kind,count) else CHAMPAGNE,timestamp=timestamp)
+    embed.set_footer(text=f"Submitted by {staff}")
+    return embed
+
+
+def case_embed(guild,member,staff,kind,fields,case_id,count,evidence_count=0):
+    return formatted_case(kind,member.mention,staff.display_name,fields,count,
+                          discord.utils.snowflake_time(case_id),evidence_count)
 
 
 def modal_title(kind, rsn, display_name):
@@ -891,7 +1110,7 @@ class ReviewModal(discord.ui.Modal):
         self.add_item(discord.ui.Label(text=f"Reason for {kind.lower()}",component=self.reason))
         self.add_item(discord.ui.Label(text="Incident description",component=self.detail))
         self.add_item(discord.ui.Label(text="Other members involved",component=self.related))
-        self.add_item(discord.ui.Label(text="Supporting evidence",description="Upload up to 5 screenshots, clips or other files.",component=self.evidence))
+        self.add_item(discord.ui.Label(text="Supporting evidence",component=self.evidence))
         self.add_item(discord.ui.Label(text="Action taken",component=self.action))
 
     async def on_submit(self,interaction):
@@ -972,7 +1191,7 @@ class MemberReviews(commands.Cog):
                 await interaction.followup.send("This case was already recorded.",ephemeral=True)
                 return
             count=self.store.strikes(member.id)+int(kind=="Strike")
-            embed=case_embed(interaction.guild,member,interaction.user,kind,fields,interaction.id,count)
+            embed=case_embed(interaction.guild,member,interaction.user,kind,fields,interaction.id,count,len(attachments))
             rsn=primary_rsn(member)
             name=member.display_name if rsn=="Unlinked / verify manually" else rsn
             files=[]
@@ -983,12 +1202,10 @@ class MemberReviews(commands.Cog):
                         await interaction.followup.send("Cannot attach evidence to the private archive. Nothing recorded.",ephemeral=True)
                         return
                     files=await evidence_files(attachments,interaction.guild.filesize_limit)
-                    embed.add_field(name="Supporting evidence",value=f"{len(files)} file(s) attached below.",inline=False)
                 thread=await member_archive_thread(self.store,chat,member.id,name)
-                embed.title=f"NOVUS | {kind} | {discord.utils.snowflake_time(interaction.id).date().isoformat()}"
                 # No role/user mentions or invites: only current Manage Threads holders can see the case.
                 kwargs={"files":files} if files else {}
-                await thread.send(embed=embed,allowed_mentions=NONE,**kwargs)
+                sent=await thread.send(embed=embed,allowed_mentions=NONE,**kwargs)
             except (ValueError, OSError, asyncio.TimeoutError, discord.HTTPException, sqlite3.Error):
                 log.exception("Member review private archive delivery failed")
                 await interaction.followup.send("Unable to complete the private case. No strike was added to the ledger; contact Council before retrying.",ephemeral=True)
@@ -997,7 +1214,7 @@ class MemberReviews(commands.Cog):
                 for file in files:
                     file.close()
             try:
-                row=self.store.record(interaction.id,member.id,kind,interaction.user.id,thread.id)
+                row=self.store.record(interaction.id,member.id,kind,interaction.user.id,thread.id,sent.id)
             except sqlite3.Error:
                 log.exception("Member review case %s needs ledger reconciliation",thread.id)
                 await interaction.followup.send("Private case created, but ledger write failed. Contact Council before resubmitting.",ephemeral=True)
@@ -1008,23 +1225,26 @@ class MemberReviews(commands.Cog):
             await interaction.followup.send(f"{kind} recorded in the private moderator archive.{link} {status}",ephemeral=True,allowed_mentions=NONE)
 
     async def notify(self,chat,row):
-        marker=f"Case {row['case_id']}"
+        marker=alert_marker(row["case_id"])
         try:
-            # Recover a successful send if the process stopped before saving its message ID.
             async for msg in chat.history(limit=100):
-                if msg.author.id == self.bot.user.id and any(e.footer.text == marker for e in msg.embeds):
+                if msg.author.id!=self.bot.user.id:
+                    continue
+                if any((e.footer.text or "")==f"Case {row['case_id']}" or
+                       (e.footer.text or "").endswith(" • "+marker) for e in msg.embeds):
                     self.store.notified(row["case_id"],msg.id)
+                    await msg.edit(embed=conduct_alert(msg.created_at),allowed_mentions=NONE)
+                    self.store.legacy_status(f"conduct_alert_v3:{msg.id}","1")
                     return True
-            # Parent mod-chat includes Trial Moderators. Never publish subject, reporter,
-            # warning/strike type, strike count, evidence or escalation in this shared channel.
-            embed=discord.Embed(title="NOVUS | Confidential Member Review",
-                                color=CHAMPAGNE,timestamp=discord.utils.utcnow())
-            embed.set_author(name="Member Reviews",icon_url=novus_icon_url(chat.guild))
-            embed.description="A new confidential member review has been recorded. Moderator and above may access the private archive."
-            # Do not render a private channel mention in the shared parent; it could reveal the case title.
-            embed.set_footer(text=marker)
-            msg=await chat.send(embed=embed,allowed_mentions=NONE)
+            # Temporary opaque recovery marker is removed immediately after durable recording.
+            msg=await chat.send(embed=conduct_alert(discord.utils.utcnow(),marker),allowed_mentions=NONE,
+                                nonce=str(row["case_id"]))
             self.store.notified(row["case_id"],msg.id)
+            try:
+                await msg.edit(embed=conduct_alert(msg.created_at),allowed_mentions=NONE)
+                self.store.legacy_status(f"conduct_alert_v3:{msg.id}","1")
+            except discord.HTTPException:
+                log.warning("Conduct notification cosmetic cleanup pending")
             return True
         except (discord.HTTPException,sqlite3.Error):
             log.exception("Member review alert pending for case %s",row["case_id"])
@@ -1092,6 +1312,7 @@ class MemberReviews(commands.Cog):
                     await sanitize_review_alerts(self.store,chat)
                     await migrate_legacy_reviews(self.store,chat)
                     await refresh_archive_titles(self.store,chat)
+                    await clean_archive_messages(self.store,chat)
                 except (ValueError,OSError,asyncio.TimeoutError,discord.HTTPException,sqlite3.Error):
                     log.exception("Historical member review migration incomplete; originals retained")
             except (sqlite3.Error,discord.HTTPException):
