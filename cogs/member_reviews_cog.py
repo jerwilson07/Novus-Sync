@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 
 from novus_artwork import novus_icon_url
 from novus_brand_palette import CHAMPAGNE, DIARY_RED
-from novus_channels import GUILD_ID, MOD_CHAT_ID, MEMBER_REVIEWS_ID
+from novus_channels import GUILD_ID, MOD_CHAT_ID, MEMBER_REVIEWS_ID, TRANSCRIPT_CHANNEL
 from novus_roles import STAFF_IDS, ROLE_IDS
 
 log = logging.getLogger("WOMBot")
@@ -83,7 +83,7 @@ class ReviewStore:
         with closing(self.connect()) as db:
             return db.execute("SELECT COUNT(*) FROM member_reviews WHERE member_id=? AND kind='Strike'", (member_id,)).fetchone()[0]
 
-    def record(self, case_id, member_id, kind, staff_id, thread_id, message_id=None):
+    def record(self, case_id, member_id, kind, staff_id, thread_id, message_id=None, split_evidence=False):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             prior = db.execute("SELECT * FROM member_reviews WHERE case_id=?", (case_id,)).fetchone()
@@ -95,6 +95,9 @@ class ReviewStore:
                        (case_id,member_id,kind,staff_id,thread_id,count))
             if message_id is not None:
                 db.execute("INSERT INTO member_review_messages VALUES (?,?)",(case_id,message_id))
+                if split_evidence:
+                    db.execute("INSERT OR IGNORE INTO legacy_review_status(key,value) VALUES (?,?)",
+                               (f"conduct_split_pending:{case_id}",str(message_id)))
             return db.execute("SELECT * FROM member_reviews WHERE case_id=?", (case_id,)).fetchone()
 
     def preserve_metadata(self,message_id,filename,payload):
@@ -787,6 +790,8 @@ async def member_archive_thread(store,chat,member_id,name,preferred=None):
     store.bind_member_thread(member_id,thread.id)
     if thread.archived or thread.locked:
         thread=await thread.edit(archived=False,locked=False)
+    if thread.auto_archive_duration!=1440:
+        thread=await thread.edit(auto_archive_duration=1440)
     title=member_archive_title(name)
     if thread.name!=title:
         thread=await thread.edit(name=title)
@@ -881,7 +886,7 @@ def historical_body(record):
 
 
 def historical_card(record,is_report,evidence_count=0):
-    kind="Historical Report" if is_report else "Historical Note"
+    kind="Conduct Report" if is_report else "Note"
     body=historical_body(record)
     if not body:
         body="Supporting material."
@@ -1049,7 +1054,7 @@ def historical_report_embed(record,original,subject,evidence_count):
     status=status.group(1).strip() if status else ""
     # Classify only explicit report action/status. Never add these to the live ledger.
     combined=f"{action}\n{status}"
-    kind="Historical Report"
+    kind="Conduct Report"
     if re.search(r"\bstrike(?:s)?\b",combined,re.I):
         kind="Strike"
     elif re.search(r"\bwarn(?:ing|ed)?\b",combined,re.I):
@@ -1062,7 +1067,7 @@ def historical_report_embed(record,original,subject,evidence_count):
         if value and not (name=="Other Members Involved" and value.casefold() in ("none","n/a","none supplied")):
             blocks.append(f"**{name}**\n{value}")
     if status and status.casefold()!=action.strip().casefold():
-        blocks.append(f"**Historical Status**\n{status}")
+        blocks.append(f"**Status**\n{status}")
     sections.pop("Subject",None)
     for name,value in sections.items():
         if value:
@@ -1077,6 +1082,347 @@ def historical_report_embed(record,original,subject,evidence_count):
     embed=discord.Embed(title=f"NOVUS | {kind}",description=body,color=CHAMPAGNE,timestamp=timestamp)
     embed.set_footer(text=f"Submitted by {str(record.get('author','Unknown'))[:180]} • Historical")
     return embed
+
+
+# Discord always renders attachments before embeds in a single message. Keep
+# transcript references, record cards, and uploaded evidence in separate posts.
+CONDUCT_CARD_TITLES=frozenset({
+    "NOVUS | Historical Report","NOVUS | Conduct Report","NOVUS | Warning",
+    "NOVUS | Strike","NOVUS | Historical Note","NOVUS | Note","NOVUS | Supporting Evidence",
+})
+TRANSCRIPT_REFERENCE=re.compile(r"<#(\d{17,20})>|https?://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/channels/(\d{17,20})/(\d{17,20})(?:/(\d{17,20}))?")
+OLD_FORM_PROMPT=re.compile(
+    r"^(?:[•*\-]\s*)?(?:please provide a clear (?:and\s+)?(?:detailed\s+)?explanation of (?:the )?incident\(s\),? including:|"
+    r"please post the reason (?:for the report|here)[.:]?|please explain (?:what happened|the action taken)[.:]?)$",
+    re.I,
+)
+
+
+async def transcript_references(guild,text):
+    result=[]
+    for match in TRANSCRIPT_REFERENCE.finditer(text or ""):
+        mention,guild_id,channel_id,_=match.groups()
+        if guild_id and int(guild_id)!=guild.id:
+            continue
+        cid=int(mention or channel_id)
+        if cid!=TRANSCRIPT_CHANNEL:
+            channel=guild.get_channel_or_thread(cid)
+            if channel is None:
+                try:
+                    channel=await guild.fetch_channel(cid)
+                except (discord.NotFound,discord.Forbidden):
+                    continue
+            if getattr(channel,"parent_id",None)!=TRANSCRIPT_CHANNEL:
+                continue
+        if match[0] not in result:
+            result.append(match[0])
+    return result
+
+
+def transcript_card(refs):
+    return discord.Embed(title="NOVUS | Transcripts",color=CHAMPAGNE,
+                         description="\n".join(f"• {ref}" if ref.startswith("<#") else f"• [View ticket transcript]({ref})" for ref in refs))
+
+
+def polish_conduct_card(embed, fallback_subject=None, refs=()):
+    card=embed.copy()
+    if card.title=="NOVUS | Historical Report":
+        card.title="NOVUS | Conduct Report"
+    elif card.title=="NOVUS | Historical Note":
+        card.title="NOVUS | Note"
+    body=card.description or ""
+    lines=[]
+    for i,line in enumerate(body.splitlines()):
+        normalized=line.strip().replace("**","").replace("__","")
+        bullet=normalized.lstrip("•*- ")
+        if OLD_FORM_PROMPT.fullmatch(normalized):
+            continue
+        if bullet in refs:
+            # The same exact link/mention is now at the top of the thread.
+            continue
+        if i==0 and fallback_subject and re.fullmatch(r"<@!?\d+>",line.strip()):
+            line=plain(fallback_subject)
+        if normalized=="Historical Status":
+            line="**Status**"
+        lines.append(line)
+    body=re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    body=re.sub(r"(?m)^\*\*([^*\n]+)\*\*\s*\n(?=\*\*[^*\n]+\*\*)","",body)
+    card.description=body
+    return card
+
+
+def is_transcript_attachment(attachment):
+    return bool(re.search(r"transcript",attachment.filename,re.I) and
+                re.search(r"\.(?:html?|txt|pdf|json|zip)$",attachment.filename,re.I))
+
+
+def layout_attachment_digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def card_signature(embed):
+    # The server may inject the rich type and flags; these do not change the card.
+    data=embed.to_dict()
+    return {k:v for k,v in data.items() if k not in ("type","flags")}
+
+
+def layout_marker(thread_id,slot):
+    return f"Conduct layout {thread_id}:{slot}"
+
+
+async def remove_rename_notices(thread,messages=None):
+    if messages is None:
+        messages=[m async for m in thread.history(limit=None)]
+    removed=0
+    blocked=0
+    for msg in messages:
+        if msg.type!=discord.MessageType.channel_name_change:
+            continue
+        try:
+            await msg.delete()
+            removed+=1
+        except discord.NotFound:
+            pass
+        except discord.HTTPException:
+            blocked+=1
+    return removed,blocked
+
+
+async def build_conduct_plan(store,thread,messages):
+    # Only rewrite our already-formatted archive copies, never staff messages.
+    cards=[m for m in messages if m.author.id==thread.guild.me.id
+           and len(m.embeds)==1 and m.embeds[0].title in CONDUCT_CARD_TITLES
+           and not m.content and not m.components and not m.stickers]
+    if not cards:
+        return {"sources":[],"parts":[]}
+    # Preserve pinned/reacted/replied-to posts rather than invalidating staff history.
+    protected={m.reference.message_id for m in messages if m.reference and m.reference.message_id}
+    refs=[]
+    covered_refs=set()
+    transcript_parts=[]
+    reports=[]
+    notes=[]
+    evidence=[]
+    for msg in cards:
+        raw=legacy_record(msg)
+        store.preserve_metadata(msg.id,f"layout-source-{msg.id}.json",json.dumps(raw,ensure_ascii=False).encode())
+        card=msg.embeds[0]
+        card_refs=await transcript_references(thread.guild,card.description)
+        for ref in card_refs:
+            if ref not in refs:
+                refs.append(ref)
+        fallback=None
+        subject=re.match(r"^<@!?(\d+)>\s*(?:\n|$)",card.description or "")
+        if subject:
+            uid=int(subject[1])
+            if thread.guild.get_member(uid) is None:
+                try:
+                    await thread.guild.fetch_member(uid)
+                except discord.NotFound:
+                    fallback=clean_conduct_name(thread.name)
+        cleaned=polish_conduct_card(card,fallback,card_refs)
+        # Group a transcript-only note with the transcript links, preserving its
+        # original footer and timestamp. Other authored notes stay with the reports.
+        is_note=cleaned.title in ("NOVUS | Note","NOVUS | Supporting Evidence")
+        text=cleaned.description or ""
+        reference_only=bool(card_refs and not msg.attachments and
+            re.fullmatch(r"\s*(?:see\s+)?"+re.escape(card_refs[0])+r"(?:\s+for (?:the )?original (?:warning|report|ticket|transcript))?\s*[.!]?\s*",card.description or "",re.I))
+        # A stock attachment-only note adds no information; its attribution is
+        # carried forward on the evidence post instead.
+        empty_note=bool(is_note and msg.attachments and
+            re.fullmatch(r"(?:Supporting material\.\s*)?(?:\*\*Supporting Evidence\*\*\s*)?\d+ attachments?\s*",text,re.I))
+        if reference_only:
+            covered_refs.update(card_refs)
+            cleaned=card.copy()
+            cleaned.title="NOVUS | Transcript"
+            transcript_parts.append({"source":msg.id,"embed":cleaned.to_dict(),"content":"","files":[],"report":False})
+        elif not empty_note:
+            (notes if is_note else reports).append({"source":msg.id,"embed":cleaned.to_dict(),"content":"","files":[],"report":not is_note})
+        # Retain every attachment's bytes, including any non-image document.
+        for is_transcript in (True,False):
+            files=[]
+            for attachment in msg.attachments:
+                if is_transcript_attachment(attachment)!=is_transcript:
+                    continue
+                payload=await attachment.read()
+                files.append({"id":attachment.id,"digest":layout_attachment_digest(payload),"size":len(payload)})
+            if files:
+                label=""
+                if empty_note:
+                    label=card.footer.text or "Supporting evidence"
+                    if card.timestamp:
+                        label+=f" • <t:{int(card.timestamp.timestamp())}:f>"
+                (transcript_parts if is_transcript else evidence).append(
+                    {"source":msg.id,"embed":None,"content":label,"files":files,"report":False})
+    index=[]
+    # One concise link panel; no empty transcript heading.
+    refs=[r for r in refs if r not in covered_refs]
+    if refs:
+        # Discord has a 4096-character embed description limit.
+        for start in range(0,len(refs),20):
+            index.append({"source":None,"embed":transcript_card(refs[start:start+20]).to_dict(),"content":"","files":[],"report":False})
+    parts=index+transcript_parts+reports+notes+evidence
+    in_place=(not index and not transcript_parts and not evidence and
+              [p["source"] for p in parts]==[m.id for m in cards])
+    if not in_place and any(m.pinned or m.reactions or m.id in protected for m in cards):
+        raise ValueError("Conduct layout would replace a pinned, reacted-to or replied-to record")
+    return {"sources":[m.id for m in cards],"parts":parts,"in_place":in_place}
+
+
+async def verify_layout_part(message,part,bot_id):
+    if message.author.id!=bot_id:
+        raise ValueError("Unexpected conduct copy author")
+    expected=[card_signature(discord.Embed.from_dict(part["embed"]))] if part["embed"] else []
+    if [card_signature(e) for e in message.embeds]!=expected:
+        raise ValueError("Conduct copy embed does not match")
+    actual=Counter([(a.size,layout_attachment_digest(await a.read())) for a in message.attachments])
+    wanted=Counter((a["size"],a["digest"]) for a in part["files"])
+    if actual!=wanted:
+        raise ValueError("Conduct copy evidence failed byte verification")
+
+
+async def copy_layout_part(store,thread,part,slot,messages):
+    # Recovery marker stays until the new message ID is durably committed.
+    key=f"conduct_order_copy_v1:{thread.id}:{slot}"
+    marker=layout_marker(thread.id,slot)
+    target_id=store.legacy_status(key)
+    if target_id:
+        target=await thread.fetch_message(int(target_id))
+    else:
+        matches=[m for m in messages if m.author.id==thread.guild.me.id and
+                 m.content==marker]
+        if len(matches)>1:
+            raise ValueError("Duplicate conduct layout recovery marker")
+        if matches:
+            target=matches[0]
+        else:
+            kwargs={}
+            files=[]
+            try:
+                if part["embed"]:
+                    kwargs["embed"]=discord.Embed.from_dict(part["embed"])
+                if part["files"]:
+                    source=await thread.fetch_message(part["source"])
+                    attachments={a.id:a for a in source.attachments}
+                    for spec in part["files"]:
+                        attachment=attachments[spec["id"]]
+                        payload=await attachment.read()
+                        if layout_attachment_digest(payload)!=spec["digest"]:
+                            raise ValueError("Original evidence changed during conduct layout")
+                        files.append(discord.File(io.BytesIO(payload),filename=attachment.filename,description=attachment.description))
+                    kwargs["files"]=files
+                target=await thread.send(content=marker,allowed_mentions=NONE,**kwargs)
+            finally:
+                for file in files:
+                    file.close()
+        await verify_layout_part(target,part,thread.guild.me.id)
+        store.legacy_status(key,target.id)
+    # Verify again even after a restart or previously committed copy.
+    await verify_layout_part(target,part,thread.guild.me.id)
+    if target.content!=(part["content"] or ""):
+        target=await target.edit(content=part["content"] or None,allowed_mentions=NONE)
+    if target.content!=(part["content"] or ""):
+        raise ValueError("Conduct copy text did not match")
+    return target
+
+
+async def organize_conduct_records(store,chat):
+    if not store.legacy_status("member_consolidation_v2"):
+        return
+    completed=0
+    blocked=0
+    outstanding=0
+    for thread_id in sorted(store.archive_thread_ids()):
+        key=f"conduct_order_v1:{thread_id}"
+        if store.legacy_status(key):
+            continue
+        if store.consolidated(thread_id) or store.legacy_status(f"blank_template:{thread_id}"):
+            continue
+        try:
+            thread=await chat.guild.fetch_channel(thread_id)
+        except discord.NotFound:
+            continue
+        if (not isinstance(thread,discord.Thread) or not thread.is_private()
+                or thread.parent_id!=chat.id or not thread.name.endswith(" | Conduct Record")
+                or not await safe_archive_rename(chat,thread.id,thread.name)):
+            continue
+        # Don't organize an archive until its original migration render is finished.
+        if not store.legacy_status(f"conduct_final_visual_v2:{thread_id}"):
+            outstanding+=1
+            continue
+        archived,locked=thread.archived,thread.locked
+        try:
+            if archived or locked:
+                thread=await thread.edit(archived=False,locked=False)
+            if thread.auto_archive_duration!=1440:
+                thread=await thread.edit(auto_archive_duration=1440)
+            messages=[m async for m in thread.history(limit=None,oldest_first=True)]
+            removed,denied=await remove_rename_notices(thread,messages)
+            blocked+=denied
+            plan_key=f"conduct_order_plan_v1:{thread_id}"
+            saved=store.legacy_status(plan_key)
+            if saved:
+                plan=json.loads(saved)
+            else:
+                plan=await build_conduct_plan(store,thread,messages)
+                store.legacy_status(plan_key,json.dumps(plan,ensure_ascii=False))
+            replacements={}
+            for slot,part in enumerate(plan["parts"]):
+                if plan.get("in_place"):
+                    target=await thread.fetch_message(part["source"])
+                    desired=discord.Embed.from_dict(part["embed"])
+                    if card_signature(target.embeds[0])!=card_signature(desired):
+                        target=await target.edit(embed=desired,allowed_mentions=NONE)
+                    await verify_layout_part(target,part,chat.guild.me.id)
+                else:
+                    target=await copy_layout_part(store,thread,part,slot,messages)
+                if part["report"]:
+                    replacements[part["source"]]=target.id
+                if part["source"]:
+                    # Preserve original author/timestamp/report metadata under the
+                    # new ID as well as under the old ID.
+                    for row in store.saved_metadata(part["source"]):
+                        store.preserve_metadata(target.id,row["filename"],bytes(row["payload"]))
+            # Every separate post was verified; repoint case ledger message IDs
+            # transactionally before removing old bot copies, never the source forum.
+            with closing(store.connect()) as db,db:
+                for old,new in replacements.items():
+                    db.execute("UPDATE member_review_messages SET message_id=? WHERE message_id=?",(new,old))
+            # If staff replied/reacted/pinned while copying, keep the original.
+            current=[m async for m in thread.history(limit=None)]
+            protected={m.reference.message_id for m in current if m.reference and m.reference.message_id}
+            for msg in current:
+                if not plan.get("in_place") and msg.id in plan["sources"]:
+                    if msg.author.id!=chat.guild.me.id or msg.pinned or msg.reactions or msg.id in protected:
+                        raise ValueError("Conduct old copy acquired staff history; retained")
+                    await msg.delete()
+            store.legacy_status(key,"1" if not denied else "rename notices blocked")
+            completed+=1
+            log.info("Conduct layout verified: %s ordered posts; %s rename notices removed; %s blocked",
+                     len(plan["parts"]),removed,denied)
+        except (ValueError,KeyError,OSError,discord.HTTPException,sqlite3.Error):
+            outstanding+=1
+            log.exception("Conduct layout incomplete; remaining originals retained")
+        finally:
+            if archived or locked:
+                await thread.edit(archived=archived,locked=locked)
+    if completed or outstanding:
+        log.info("Conduct layout summary: %s records verified, %s pending, %s rename notices blocked",
+                 completed,outstanding,blocked)
+
+
+async def split_new_case_evidence(store,thread,message):
+    if not message.attachments:
+        return
+    part={"source":message.id,"embed":None,"content":"","files":[],"report":False}
+    for a in message.attachments:
+        data=await a.read()
+        part["files"].append({"id":a.id,"size":len(data),"digest":layout_attachment_digest(data)})
+    messages=[m async for m in thread.history(limit=None)]
+    # Distinct namespace from the one-time ordering plan.
+    await copy_layout_part(store,thread,part,f"case-{message.id}",messages)
+    # Keep the original combined message until its separate evidence is verified.
+    await message.edit(attachments=[],allowed_mentions=NONE)
 
 
 def blank_form_only(original,record):
@@ -1449,8 +1795,18 @@ class MemberReviews(commands.Cog):
                         await interaction.followup.send("Cannot attach evidence to the private archive. Nothing recorded.",ephemeral=True)
                         return
                     files=await evidence_files(attachments,interaction.guild.filesize_limit)
+                previous_thread=self.store.member_thread(member.id)
                 thread=await member_archive_thread(self.store,chat,member.id,name)
+                if previous_thread is None and not any([m.type!=discord.MessageType.channel_name_change
+                        async for m in thread.history(limit=None)]):
+                    self.store.legacy_status(f"conduct_order_v1:{thread.id}","1")
+                ordered=bool(self.store.legacy_status(f"conduct_order_v1:{thread.id}"))
                 # No role/user mentions or invites: only current Manage Threads holders can see the case.
+                refs=await transcript_references(interaction.guild,embed.description)
+                if refs and ordered:
+                    for start in range(0,len(refs),20):
+                        await thread.send(embed=transcript_card(refs[start:start+20]),allowed_mentions=NONE)
+                    embed=polish_conduct_card(embed,refs=refs)
                 kwargs={"files":files} if files else {}
                 sent=await thread.send(embed=embed,allowed_mentions=NONE,**kwargs)
             except (ValueError, OSError, asyncio.TimeoutError, discord.HTTPException, sqlite3.Error):
@@ -1461,11 +1817,18 @@ class MemberReviews(commands.Cog):
                 for file in files:
                     file.close()
             try:
-                row=self.store.record(interaction.id,member.id,kind,interaction.user.id,thread.id,sent.id)
+                row=self.store.record(interaction.id,member.id,kind,interaction.user.id,thread.id,sent.id,split_evidence=bool(attachments and ordered))
             except sqlite3.Error:
                 log.exception("Member review case %s needs ledger reconciliation",thread.id)
                 await interaction.followup.send("Private case created, but ledger write failed. Contact Council before resubmitting.",ephemeral=True)
                 return
+            try:
+                if attachments and ordered:
+                    await split_new_case_evidence(self.store,thread,sent)
+                    self.store.legacy_status(f"conduct_split_pending:{interaction.id}","done")
+                await remove_rename_notices(thread)
+            except (ValueError,OSError,discord.HTTPException,sqlite3.Error):
+                log.exception("New conduct evidence formatting pending; original retained")
             delivered=await self.notify(chat,row)
             status="Mod-chat notified." if delivered else "Mod-chat notification pending; automatic retry enabled."
             link=f" {thread.jump_url}" if archive_staff(interaction.user) else ""
@@ -1497,6 +1860,22 @@ class MemberReviews(commands.Cog):
         except (discord.HTTPException,sqlite3.Error):
             log.exception("Member review alert pending for case %s",row["case_id"])
             return False
+
+    @commands.Cog.listener()
+    async def on_message(self,message):
+        if (message.guild is None or message.guild.id!=GUILD_ID
+                or message.type!=discord.MessageType.channel_name_change
+                or not isinstance(message.channel,discord.Thread)
+                or message.channel.parent_id!=MOD_CHAT_ID
+                or not message.channel.is_private()
+                or message.channel.owner_id!=message.guild.me.id
+                or message.channel.id not in self.store.archive_thread_ids()
+                or not message.channel.name.endswith(" | Conduct Record")):
+            return
+        try:
+            await message.delete()
+        except discord.HTTPException:
+            log.info("Discord did not permit removal of a conduct rename notice")
 
     async def remove_archive_access(self,guild,member_id):
         for thread_id in self.store.archive_thread_ids():
@@ -1562,6 +1941,24 @@ class MemberReviews(commands.Cog):
                     await refresh_archive_titles(self.store,chat)
                     await clean_archive_messages(self.store,chat)
                     await final_conduct_cleanup(self.store,chat)
+                    await organize_conduct_records(self.store,chat)
+                    for row in self.store.archive_rows():
+                        pending=self.store.legacy_status(f"conduct_split_pending:{row['case_id']}")
+                        if not pending or pending=="done":
+                            continue
+                        thread=await chat.guild.fetch_channel(row["thread_id"])
+                        if not await safe_archive_rename(chat,thread.id,thread.name):
+                            continue
+                        archived,locked=thread.archived,thread.locked
+                        if archived or locked:
+                            thread=await thread.edit(archived=False,locked=False)
+                        try:
+                            message=await thread.fetch_message(int(pending))
+                            await split_new_case_evidence(self.store,thread,message)
+                            self.store.legacy_status(f"conduct_split_pending:{row['case_id']}","done")
+                        finally:
+                            if archived or locked:
+                                await thread.edit(archived=archived,locked=locked)
                 except (ValueError,OSError,asyncio.TimeoutError,discord.HTTPException,sqlite3.Error):
                     log.exception("Historical member review migration incomplete; originals retained")
             except (sqlite3.Error,discord.HTTPException):

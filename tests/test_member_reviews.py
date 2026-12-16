@@ -259,3 +259,66 @@ class FinalConductCleanupTests(unittest.TestCase):
             self.assertEqual(bytes(ReviewStore(path).saved_metadata(1)[0]["payload"]),b'{"message_id":1}')
             with self.assertRaises(ValueError):
                 store.preserve_metadata(1,"original-1.json",b'different')
+
+
+class OrderedConductTests(unittest.IsolatedAsyncioTestCase):
+    async def test_transcripts_reports_notes_then_verified_evidence(self):
+        import discord
+        from types import SimpleNamespace as S
+        from unittest.mock import AsyncMock, patch
+        from cogs.member_reviews_cog import build_conduct_plan, TRANSCRIPT_CHANNEL
+        guild=S(id=123, me=S(id=10),get_channel_or_thread=lambda cid:None,
+                get_member=lambda uid:S(id=uid))
+        thread=S(id=99,guild=guild,name="Vecs | Conduct Record")
+        mention=f"<#{TRANSCRIPT_CHANNEL}>"
+        report=discord.Embed(title="NOVUS | Historical Report",description=
+            "**Reason**\n• "+mention+"\nActual reason\n\n**Incident Description**\n"
+            "Please provide a clear and explanation of the incident(s), including:\nActual details\n\n"
+            "**Historical Status**\nUnder Observation")
+        note=discord.Embed(title="NOVUS | Historical Note",description="See "+mention+" for original warning")
+        screenshot=S(id=101,filename="screen.png",read=AsyncMock(return_value=b"image"))
+        placeholder=discord.Embed(title="NOVUS | Historical Note",description="Supporting material.\n\n**Supporting Evidence**\n1 attachment")
+        def msg(i,embed,attachments=()):
+            return S(id=i,author=guild.me,embeds=[embed],content="",attachments=list(attachments),
+                     stickers=[],components=[],reference=None,pinned=False,reactions=[])
+        with tempfile.TemporaryDirectory() as d, patch("cogs.member_reviews_cog.legacy_record",side_effect=lambda m:{"message_id":m.id}):
+            store=ReviewStore(Path(d)/"reviews.db")
+            plan=await build_conduct_plan(store,thread,[msg(1,report,[screenshot]),msg(2,placeholder,[screenshot]),msg(3,note)])
+            self.assertEqual([p["embed"]["title"] if p["embed"] else "files" for p in plan["parts"]],
+                             ["NOVUS | Transcript","NOVUS | Conduct Report","files","files"])
+            self.assertIn("Actual reason",plan["parts"][1]["embed"]["description"])
+            self.assertIn("Actual details",plan["parts"][1]["embed"]["description"])
+            self.assertIn("**Status**",plan["parts"][1]["embed"]["description"])
+            self.assertNotIn("Please provide",plan["parts"][1]["embed"]["description"])
+            self.assertNotIn(mention,plan["parts"][1]["embed"]["description"])
+            self.assertEqual(len(store.saved_metadata(1)),1)
+            self.assertEqual(plan["sources"],[1,2,3])
+
+    async def test_transcript_resolution_rejects_unrelated_channels(self):
+        from types import SimpleNamespace as S
+        from cogs.member_reviews_cog import transcript_references, TRANSCRIPT_CHANNEL
+        ticket=111111111111111111
+        other=222222222222222222
+        guild=S(id=333333333333333333,
+                get_channel_or_thread=lambda cid:S(parent_id=TRANSCRIPT_CHANNEL if cid==ticket else 567))
+        link=f"https://discord.com/channels/{guild.id}/{ticket}/444444444444444444"
+        self.assertEqual(await transcript_references(guild,f"{link} <#{other}>"),[link])
+
+    async def test_copy_requires_matching_attachment_bytes(self):
+        from types import SimpleNamespace as S
+        from unittest.mock import AsyncMock
+        from cogs.member_reviews_cog import verify_layout_part,layout_attachment_digest
+        part={"embed":None,"files":[{"size":3,"digest":layout_attachment_digest(b"abc")}]}
+        attachment=S(size=3,read=AsyncMock(return_value=b"abc"))
+        message=S(author=S(id=7),embeds=[],attachments=[attachment])
+        await verify_layout_part(message,part,7)
+        attachment.read.return_value=b"bad"
+        with self.assertRaises(ValueError):
+            await verify_layout_part(message,part,7)
+
+    def test_evidence_retry_marker_commits_with_ledger(self):
+        with tempfile.TemporaryDirectory() as d:
+            store=ReviewStore(Path(d)/"reviews.db")
+            store.record(1,10,"Strike",20,100,200,split_evidence=True)
+            self.assertEqual(store.legacy_status("conduct_split_pending:1"),"200")
+            self.assertEqual(store.strikes(10),1)
