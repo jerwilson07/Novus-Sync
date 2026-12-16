@@ -78,15 +78,30 @@ def overlaps(a, b):
 
 
 def group_records(records):
+    """One changelog group per local date; preserve each original source section.
+
+    Game news remains separate unless exactly one group overlaps its content.
+    Do not merge multiple news announcements merely because they share a date.
+    """
     groups = []
-    for item in sorted(records, key=lambda r: r["time"]):
-        # Never use time proximity alone or merge two records of the same type.
-        matches = [g for g in groups if len(g) == 1 and overlaps(g[0], item)]
+    daily = {}
+    ordered = sorted(records, key=lambda r: r["time"])
+    for item in ordered:
+        if item["source"] == CHANGE:
+            day = item["time"].astimezone(NY).date()
+            daily.setdefault(day, []).append(item)
+    groups.extend(daily.values())
+    for item in ordered:
+        if item["source"] != NEWS:
+            continue
+        matches = [g for g in daily.values()
+                   if not any(r["source"] == NEWS for r in g)
+                   and any(overlaps(r, item) for r in g)]
         if len(matches) == 1:
             matches[0].append(item)
         else:
             groups.append([item])
-    return groups
+    return sorted(groups, key=lambda g: min(r["time"] for r in g))
 
 
 def render_group(group):
@@ -109,7 +124,9 @@ def self_test():
     for item in (a, b, c):
         item["links"] = official_links(item["body"])
     assert overlaps(a, b) and not overlaps(a, c)
-    assert len(group_records([a, b, c])) == 2
+    assert len(group_records([a, b, c])) == 1  # Same-day changelog sections share a thread.
+    tomorrow = dict(c, time=time + dt.timedelta(days=1))
+    assert len(group_records([a, b, tomorrow])) == 2
     result = render_group([a, b])
     assert "[Read](https://oldschool.runescape.com/news/test?x=1)" in result
     assert "[Patch](https://oldschool.runescape.com/news/test?x=2)" in result
@@ -547,8 +564,10 @@ class OSRSNewsRelay(commands.Cog):
                 f.close()
 
     async def deliver(self, dest, roles, group):
-        previous = {self.post_id(r["key"]) for r in group} - {None}
-        if -1 in previous or len(previous) > 1:
+        change_parents = {self.post_id(r["key"]) for r in group if r["source"] == CHANGE} - {None}
+        news_parents = {self.post_id(r["key"]) for r in group if r["source"] == NEWS} - {None}
+        previous = change_parents | news_parents
+        if -1 in previous or len(change_parents) > 1 or len(news_parents) > 1:
             log.warning("OSRS news relay: ambiguous prior delivery; leaving source intact")
             return False
         pending = [r for r in group if self.post_id(r["key"]) is None]
@@ -558,7 +577,10 @@ class OSRSNewsRelay(commands.Cog):
         if not (perms.create_public_threads and perms.send_messages_in_threads and perms.embed_links):
             log.warning("OSRS news relay: missing public thread or embed permissions; not sending")
             return False
-        parent = await dest.fetch_message(next(iter(previous))) if previous else None
+        existing = change_parents or news_parents
+        parent = await dest.fetch_message(next(iter(existing))) if existing else None
+        if parent is not None and parent.author.id != self.bot.user.id:
+            raise RuntimeError("OSRS news relay: unexpected existing parent")
         for item in sorted(pending, key=lambda r: r["source"] != NEWS):
             date = item["time"].astimezone(NY)
             day = date.day
@@ -567,11 +589,14 @@ class OSRSNewsRelay(commands.Cog):
             self.db.execute("INSERT INTO relayed VALUES (?, -1)", (item["key"],))
             self.db.commit()
             if item["source"] == NEWS:
+                posted = await self.send_source(dest, item)
+                # A late news post must not replace the existing changelog parent.
                 if parent is None:
-                    parent = await self.send_source(dest, item)
-                else:
-                    # Preserve news even if a separate changelog arrived first.
-                    parent = await self.send_source(dest, item)
+                    parent = posted
+                self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (posted.id, item["key"]))
+                self.db.commit()
+                log.info("OSRS news relay posted source=%s parent=%s", item["key"], posted.id)
+                continue
             else:
                 if parent is None:
                     parent = await dest.send(name, allowed_mentions=discord.AllowedMentions.none())
