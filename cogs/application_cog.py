@@ -531,13 +531,13 @@ WELCOME_TEXT = """## Welcome to Novus!
 See you on 346!"""
 
 
-def full_member_welcome(guild,applicant_id,*,test=False):
+def full_member_welcome(guild,applicant_id,*,test=False,rank="Squire"):
     prefix="**Staff test - welcome preview (no roles changed)**" if test else f"<@{applicant_id}>"
     return (f"{prefix}\n\n{check()} **Full Membership Granted**\n\n"
-            "**Rank:** Squire\n\n"+welcome_text(guild))
+            f"**Rank:** {rank}\n\n"+welcome_text(guild))
 
 
-def graduation_welcome(applicant_id,pathway):
+def graduation_welcome(applicant_id,pathway,*,rank="Squire"):
     completed="your Raid Trial" if pathway=="raidtrial" else "your trial membership requirements"
     message=("You've been approved for full Novus membership." if pathway=="manual_trial"
              else f"You've successfully completed {completed} and are now a full Novus member.")
@@ -545,7 +545,7 @@ def graduation_welcome(applicant_id,pathway):
     # transaction has actually verified those outcomes.
     return (f"## Congratulations, <@{applicant_id}>!\n\n"
             f"{message}\n\n"
-            "**Membership granted:** Squire\n\n"
+            f"**Membership granted:** {rank}\n\n"
             "Welcome officially to Novus. See you on 346!")
 
 def approval_welcome_embed(body, applicant_id, *, test=False):
@@ -564,8 +564,9 @@ def approval_welcome_embed(body, applicant_id, *, test=False):
         description = description.removesuffix("\n\nSee you on 346!").rstrip()
     else:
         description = description.replace("See you on 346!", "See you on `346`!")
-    description = description.replace("**Membership granted:** Squire", "**Rank:** Squire")
-    description = description.replace("**Rank:** Squire", f"**Rank:** {EMOJIS['squire']} Squire")
+    for rank in ("Squire", "Duellist"):
+        description = description.replace(f"**Membership granted:** {rank}", f"**Rank:** {rank}")
+        description = description.replace(f"**Rank:** {rank}", f"**Rank:** {EMOJIS[rank.lower()]} {rank}")
     if description.startswith("## Trial Membership Granted"):
         description = description.replace("\n\nTrack your progress", "\n\n### Next Steps\nTrack your progress", 1)
     return content, discord.Embed(description=description, color=CHAMPAGNE)
@@ -3253,7 +3254,15 @@ class ApplicationCog(commands.Cog):
             if candidate.author.id == self.bot.user.id and candidate.reference and candidate.reference.message_id == report_id and ("## Welcome to Novus!" in approval_welcome_body(candidate) or "## Full Membership Granted" in approval_welcome_body(candidate) or (graduating and (candidate.content.startswith(f"## Congratulations, <@{applicant_id}>!") or (candidate.content==f"<@{applicant_id}>" and "## Congratulations!" in approval_welcome_body(candidate))))):
                 mark_welcome_delivered(channel.id, report_id, candidate.id)
                 return
-        body=graduation_welcome(applicant_id,pathway) if graduating else full_member_welcome(channel.guild,applicant_id,test=test)
+        rank = "Squire"
+        if os.getenv("CP_MEMBERSHIP_APPROVAL_ENABLED") == "true":
+            if test:
+                rank = "Duellist"
+            else:
+                confirmed = await channel.guild.fetch_member(applicant_id)
+                if "duellist" in canonical_role_names(confirmed):
+                    rank = "Duellist"
+        body=graduation_welcome(applicant_id,pathway,rank=rank) if graduating else full_member_welcome(channel.guild,applicant_id,test=test,rank=rank)
         content, card = approval_welcome_embed(body, applicant_id, test=test)
         welcome = await channel.send(content, embed=card, reference=report.to_reference(fail_if_not_exists=False), mention_author=False, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
         mark_welcome_delivered(channel.id, report_id, welcome.id)
