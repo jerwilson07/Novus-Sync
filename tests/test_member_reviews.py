@@ -28,3 +28,40 @@ class MemberReviewTests(unittest.TestCase):
         for command in (MemberReviews.warn, MemberReviews.strike):
             self.assertEqual([param.name for param in command.parameters], ["member"])
             self.assertTrue(command.parameters[0].required)
+
+
+class ModalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_modal_title_order_and_upload(self):
+        import discord
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from cogs.member_reviews_cog import ReviewModal, modal_title
+        member=SimpleNamespace(display_name="Discord name")
+        for kind in ("Warning","Strike"):
+            with patch("cogs.member_reviews_cog.primary_rsn",return_value="Vecs"):
+                modal=ReviewModal(None,member,kind)
+            self.assertEqual(modal.title,f"NOVUS | {kind} • Vecs")
+            payload=modal.to_dict()
+            self.assertEqual([c["label"] for c in payload["components"]],
+                             [f"Reason for {kind.lower()}","Incident description","Other members involved","Supporting evidence","Action taken"])
+            upload=payload["components"][3]["component"]
+            self.assertEqual(upload["type"],19)
+            self.assertEqual(upload["max_values"],5)
+            self.assertFalse(upload["required"])
+        self.assertLessEqual(len(modal_title("Warning","Unlinked / verify manually","😀"*40).encode("utf-16-le"))//2,45)
+
+    async def test_attachment_conversion_and_limit(self):
+        from unittest.mock import AsyncMock, Mock
+        from types import SimpleNamespace
+        from cogs.member_reviews_cog import evidence_files
+        file=Mock()
+        a=SimpleNamespace(size=10,to_file=AsyncMock(return_value=file))
+        self.assertEqual(await evidence_files([a],100),[file])
+        with self.assertRaises(ValueError):
+            await evidence_files([a],5)
+        with self.assertRaises(ValueError):
+            await evidence_files([a]*6,100)
+        bad=SimpleNamespace(size=10,to_file=AsyncMock(side_effect=OSError("failed")))
+        with self.assertRaises(OSError):
+            await evidence_files([a,bad],100)
+        file.close.assert_called_once()

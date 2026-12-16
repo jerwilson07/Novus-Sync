@@ -128,8 +128,8 @@ def case_embed(guild, member, staff, kind, fields, case_id, count):
     e.set_author(name="Member Review", icon_url=novus_icon_url(guild))
     e.add_field(name="Subject",value=f"{member.mention} · {plain(member)}\nDiscord ID: `{member.id}`\nPrimary RSN: **{plain(primary_rsn(member))}**",inline=False)
     for label, value in fields:
-        if label == "Detailed description":
-            e.description = f"**Detailed description**\n{value}"
+        if label == "Incident description":
+            e.description = f"**Incident description**\n{value}"
         else:
             e.add_field(name=label,value=value or "None supplied",inline=False)
     e.add_field(name="Recorded strikes",value=f"**{count}** / {THRESHOLD} review threshold",inline=False)
@@ -139,28 +139,51 @@ def case_embed(guild, member, staff, kind, fields, case_id, count):
     return e
 
 
-class ReviewModal(discord.ui.Modal):
-    related = discord.ui.TextInput(label="Other RSNs / Discord users involved", required=False, max_length=350,
-                                   placeholder="Other involved accounts, if applicable")
-    reason = discord.ui.TextInput(label="Reason for report", max_length=300, placeholder="Rule or conduct issue")
-    detail = discord.ui.TextInput(label="Detailed description",style=discord.TextStyle.paragraph,max_length=1800,
-                                  placeholder="What happened, relevant rules, and disruptive behaviour")
-    evidence = discord.ui.TextInput(label="Evidence / links",style=discord.TextStyle.paragraph,required=False,max_length=750,
-                                    placeholder="Message links, screenshots, clips or logs; files can be added to the case")
-    action = discord.ui.TextInput(label="Action already taken",style=discord.TextStyle.paragraph,max_length=500,
-                                  placeholder="What action was taken, and by whom? Enter None if not yet taken.")
+def modal_title(kind, rsn, display_name):
+    # Discord modal titles are limited to 45 characters (including surrogate pairs).
+    name = display_name if rsn == "Unlinked / verify manually" else rsn
+    text = f"NOVUS | {kind} • {' '.join(name.split())}"
+    return text.encode("utf-16-le")[:90].decode("utf-16-le", errors="ignore")
 
+
+class ReviewModal(discord.ui.Modal):
     def __init__(self,cog,member,kind):
-        super().__init__(title=f"NOVUS | {kind}",timeout=600)
+        super().__init__(title=modal_title(kind,primary_rsn(member),member.display_name),timeout=600)
         self.cog,self.member,self.kind = cog,member,kind
+        self.reason = discord.ui.TextInput(max_length=300,placeholder="Rule or conduct issue")
+        self.detail = discord.ui.TextInput(style=discord.TextStyle.paragraph,max_length=1800,
+                                          placeholder="What happened? Include relevant rules and message links.")
+        self.related = discord.ui.TextInput(required=False,max_length=350,placeholder="Other RSNs or Discord users")
+        self.evidence = discord.ui.FileUpload(required=False,min_values=0,max_values=5)
+        self.action = discord.ui.TextInput(style=discord.TextStyle.paragraph,max_length=500,
+                                          placeholder="What was done, and by whom? Enter None if pending.")
+        self.add_item(discord.ui.Label(text=f"Reason for {kind.lower()}",component=self.reason))
+        self.add_item(discord.ui.Label(text="Incident description",component=self.detail))
+        self.add_item(discord.ui.Label(text="Other members involved",component=self.related))
+        self.add_item(discord.ui.Label(text="Supporting evidence",description="Upload up to 5 screenshots, clips or other files.",component=self.evidence))
+        self.add_item(discord.ui.Label(text="Action taken",component=self.action))
 
     async def on_submit(self,interaction):
-        # Staff-entered content can use Markdown and links. All outgoing messages
-        # disable mentions; the input limits keep every field and the embed within Discord limits.
-        fields = [("Other accounts involved",self.related.value.strip()),("Reason for report",self.reason.value.strip()),
-                  ("Detailed description",self.detail.value.strip()),("Evidence",self.evidence.value.strip()),
-                  ("Action already taken",self.action.value.strip())]
-        await self.cog.submit(interaction,self.member,self.kind,fields)
+        # All outgoing messages disable mentions. Evidence is reuploaded only to the private case.
+        fields = [(f"Reason for {self.kind.lower()}",self.reason.value.strip()),
+                  ("Incident description",self.detail.value.strip()),
+                  ("Other members involved",self.related.value.strip()),
+                  ("Action taken",self.action.value.strip())]
+        await self.cog.submit(interaction,self.member,self.kind,fields,tuple(self.evidence.values or ()))
+
+
+async def evidence_files(attachments, size_limit):
+    if len(attachments)>5 or any(a.size>size_limit for a in attachments):
+        raise ValueError("Evidence exceeds the server's attachment limit.")
+    files=[]
+    try:
+        for attachment in attachments:
+            files.append(await attachment.to_file())
+        return files
+    except BaseException:
+        for file in files:
+            file.close()
+        raise
 
 
 class MemberReviews(commands.Cog):
@@ -196,11 +219,11 @@ class MemberReviews(commands.Cog):
             return
         await interaction.response.send_modal(ReviewModal(self,member,kind))
 
-    async def submit(self,interaction,member,kind,fields):
+    async def submit(self,interaction,member,kind,fields,attachments=()):
         if not staff_allowed(interaction):
             await interaction.response.send_message("Novus staff only.",ephemeral=True)
             return
-        if any(not v for k,v in fields if k in ("Reason for report","Detailed description","Action already taken")):
+        if any(not v for k,v in fields if k in (f"Reason for {kind.lower()}","Incident description","Action taken")):
             await interaction.response.send_message("Reason, description and action taken must not be blank.",ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True,thinking=True)
@@ -221,12 +244,23 @@ class MemberReviews(commands.Cog):
             if forum.flags.require_tag and not tags:
                 await interaction.followup.send("Member reviews requires a matching Warning or Strike forum tag. Nothing recorded.",ephemeral=True)
                 return
+            files=[]
             try:
-                result=await forum.create_thread(name=title,embed=embed,applied_tags=tags[:1],allowed_mentions=NONE)
-            except discord.HTTPException:
+                if attachments:
+                    if not forum.permissions_for(interaction.guild.me).attach_files:
+                        await interaction.followup.send("Cannot attach evidence to the private forum. Nothing recorded.",ephemeral=True)
+                        return
+                    files=await evidence_files(attachments,interaction.guild.filesize_limit)
+                    embed.add_field(name="Supporting evidence",value=f"{len(files)} file(s) attached below.",inline=False)
+                kwargs={"files":files} if files else {}
+                result=await forum.create_thread(name=title,embed=embed,applied_tags=tags[:1],allowed_mentions=NONE,**kwargs)
+            except (ValueError, OSError, asyncio.TimeoutError, discord.HTTPException):
                 log.exception("Member review forum creation failed")
-                await interaction.followup.send("Unable to create the case. Check the forum before retrying.",ephemeral=True)
+                await interaction.followup.send("Unable to create the case or attach evidence. Check the forum before retrying; no strike was added to the ledger.",ephemeral=True)
                 return
+            finally:
+                for file in files:
+                    file.close()
             try:
                 row=self.store.record(interaction.id,member.id,kind,interaction.user.id,result.thread.id)
             except sqlite3.Error:
