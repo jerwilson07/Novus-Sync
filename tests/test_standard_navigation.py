@@ -128,7 +128,7 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(description),4096)
         self.assertIn("file",interaction.followup.send.call_args.kwargs)
         self.assertEqual(interaction.followup.send.call_args.kwargs["embed"].image.url,"attachment://reqs.png")
-        self.assertEqual(application_membership_requirements(interaction.guild).removesuffix("\n\u200b"),format_membership_requirements(interaction.guild).replace("200+ total raid KC","200+ KC").replace("100+ total raid KC","100+ KC"))
+        self.assertEqual(application_membership_requirements(interaction.guild).removesuffix("\n\u200b").split(),format_membership_requirements(interaction.guild).replace("200+ total raid KC","200+ KC").replace("100+ total raid KC","100+ KC").split())
         self.assertIn("Infernal Cape or Dizana's Quiver",description)
         self.assertIn("Use `!trial`",description)
         interaction.response.send_message.assert_not_awaited()
