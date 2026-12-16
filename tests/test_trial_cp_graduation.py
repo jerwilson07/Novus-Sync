@@ -87,3 +87,45 @@ class GraduationGuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry_rank_plan([squire,123]),((duellist,),(squire,)))
         self.assertEqual(entry_rank_plan([knight,123]),((),()))
         self.assertEqual(entry_rank_plan([duellist,squire,123]),((),(squire,)))
+
+class SharedApprovalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_insufficient_cp_blocks_role_writes_in_shared_approval(self):
+        from cogs.verify_cog import VerifyCog
+        from trial_cp_graduation import POLICY_VERSION
+        from contextlib import contextmanager
+        roles={name:role(name) for name in ("member","squire","duellist","trial member","verified","clan friend","moderator")}
+        class Member:
+            id=20
+            bot=False
+            def __init__(self):
+                self.roles=[roles["trial member"],roles["verified"]]
+                self.add_roles=AsyncMock()
+                self.remove_roles=AsyncMock()
+        member=Member()
+        actor=Obj(id=99,roles=[roles["moderator"]])
+        guild=Obj(id=GUILD_ID,get_role=lambda rid:next((r for r in roles.values() if r.id==rid),None),
+                  fetch_member=AsyncMock(return_value=member))
+        app=Obj(graduation_evidence=AsyncMock(return_value=dict(
+            episode_id=7,graduation=True,pathway="raidtrial",approval_pathway="raidtrial",
+            deadline=datetime.fromtimestamp(2000,timezone.utc))))
+        provider=AsyncMock(return_value=dict(guild_id=GUILD_ID,discord_id=20,episode_id=7,
+            observed_at=1000,membership_observed_at=990,deadline=2000,trial_points=299,
+            lifetime_points=900,required_trial_points=300))
+        bot=Obj(get_cog=Mock(return_value=app),trial_cp_notice_provider=provider)
+        cog=VerifyCog(bot)
+        cog.log_approval=AsyncMock()
+        db=Mock()
+        db.execute.return_value.fetchall.return_value=[(7,)]
+        @contextmanager
+        def fake_connection(*args,**kwargs):
+            yield db
+        env=dict(CP_TRIAL_GRADUATION_ENABLED="true",
+                 CP_TRIAL_GRADUATION_APPROVED_POLICY=POLICY_VERSION,
+                 CP_TRIAL_NOTICE_ENABLED="true",CP_TRIAL_PROJECTION_CLIENT_ENABLED="true")
+        with patch.dict("os.environ",env,clear=False),patch("cogs.verify_cog.sqlite3.connect",fake_connection),patch("trial_cp_graduation.time.time",return_value=1000):
+            with self.assertRaisesRegex(ValueError,"1 more eligible CP"):
+                await cog.approve_member(guild,actor,member)
+        member.add_roles.assert_not_awaited()
+        member.remove_roles.assert_not_awaited()
+        cog.log_approval.assert_not_awaited()
+        provider.assert_awaited_once_with(20,7)
