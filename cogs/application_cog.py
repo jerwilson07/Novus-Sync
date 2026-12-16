@@ -885,7 +885,12 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     if not test and graduation_ready(trial):
         embed=discord.Embed(title=REPORT_TITLE,description=f"**Applicant:** <@{applicant_id}>\n**Current role:** Trial Member",color=discord.Color.green())
         embed.add_field(name="Trial Member Graduation",value=trial["summary"],inline=False)
-        embed.add_field(name="Application Status",value="▫️ Staff approval pending",inline=False)
+        from trial_cp_notice import completion_status
+        state=trial.get("cp_state")
+        if trial.get("cp_display"):
+            embed.add_field(name="Clan Points",value=trial["cp_display"],inline=False)
+        embed.add_field(name="Application Status",value=completion_status(state) if state is not None else "▫️ Staff approval pending",inline=False)
+        if state is not None:embed.color=discord.Color(CHAMPAGNE)
         if logo_url:embed.set_thumbnail(url=logo_url)
         return active_trial_card(embed, trial)
     has_payload = bool(payload)
@@ -1671,6 +1676,12 @@ class ApplicationCog(commands.Cog):
             if trial is None:
                 return {"count":None,"legacy":True,"pathway":None,"graduation":False}
             trial["graduation"]=trial["graduation"] and private_graduation_channel(channel,member)
+            from trial_cp_notice import add_trial_cp_notice,notice_enabled
+            if trial["graduation"] and notice_enabled():
+                probe=discord.Embed()
+                trial["cp_state"]=await add_trial_cp_notice(probe,self.bot,channel.guild,member,trial.get("episode_id"))
+                if probe.fields:
+                    trial["cp_display"]=probe.fields[0].value
             return trial
         except Exception:
             logger.exception("Trial eligibility lookup failed applicant=%s",applicant_id)
@@ -3012,6 +3023,9 @@ class ApplicationCog(commands.Cog):
             await notice(interaction, False, "This report is no longer active.", ephemeral=True)
             return
         trial=await self.trial_context(channel,row[0])
+        from trial_cp_graduation import gate_requested
+        if trial and gate_requested() and (not graduation_ready(trial) or trial.get("cp_state")!="met"):
+            return await notice(interaction,False,"Trial pathway or eligible CP requirement is still pending.",ephemeral=True)
         graduating=trial.get("approval_pathway") if graduation_ready(trial) else False
         if not graduating and not form_submission(channel.id, row[2]):
             await notice(interaction, False, "The applicant must complete the application form before approval.", ephemeral=True)
@@ -3040,6 +3054,9 @@ class ApplicationCog(commands.Cog):
             row = get_report(channel.id)
             trial=await self.trial_context(await self.bot.fetch_channel(channel.id),row[0],fresh=True) if row else None
             graduating=bool(graduation_ready(trial) and trial.get("approval_pathway")==pathway)
+            from trial_cp_graduation import gate_requested
+            if trial and gate_requested() and (not graduating or trial.get("cp_state")!="met"):
+                return await notice(interaction,True,"Trial pathway or eligible CP requirement is still pending.",ephemeral=True)
             if not row or row[2] != message_id or final_approval(channel.id, message_id) or (not graduating and (not form_submission(channel.id, message_id) or not gear_reviewer(channel.id, message_id))):
                 await notice(interaction, True, "Approval is no longer available. Check gear verification and application status.", ephemeral=True)
                 return
