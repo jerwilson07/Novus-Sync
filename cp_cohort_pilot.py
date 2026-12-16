@@ -89,6 +89,42 @@ def build_rows(guild,group,primary,alts,stamp,tasks,path):
              trial_windows,trial_window_unknown,missing["member"],missing["trial"])
     return rows,missing
 
+PROFILE_PATH="/contributions/vecs-profile-preview"
+
+def vecs_profile_document(env,guild,group,primary,rows,stamp):
+    # The user authorized Vecs only. Require the configured Dink tester to
+    # be the same verified full member with the exact current WOM primary.
+    actor=env.get("DINK_PILOT_USER_ID","")
+    if not re.fullmatch(r"[0-9]{17,20}",actor) or env.get("DINK_PILOT_RSN","").strip().casefold()!="vecs":
+        raise ValueError("Explicit Vecs test identity required")
+    did=int(actor)
+    linked=[wid for owner,_,wid in primary if owner==did]
+    if len(linked)!=1 or type(linked[0]) is not int or linked[0]<=0:
+        raise ValueError("Unique linked primary required")
+    wid=linked[0]
+    profiles=[p["player"] for p in group["memberships"] if p["player"]["id"]==wid]
+    if len(profiles)!=1 or profiles[0]["username"].strip().casefold()!="vecs":
+        raise ValueError("Current WOM identity mismatch")
+    matches=[r for r in rows if r["discord_id"]==did]
+    if len(matches)!=1 or matches[0]["membership"]!="member":
+        raise ValueError("Verified full member required")
+    row=matches[0]
+    if row["rank"] is None or row["completed_months"] is None or row["effective_tenure_date"] is None:
+        raise ValueError("Rank and tenure evidence required")
+    member=guild.get_member(did)
+    if member is None or member.bot:
+        raise ValueError("Current Discord member required")
+    roles={r.id for r in member.roles}
+    if ROLE_IDS["verified"] not in roles or ROLE_IDS["member"] not in roles or roles & {ROLE_IDS["trial member"],ROLE_IDS["clan friend"]}:
+        raise ValueError("Verified exclusive membership required")
+    skills=[n for n in ("challenger","vanguard","paragon","master","grandmaster") if ROLE_IDS[n] in roles]
+    return {"schema_version":2,"guild_id":GUILD_ID,"group_id":GROUP_ID,"generated_at":stamp,"complete":True,
+            "roster":[{"wom_id":wid,"rsn":"vecs"}],"external_trial_accounts":[],
+            "links":[{"wom_id":wid,"discord_id":did,"primary":True}],
+            "active_discord_ids":[did],"trial_discord_ids":[],"ineligible_wom_ids":[],
+            "rank_evidence":[{"discord_id":did,"current_rank":row["rank"],"completed_months":row["completed_months"],
+                              "effective_tenure_date":row["effective_tenure_date"],"held_skill_ranks":skills}]}
+
 def attach_cohort(bot,app,env):
     if env.get("CP_COHORT_PILOT_ENABLED")!="true":
         return
@@ -126,8 +162,13 @@ def attach_cohort(bot,app,env):
                 rows,missing=build_rows(guild,group,primary,alts,stamp,tasks,path)
                 if len(rows)>1000 or not 0<=int(time.time())-stamp<=30:
                     raise ValueError("Cohort out of bounds")
+                if request.path==PROFILE_PATH:
+                    document=vecs_profile_document(env,guild,group,primary,rows,stamp)
+                    return web.json_response({"nonce":nonce,"snapshot":document},headers=headers)
                 return web.json_response({"schema_version":1,"nonce":nonce,"generated_at":stamp,
                     "rows":rows,"unresolved_primary":missing},headers=headers)
         except Exception:
             return web.Response(status=503,headers=headers)
     app.router.add_get(PATH,serve,allow_head=False)
+    if env.get("CP_VECS_PROFILE_PILOT_ENABLED")=="true":
+        app.router.add_get(PROFILE_PATH,serve,allow_head=False)
