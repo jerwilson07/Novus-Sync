@@ -1858,8 +1858,25 @@ class MemberReviews(commands.Cog):
             message=payload.cached_message
             if message is not None and message.author.bot:
                 return
-            # Shadow validation only: never duplicate the live MEE6 feed.
-            log.info("Native audit shadow delete: cached=%s attachments=%s",message is not None,len(message.attachments) if message else 0)
+            destination=await guild.fetch_channel(1582866921513291796)
+            council=await guild.fetch_channel(1532825723511767246)
+            if not isinstance(destination,discord.Thread) or destination.parent_id!=council.id or council.permissions_for(guild.default_role).view_channel:
+                return
+            if any(council.permissions_for(m).view_channel and not m.bot and not m.guild_permissions.administrator and not any(r.name.casefold() in ("council","founder") for r in m.roles) for m in guild.members):
+                return
+            if message is None:
+                description=f"Message deleted in <#{channel.id}>. Original author and content unavailable."
+            else:
+                description=f"**Message sent by {message.author.mention} deleted in <#{channel.id}>**\n\n{message.content or '(No text content)'}"
+            embed=discord.Embed(description=description[:4096],colour=discord.Colour.red(),timestamp=datetime.now(timezone.utc))
+            embed.set_footer(text=f"Message ID: {payload.message_id}")
+            if message is not None:
+                embed.set_author(name=str(message.author),icon_url=message.author.display_avatar.url)
+                if message.attachments:
+                    embed.add_field(name="Attachments",value="\n".join(a.filename for a in message.attachments)[:1024],inline=False)
+            if destination.archived:
+                await destination.edit(archived=False)
+            await destination.send(embed=embed,allowed_mentions=NONE)
         except discord.HTTPException:
             log.warning("Native audit shadow could not resolve deleted message channel")
 
