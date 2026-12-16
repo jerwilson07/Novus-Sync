@@ -644,44 +644,8 @@ class VerifyCog(commands.Cog):
             finally:
                 conn.close()
 
-    @app_commands.command(name="approve", description="Approve a member and update their server roles.")
-    @app_commands.describe(member="The applicant to approve")
-    @app_commands.guild_only()
-    async def approve(self, interaction: discord.Interaction, member: discord.Member):
-        if (getattr(interaction.channel,"topic",None) or "").startswith("novus-native-ticket:"):
-            return await notice(interaction,False,"Native ticket pilot: real membership grants are disabled.",ephemeral=True)
-        guild = interaction.guild
-        if guild is None or guild.id != NOVUS_GUILD_ID:
-            await notice(interaction, False, "This command is only available in Novus.", ephemeral=True)
-            return
-        staff_ids = set(NOVUS_COMMAND_ROLE_IDS) | {1532829195657285843}
-        if not any(r.id in staff_ids for r in interaction.user.roles):
-            await notice(interaction, False, "Only Founder, Council, Moderators and Trial Moderators can approve members.", ephemeral=True)
-            return
-        await interaction.response.defer(ephemeral=True)
-        delivery=""
-        try:
-            application=self.bot.get_cog("ApplicationCog")
-            linked=await application.approve_from_command(interaction,member) if application else None
-            if linked is None:
-                member, already, logged = await self.approve_member(guild, interaction.user, member)
-            else:
-                member, already, logged, delivery=linked
-        except ValueError as exc:
-            await notice(interaction, True, str(exc), ephemeral=True)
-            return
-        except discord.HTTPException:
-            logger.exception("Approval failed for %s", member.id)
-            await notice(interaction, True, "Could not complete approval. Please check roles and retry; some changes may already have applied.", ephemeral=True)
-            return
-        message = f"{member.mention} is approved. Existing ranks and Verified are preserved. WOM linking and tenure are handled by the existing sync."
-        if not logged:
-            message += " Staff log could not be sent."
-        message += delivery
-        await notice(interaction, True, message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-
     async def approve_member(self, guild, actor, member, *, pathway=None, pathway_verified=False):
-        """Shared role transition for /approve and ticket approval."""
+        """Shared role transition for application ticket approval."""
         staff_ids = set(NOVUS_COMMAND_ROLE_IDS) | {1532829195657285843}
         if guild.id != NOVUS_GUILD_ID or not any(r.id in staff_ids for r in actor.roles):
             raise ValueError("Only authorized Novus staff may approve members.")
