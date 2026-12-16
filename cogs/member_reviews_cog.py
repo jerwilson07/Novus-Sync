@@ -2252,12 +2252,15 @@ class MemberReviews(commands.Cog):
                 ("loggedmsgs","Audit Logs",False),("osrs-updates","OSRS Updates",True)):
             try:
                 destination=await self.council_log_destination(guild,destination_name)
-                channels=await guild.fetch_channels()
-                sources=[c for c in channels if isinstance(c,discord.TextChannel) and c.name.casefold()==source_name]
+                # Discord currently exposes a channel type unsupported by this discord.py build.
+                # Resolve from the gateway text-channel cache and fetch the single match directly.
+                sources=[c for c in guild.text_channels if c.name.casefold()==source_name]
                 if len(sources)!=1:
                     log.warning("Council %s source discovery blocked: found %s exact matches",destination_name,len(sources))
                     continue
-                source=sources[0]
+                source=await guild.fetch_channel(sources[0].id)
+                if not isinstance(source,discord.TextChannel) or source.name.casefold()!=source_name:
+                    raise ValueError("Legacy source changed during discovery")
                 if source.id in {destination.parent_id,MOD_CHAT_ID}:
                     raise ValueError("Unexpected Council archive source")
                 prefix=f"council_history_v1:{source.id}:{destination.id}"
@@ -2318,7 +2321,7 @@ class MemberReviews(commands.Cog):
                         log.info("Council Audit Logs historical snapshot PASS: %s messages; source retained",len(originals))
                     else:
                         log.info("Council OSRS Updates caught up through %s; source retained",last)
-            except (ValueError,OSError,discord.HTTPException,sqlite3.Error):
+            except (ValueError,OSError,discord.DiscordException,sqlite3.Error):
                 log.exception("Council %s migration blocked; source retained",destination_name)
 
     @sync_council_history.before_loop
