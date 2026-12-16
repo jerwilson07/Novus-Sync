@@ -2034,18 +2034,21 @@ class MemberReviews(commands.Cog):
                         council=await guild.fetch_channel(1532825723511767246)
                         if not isinstance(council,discord.TextChannel):
                             raise ValueError("Council destination is not a text channel")
-                        threads=[t for t in await guild.active_threads() if t.parent_id==council.id and t.name=="Audit Logs"]
-                        async for t in council.archived_threads(limit=None,private=True):
+                        # Public threads inherit the parent channel's view permissions.
+                        if any(council.permissions_for(member).view_channel and not member.bot and not member.guild_permissions.administrator and not any(role.name.casefold() in ("council","founder") for role in member.roles) for member in guild.members):
+                            raise ValueError("Council parent visible to non-Council members; public audit thread blocked")
+                        if council.permissions_for(guild.default_role).view_channel:
+                            raise ValueError("Council parent visible to everyone")
+                        threads=[t for t in await guild.active_threads() if t.parent_id==council.id and t.name=="Audit Logs" and not t.is_private()]
+                        async for t in council.archived_threads(limit=None):
                             if t.name=="Audit Logs":
                                 threads.append(t)
                         if len(threads)>1:
-                            raise ValueError("Multiple Audit Logs threads")
+                            raise ValueError("Multiple public Audit Logs threads")
                         if threads:
                             audit=threads[0]
-                            if not audit.is_private() or audit.invitable:
-                                raise ValueError("Existing Audit Logs thread is not restricted")
                         else:
-                            audit=await council.create_thread(name="Audit Logs",type=discord.ChannelType.private_thread,invitable=False,auto_archive_duration=1440,reason="Council audit logging destination")
+                            audit=await council.create_thread(name="Audit Logs",type=discord.ChannelType.public_thread,auto_archive_duration=1440,reason="Council audit logging destination for MEE6")
                         self._audit_thread_ready=True
                         log.info("Council Audit Logs destination ready: %s",audit.id)
                     except (ValueError,discord.HTTPException):
