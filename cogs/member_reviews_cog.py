@@ -3,6 +3,8 @@ import asyncio
 from contextlib import closing
 import logging
 import io
+import hashlib
+from collections import Counter
 import json
 import re
 from datetime import datetime, timezone
@@ -99,6 +101,10 @@ class ReviewStore:
     def archive_rows(self):
         with closing(self.connect()) as db:
             return db.execute("SELECT * FROM member_reviews ORDER BY case_id").fetchall()
+
+    def archive_thread_ids(self):
+        with closing(self.connect()) as db:
+            return {r[0] for r in db.execute("SELECT thread_id FROM member_reviews UNION SELECT target_id FROM legacy_review_migration")}
 
     def completed_migrations(self):
         with closing(self.connect()) as db:
@@ -380,24 +386,57 @@ async def verify_legacy_target(chat, thread):
     return thread
 
 
+def stable_record(value):
+    # Signed CDN URLs expire and their query strings can change on every fetch.
+    if isinstance(value,dict):
+        return {k:stable_record(v) for k,v in value.items()}
+    if isinstance(value,list):
+        return [stable_record(v) for v in value]
+    if isinstance(value,str):
+        return re.sub(r"(https://(?:cdn|media)\.discord(?:app)?\.(?:com|net)/[^\s<>?]+)\?[^\s<>]+",r"\1",value)
+    return value
+
+
+def file_digest(data):
+    return (len(data),hashlib.sha256(data).hexdigest())
+
+
+async def copied_part_matches(copied,record,group,first):
+    # Verify bytes, not filenames; Discord can normalize uploaded filenames.
+    attachments=list(copied.attachments)
+    if len(attachments)!=len(group)+int(first):
+        return False
+    if first:
+        filename=f"original-{record['message_id']}.json"
+        metadata=next((a for a in attachments if a.filename==filename),None)
+        if metadata is None:
+            return False
+        try:
+            saved=json.loads(await metadata.read())
+        except (ValueError,UnicodeError):
+            return False
+        if stable_record(saved)!=stable_record(record):
+            return False
+        attachments.remove(metadata)
+    expected=Counter()
+    for a in group:
+        expected[file_digest(await a.read())]+=1
+    actual=Counter()
+    for a in attachments:
+        actual[file_digest(await a.read())]+=1
+    return actual==expected
+
+
 async def copy_legacy_message(target, message, size_limit, existing):
     record=legacy_record(message)
     data=json.dumps(record,ensure_ascii=False,indent=2).encode("utf-8")
     if len(data)>size_limit or any(a.size>size_limit for a in message.attachments):
         raise ValueError("Legacy message or evidence exceeds server attachment limit")
     preview=legacy_preview(record)
-    # JSON carries the complete original text, embed data and attribution even when
-    # the visible preview is abbreviated. Reupload every original attachment.
     groups=[message.attachments[i:i+9] for i in range(0,len(message.attachments),9)] or [[]]
     for i, group in enumerate(groups):
         marker=legacy_marker(message.id,i+1)
-        expected=[(a.filename,a.size) for a in group]
-        if i==0:
-            expected.insert(0,(f"original-{message.id}.json",len(data)))
-        if marker in existing:
-            actual=[(a.filename,a.size) for a in existing[marker].attachments]
-            if sorted(actual)!=sorted(expected):
-                raise ValueError("Previously copied evidence does not match the source")
+        if marker in existing and await copied_part_matches(existing[marker],record,group,i==0):
             continue
         files=[]
         try:
@@ -406,10 +445,13 @@ async def copy_legacy_message(target, message, size_limit, existing):
             for attachment in group:
                 files.append(await attachment.to_file())
             content=marker+"\n"+(preview[:1650]+("\n[Full original in attached JSON]" if len(preview)>1650 else "") if i==0 else "Additional original evidence.")
-            sent=await target.send(content=content,files=files,allowed_mentions=NONE,suppress_embeds=True)
-            actual=[(a.filename,a.size) for a in sent.attachments]
-            if sorted(actual)!=sorted(expected):
-                raise ValueError("Copied evidence did not match the source")
+            if marker in existing:
+                # Replace only our own unverified migration copy, never a source message.
+                sent=await existing[marker].edit(content=content,attachments=files,allowed_mentions=NONE,suppress=True)
+            else:
+                sent=await target.send(content=content,files=files,allowed_mentions=NONE,suppress_embeds=True)
+            if not await copied_part_matches(sent,record,group,i==0):
+                raise ValueError("Copied evidence bytes or source metadata did not match")
             existing[marker]=sent
         finally:
             for file in files:
@@ -446,8 +488,8 @@ async def migrate_legacy_thread(store,chat,source):
     for message in messages:
         await copy_legacy_message(target,message,chat.guild.filesize_limit,existing)
     # Do not declare a source complete if it changed while it was being copied.
-    source_ids=[m.id async for m in source.history(limit=None,oldest_first=True)]
-    if source_ids!=[m.id for m in messages]:
+    latest=[m async for m in source.history(limit=None,oldest_first=True)]
+    if [stable_record(legacy_record(m)) for m in latest]!=[stable_record(legacy_record(m)) for m in messages]:
         raise ValueError("Source changed during migration; will retry")
     # Keep the neutral recovery name until the durable mapping is recorded.
     await target.edit(archived=True,locked=True)
@@ -800,6 +842,52 @@ class MemberReviews(commands.Cog):
             log.exception("Member review alert pending for case %s",row["case_id"])
             return False
 
+    async def remove_archive_access(self,guild,member_id):
+        for thread_id in self.store.archive_thread_ids():
+            try:
+                thread=await guild.fetch_channel(thread_id)
+                if (not isinstance(thread,discord.Thread) or not thread.is_private()
+                        or thread.parent_id!=MOD_CHAT_ID or thread.owner_id!=guild.me.id):
+                    continue
+                if not any(m.id==member_id for m in await thread.fetch_members()):
+                    continue
+                was_archived,was_locked=thread.archived,thread.locked
+                if was_archived:
+                    thread=await thread.edit(archived=False,locked=False)
+                try:
+                    await thread.remove_user(discord.Object(id=member_id))
+                finally:
+                    if was_archived:
+                        await thread.edit(archived=True,locked=was_locked)
+            except discord.NotFound:
+                continue
+            except discord.HTTPException:
+                log.exception("Unable to revoke individual member review archive access")
+
+    @commands.Cog.listener()
+    async def on_member_update(self,before,after):
+        if after.guild.id!=GUILD_ID or not archive_staff(before) or archive_staff(after):
+            return
+        async with self.lock:
+            await self.remove_archive_access(after.guild,after.id)
+
+    @commands.Cog.listener()
+    async def on_thread_member_join(self,thread_member):
+        thread=thread_member.thread
+        if thread.guild.id!=GUILD_ID or thread.id not in self.store.archive_thread_ids():
+            return
+        if thread_member.id==thread.guild.me.id:
+            return
+        member=thread.guild.get_member(thread_member.id)
+        if member is None:
+            try:
+                member=await thread.guild.fetch_member(thread_member.id)
+            except discord.NotFound:
+                return
+        if not archive_staff(member):
+            async with self.lock:
+                await self.remove_archive_access(thread.guild,thread_member.id)
+
     @tasks.loop(minutes=2)
     async def retry_alerts(self):
         guild=self.bot.get_guild(GUILD_ID)
@@ -813,6 +901,7 @@ class MemberReviews(commands.Cog):
                 for row in self.store.pending():
                     await self.notify(chat,row)
                 try:
+                    await sanitize_review_alerts(self.store,chat)
                     await migrate_legacy_reviews(self.store,chat)
                     await refresh_archive_titles(self.store,chat)
                 except (ValueError,OSError,asyncio.TimeoutError,discord.HTTPException,sqlite3.Error):

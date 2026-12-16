@@ -144,3 +144,24 @@ class ArchiveTitleTests(unittest.TestCase):
         self.assertEqual(parse_report_date("11/25/2026"),"2026-11-25")
         self.assertIsNone(parse_report_date("2026-02-30"))
         self.assertEqual(legacy_display_title("Vecs | Warning","2026-11-25"),"Vecs | Warning | 2026-11-25")
+
+
+class MigrationEvidenceAuditTests(unittest.IsolatedAsyncioTestCase):
+    async def test_byte_verification_ignores_filename_normalization_and_cdn_signature(self):
+        import json
+        from types import SimpleNamespace as S
+        from unittest.mock import AsyncMock
+        from cogs.member_reviews_cog import copied_part_matches
+        record={"message_id":123,"content":"report","attachments":[{"url":"https://cdn.discordapp.com/attachments/1/2/a.png?ex=old"}]}
+        saved={"message_id":123,"content":"report","attachments":[{"url":"https://cdn.discordapp.com/attachments/1/2/a.png?ex=new"}]}
+        original=S(filename="my screenshot.png",read=AsyncMock(return_value=b"evidence"))
+        copy=S(filename="my_screenshot.png",read=AsyncMock(return_value=b"evidence"))
+        metadata=S(filename="original-123.json",read=AsyncMock(return_value=json.dumps(saved).encode()))
+        copied=S(attachments=[metadata,copy])
+        self.assertTrue(await copied_part_matches(copied,record,[original],True))
+        copy.read.return_value=b"modified"
+        self.assertFalse(await copied_part_matches(copied,record,[original],True))
+        copy.read.return_value=b"evidence"
+        saved["content"]="different report"
+        metadata.read.return_value=json.dumps(saved).encode()
+        self.assertFalse(await copied_part_matches(copied,record,[original],True))
