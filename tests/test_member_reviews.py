@@ -22,3 +22,9 @@ class MemberReviewTests(unittest.TestCase):
             self.assertEqual(len(store.pending()),5)
             store.notified(4,999)
             self.assertEqual(len(store.pending()),4)
+
+    def test_commands_only_accept_member(self):
+        from cogs.member_reviews_cog import MemberReviews
+        for command in (MemberReviews.warn, MemberReviews.strike):
+            self.assertEqual([param.name for param in command.parameters], ["member"])
+            self.assertTrue(command.parameters[0].required)

@@ -121,8 +121,8 @@ def disciplinary(kind, count):
     return kind == "Strike" and count >= THRESHOLD
 
 
-def case_embed(guild, member, staff, kind, fields, case_id, count, test=False):
-    e = discord.Embed(title=f"NOVUS | {'TEST - ' if test else ''}{kind}",
+def case_embed(guild, member, staff, kind, fields, case_id, count):
+    e = discord.Embed(title=f"NOVUS | {kind}",
                       color=DIARY_RED if disciplinary(kind,count) else CHAMPAGNE,
                       timestamp=discord.utils.utcnow())
     e.set_author(name="Member Review", icon_url=novus_icon_url(guild))
@@ -135,7 +135,7 @@ def case_embed(guild, member, staff, kind, fields, case_id, count, test=False):
     e.add_field(name="Recorded strikes",value=f"**{count}** / {THRESHOLD} review threshold",inline=False)
     if disciplinary(kind,count):
         e.add_field(name="Disciplinary review recommended",value=RECOMMENDATION,inline=False)
-    e.set_footer(text=f"{'TEST ONLY • ' if test else ''}Submitted by {staff} ({staff.id}) • Case {case_id}")
+    e.set_footer(text=f"Submitted by {staff} ({staff.id}) • Case {case_id}")
     return e
 
 
@@ -150,9 +150,9 @@ class ReviewModal(discord.ui.Modal):
     action = discord.ui.TextInput(label="Action already taken",style=discord.TextStyle.paragraph,max_length=500,
                                   placeholder="What action was taken, and by whom? Enter None if not yet taken.")
 
-    def __init__(self,cog,member,kind,test):
-        super().__init__(title=f"NOVUS | {'Test ' if test else ''}{kind}",timeout=600)
-        self.cog,self.member,self.kind,self.test = cog,member,kind,test
+    def __init__(self,cog,member,kind):
+        super().__init__(title=f"NOVUS | {kind}",timeout=600)
+        self.cog,self.member,self.kind = cog,member,kind
 
     async def on_submit(self,interaction):
         # Staff-entered content can use Markdown and links. All outgoing messages
@@ -160,7 +160,7 @@ class ReviewModal(discord.ui.Modal):
         fields = [("Other accounts involved",self.related.value.strip()),("Reason for report",self.reason.value.strip()),
                   ("Detailed description",self.detail.value.strip()),("Evidence",self.evidence.value.strip()),
                   ("Action already taken",self.action.value.strip())]
-        await self.cog.submit(interaction,self.member,self.kind,fields,self.test)
+        await self.cog.submit(interaction,self.member,self.kind,fields)
 
 
 class MemberReviews(commands.Cog):
@@ -177,26 +177,26 @@ class MemberReviews(commands.Cog):
 
     @app_commands.command(name="warn",description="Record a member warning in the private staff forum.")
     @app_commands.guild_only()
-    @app_commands.describe(member="Member being warned",test="Preview privately without recording or notifying")
-    async def warn(self,interaction:discord.Interaction,member:discord.Member,test:bool=False):
-        await self.open_modal(interaction,member,"Warning",test)
+    @app_commands.describe(member="Member being warned")
+    async def warn(self,interaction:discord.Interaction,member:discord.Member):
+        await self.open_modal(interaction,member,"Warning")
 
     @app_commands.command(name="strike",description="Record a member strike in the private staff forum.")
     @app_commands.guild_only()
-    @app_commands.describe(member="Member receiving the strike",test="Preview privately without recording or notifying")
-    async def strike(self,interaction:discord.Interaction,member:discord.Member,test:bool=False):
-        await self.open_modal(interaction,member,"Strike",test)
+    @app_commands.describe(member="Member receiving the strike")
+    async def strike(self,interaction:discord.Interaction,member:discord.Member):
+        await self.open_modal(interaction,member,"Strike")
 
-    async def open_modal(self,interaction,member,kind,test):
+    async def open_modal(self,interaction,member,kind):
         if not staff_allowed(interaction):
             await interaction.response.send_message("Novus staff only.",ephemeral=True)
             return
-        if member.bot or (member.id == interaction.user.id and not test):
-            await interaction.response.send_message("Choose a different non-bot member, or use test:true for your own preview.",ephemeral=True)
+        if member.bot or member.id == interaction.user.id:
+            await interaction.response.send_message("Choose a different non-bot member.",ephemeral=True)
             return
-        await interaction.response.send_modal(ReviewModal(self,member,kind,test))
+        await interaction.response.send_modal(ReviewModal(self,member,kind))
 
-    async def submit(self,interaction,member,kind,fields,test):
+    async def submit(self,interaction,member,kind,fields):
         if not staff_allowed(interaction):
             await interaction.response.send_message("Novus staff only.",ephemeral=True)
             return
@@ -205,11 +205,6 @@ class MemberReviews(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True,thinking=True)
         async with self.lock:
-            if test:
-                count=self.store.strikes(member.id)+int(kind=="Strike")
-                await interaction.followup.send(embed=case_embed(interaction.guild,member,interaction.user,kind,fields,interaction.id,count,True),
-                                                ephemeral=True,allowed_mentions=NONE)
-                return
             forum,chat=destinations(interaction.guild)
             if not forum or not chat or not forum.permissions_for(interaction.user).view_channel:
                 await interaction.followup.send("Private staff destinations unavailable or permissions changed. Nothing recorded.",ephemeral=True)
