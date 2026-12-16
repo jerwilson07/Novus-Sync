@@ -1836,6 +1836,7 @@ class MemberReviews(commands.Cog):
 
     async def cog_load(self):
         self.retry_alerts.start()
+        log.info("Native audit listener loaded; guild_messages=%s message_content=%s",self.bot.intents.guild_messages,self.bot.intents.message_content)
 
     async def cog_unload(self):
         self.retry_alerts.cancel()
@@ -1847,6 +1848,7 @@ class MemberReviews(commands.Cog):
         guild=self.bot.get_guild(GUILD_ID)
         if guild is None:
             return
+        log.info("Native audit delete event received channel=%s",payload.channel_id)
         ignored={1532825723511767246,MOD_CHAT_ID,1554662796979863592,1534250518107390067}
         try:
             channel=guild.get_channel_or_thread(payload.channel_id) or await guild.fetch_channel(payload.channel_id)
@@ -1861,8 +1863,10 @@ class MemberReviews(commands.Cog):
             destination=await guild.fetch_channel(1582866921513291796)
             council=await guild.fetch_channel(1532825723511767246)
             if not isinstance(destination,discord.Thread) or destination.parent_id!=council.id or council.permissions_for(guild.default_role).view_channel:
+                log.warning("Native audit destination validation blocked")
                 return
             if any(council.permissions_for(m).view_channel and not m.bot and not m.guild_permissions.administrator and not any(r.name.casefold() in ("council","founder") for r in m.roles) for m in guild.members):
+                log.warning("Native audit Council viewer validation blocked")
                 return
             if message is None:
                 description=f"Message deleted in <#{channel.id}>. Original author and content unavailable."
@@ -1877,8 +1881,9 @@ class MemberReviews(commands.Cog):
             if destination.archived:
                 await destination.edit(archived=False)
             await destination.send(embed=embed,allowed_mentions=NONE)
-        except discord.HTTPException:
-            log.warning("Native audit shadow could not resolve deleted message channel")
+            log.info("Native audit deletion delivered")
+        except Exception:
+            log.exception("Native audit deletion delivery failed")
 
     @app_commands.command(name="warn",description="Record a member warning in a private moderator archive.")
     @app_commands.guild_only()
