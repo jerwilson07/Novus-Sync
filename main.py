@@ -1310,6 +1310,13 @@ class WOMBot(
         self
     ):
         init_db()
+        if os.environ.get("CP_TRIAL_PROJECTION_CLIENT_ENABLED")=="true":
+            try:
+                from trial_cp_projection_client import projection_provider
+                self.trial_cp_notice_provider=projection_provider()
+            except Exception:
+                self.trial_cp_notice_provider=None
+                logger.warning("Trial CP projection client withheld; verification unavailable")
         try:
             from novus_live_config import LiveConfig
             snapshot,status=await asyncio.to_thread(
