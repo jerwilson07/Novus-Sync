@@ -123,8 +123,8 @@ class ArchiveTitleTests(unittest.TestCase):
         from datetime import datetime, timezone
         from cogs.member_reviews_cog import review_thread_title, legacy_display_title
         case=discord.utils.time_snowflake(datetime(2026,12,16,tzinfo=timezone.utc))
-        self.assertEqual(review_thread_title("Strike","Vecs",case),"Strike | Vecs | 2026-12-16")
-        self.assertEqual(legacy_display_title("Original member report"),"Legacy | Original member report")
+        self.assertEqual(review_thread_title("Strike","Vecs",case),"Vecs | Strike | 2026-12-16")
+        self.assertEqual(legacy_display_title("Original member report"),"Original member report | Legacy")
         long=review_thread_title("Warning","😀"*100,case)
         self.assertLessEqual(len(long.encode("utf-16-le"))//2,100)
-        self.assertTrue(long.endswith(" | 2026-12-16"))
+        self.assertTrue(long.endswith(" | Warning | 2026-12-16"))

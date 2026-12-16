@@ -222,11 +222,11 @@ def bounded_thread_title(prefix, name, suffix=""):
 
 def review_thread_title(kind, name, case_id):
     date=discord.utils.snowflake_time(case_id).strftime("%Y-%m-%d")
-    return bounded_thread_title(f"{kind} | ",name,f" | {date}")
+    return bounded_thread_title("",name,f" | {kind} | {date}")
 
 
 def legacy_display_title(original):
-    return bounded_thread_title("Legacy | ",original)
+    return bounded_thread_title("",original," | Legacy")
 
 
 def legacy_thread_name(source_id):
@@ -406,7 +406,7 @@ async def safe_archive_rename(chat,thread_id,title):
 async def refresh_archive_titles(store,chat):
     await sanitize_review_alerts(store,chat)
     for row in store.completed_migrations():
-        key=f"archive_title_v1:{row['target_id']}"
+        key=f"archive_title_v2:{row['target_id']}"
         if store.legacy_status(key):
             continue
         target=await chat.guild.fetch_channel(row["target_id"])
@@ -428,7 +428,7 @@ async def refresh_archive_titles(store,chat):
     for row in store.archive_rows():
         if row["thread_id"] in migrated:
             continue
-        key=f"archive_title_v1:{row['thread_id']}"
+        key=f"archive_title_v2:{row['thread_id']}"
         if store.legacy_status(key):
             continue
         try:
@@ -436,6 +436,13 @@ async def refresh_archive_titles(store,chat):
         except discord.NotFound:
             continue
         if not isinstance(thread,discord.Thread) or not thread.is_private() or thread.parent_id!=chat.id:
+            continue
+        old_prefix=f"{row['kind']} | "
+        old_suffix=f" | {discord.utils.snowflake_time(row['case_id']).strftime('%Y-%m-%d')}"
+        if thread.name.startswith(old_prefix) and thread.name.endswith(old_suffix):
+            old_name=thread.name[len(old_prefix):-len(old_suffix)]
+            if await safe_archive_rename(chat,thread.id,review_thread_title(row["kind"],old_name,row["case_id"])):
+                store.legacy_status(key,"1")
             continue
         if thread.name!=f"Member Review | {row['case_id']}":
             store.legacy_status(key,"1")
