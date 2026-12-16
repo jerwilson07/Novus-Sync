@@ -229,3 +229,32 @@ class ConductVisualTests(unittest.TestCase):
         self.assertIn("Original text",e.description)
         self.assertIn("1 attachment",e.description)
         self.assertEqual(e.footer.text,"Submitted by Original Staff")
+
+
+class FinalConductCleanupTests(unittest.TestCase):
+    def test_clean_titles(self):
+        from cogs.member_reviews_cog import member_archive_title
+        self.assertEqual(member_archive_title("MyLife4 IRON - imthatguy0793 - Status: Warning | Conduct Record"),"MyLife4 IRON | Conduct Record")
+        self.assertEqual(member_archive_title("Instruction - Status: Under Observation"),"Instruction | Conduct Record")
+        self.assertEqual(member_archive_title("A TrueAutist - Status: Banned"),"A TrueAutist | Conduct Record")
+
+    def test_historical_sections_and_status(self):
+        from cogs.member_reviews_cog import historical_report_embed
+        r={"author":"Staff","created_at":"2026-11-12T18:32:00+00:00","embeds":[],
+           "content":"Subject of the Report:\n• RSN(s) involved: Vecs\n• Discord ID's and usernames: 123456789012345678\n\nReason for Report:\nOriginal reason.\n\nDetailed Description:\nOriginal details.\n\nAction taken:\n1 strike"}
+        e=historical_report_embed(r,"Vecs - Status: 1 Strike","<@123>",1)
+        self.assertEqual(e.title,"NOVUS | Strike")
+        self.assertIn("**Reason**\nOriginal reason.",e.description)
+        self.assertIn("**Incident Description**\nOriginal details.",e.description)
+        self.assertIn("**Action Taken**\n1 strike",e.description)
+        self.assertIn("1 attachment",e.description)
+        self.assertNotIn("123456789012345678",e.description)
+
+    def test_metadata_durable_and_non_overwriting(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"reviews.db"
+            store=ReviewStore(path)
+            store.preserve_metadata(1,"original-1.json",b'{"message_id":1}')
+            self.assertEqual(bytes(ReviewStore(path).saved_metadata(1)[0]["payload"]),b'{"message_id":1}')
+            with self.assertRaises(ValueError):
+                store.preserve_metadata(1,"original-1.json",b'different')

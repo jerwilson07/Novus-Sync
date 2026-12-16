@@ -55,6 +55,9 @@ class ReviewStore:
                 db.execute("INSERT INTO member_reviews SELECT * FROM member_reviews_v1")
                 db.execute("DROP TABLE member_reviews_v1")
             db.execute("CREATE INDEX IF NOT EXISTS member_reviews_member_idx ON member_reviews(member_id)")
+            db.execute("""CREATE TABLE IF NOT EXISTS conduct_original_metadata (
+                message_id INTEGER NOT NULL, filename TEXT NOT NULL, payload BLOB NOT NULL,
+                digest TEXT NOT NULL, PRIMARY KEY(message_id,filename))""")
             db.execute("""CREATE TABLE IF NOT EXISTS member_review_messages (
                 case_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL UNIQUE)""")
             db.execute("""CREATE TABLE IF NOT EXISTS member_review_threads (
@@ -93,6 +96,26 @@ class ReviewStore:
             if message_id is not None:
                 db.execute("INSERT INTO member_review_messages VALUES (?,?)",(case_id,message_id))
             return db.execute("SELECT * FROM member_reviews WHERE case_id=?", (case_id,)).fetchone()
+
+    def preserve_metadata(self,message_id,filename,payload):
+        digest=hashlib.sha256(payload).hexdigest()
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT OR IGNORE INTO conduct_original_metadata VALUES (?,?,?,?)",
+                       (message_id,filename,payload,digest))
+            saved=db.execute("SELECT payload,digest FROM conduct_original_metadata WHERE message_id=? AND filename=?",
+                             (message_id,filename)).fetchone()
+            if not saved or bytes(saved["payload"])!=payload or saved["digest"]!=digest:
+                raise ValueError("Original conduct metadata could not be preserved")
+        # Check the committed copy through a new connection before removing an attachment.
+        with closing(self.connect()) as db:
+            saved=db.execute("SELECT payload,digest FROM conduct_original_metadata WHERE message_id=? AND filename=?",
+                             (message_id,filename)).fetchone()
+            if not saved or hashlib.sha256(bytes(saved["payload"])).hexdigest()!=digest:
+                raise ValueError("Committed conduct metadata integrity check failed")
+
+    def saved_metadata(self,message_id):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT filename,payload FROM conduct_original_metadata WHERE message_id=? ORDER BY filename",(message_id,)).fetchall()
 
     def remember_message(self,case_id,message_id):
         with closing(self.connect()) as db, db:
@@ -617,8 +640,17 @@ async def safe_archive_rename(chat,thread_id,title):
     return True
 
 
+def clean_conduct_name(name):
+    name=str(name).strip()
+    name=re.sub(r"\s*\|\s*(?:Conduct Record|Member Reviews)\s*$","",name,flags=re.I)
+    name=re.sub(r"\s*[-–—|]\s*Status\s*:.*$","",name,flags=re.I)
+    # Older title form: primary RSN - Discord username - Status: ...
+    name=re.split(r"\s+[-–—]\s+",name,maxsplit=1)[0]
+    return name.strip() or "Unidentified member"
+
+
 def member_archive_title(name):
-    return bounded_thread_title("",name," | Conduct Record")
+    return bounded_thread_title("",clean_conduct_name(name)," | Conduct Record")
 
 
 def subject_values(record):
@@ -786,7 +818,7 @@ async def merge_member_archive(store,chat,source,target,member_id):
 
 async def rename_conduct_records(store,chat):
     for row in store.canonical_threads():
-        key=f"conduct_title_v1:{row['thread_id']}"
+        key=f"conduct_title_v2:{row['thread_id']}"
         if store.legacy_status(key):
             continue
         thread=await chat.guild.fetch_channel(row["thread_id"])
@@ -795,8 +827,7 @@ async def rename_conduct_records(store,chat):
         if thread.name.endswith(" | Member Reviews"):
             name=thread.name.removesuffix(" | Member Reviews")
         elif thread.name.endswith(" | Conduct Record"):
-            store.legacy_status(key,"1")
-            continue
+            name=thread.name.removesuffix(" | Conduct Record")
         else:
             member=chat.guild.get_member(row["member_id"])
             if member is None:
@@ -806,6 +837,11 @@ async def rename_conduct_records(store,chat):
                     member=None
             rsn=primary_rsn(member) if member else "Unlinked / verify manually"
             name=rsn if rsn!="Unlinked / verify manually" else (member.display_name if member else f"Member {row['member_id']}")
+        member=chat.guild.get_member(row["member_id"])
+        if member:
+            linked=primary_rsn(member)
+            if linked!="Unlinked / verify manually":
+                name=linked
         if await safe_archive_rename(chat,thread.id,member_archive_title(name)):
             store.legacy_status(key,"1")
 
@@ -961,6 +997,218 @@ async def clean_archive_messages(store,chat):
                     await thread.edit(archived=True,locked=locked)
         store.legacy_status(key,"1")
     log.info("Conduct record visual formatting pass complete")
+
+
+def historical_sections(record):
+    # Preserve report wording; normalize only the old template's field labels.
+    labels={
+        "subject of the report":"Subject","subject":"Subject","reason for report":"Reason",
+        "reason for the report":"Reason","reason":"Reason","reason for strike":"Reason",
+        "reason for warning":"Reason","detailed description":"Incident Description",
+        "incident description":"Incident Description","description":"Incident Description",
+        "evidence submission":"Supporting Evidence","supporting evidence":"Supporting Evidence",
+        "evidence":"Supporting Evidence","action taken":"Action Taken","action already taken":"Action Taken",
+        "other members involved":"Other Members Involved","other accounts involved":"Other Members Involved",
+        "date":"Date","report date":"Date","incident date":"Date","date of incident":"Date",
+    }
+    sections={}
+    order=[]
+    current="Additional Details"
+    def append(key,value):
+        if key not in sections:
+            order.append(key)
+            sections[key]=[]
+        sections[key].append(value)
+    def scan(text):
+        nonlocal current
+        for line in str(text or "").splitlines():
+            normalized=line.strip().lstrip("# ").replace("**","").replace("__","")
+            label,sep,value=normalized.partition(":")
+            match=labels.get(label.strip().casefold())
+            if match and (sep or normalized.casefold() in labels):
+                current=match
+                if sep and value.strip():
+                    append(current,value.strip())
+                continue
+            append(current,line)
+    scan(record.get("content",""))
+    for embed in record.get("embeds",[]):
+        if embed.get("title"):
+            append("Additional Details",str(embed["title"]))
+        current="Additional Details"
+        scan(embed.get("description",""))
+        for field in embed.get("fields",[]):
+            name=labels.get(str(field.get("name","")).strip(": ").casefold(),str(field.get("name","Additional Details")))
+            append(name,str(field.get("value","")))
+    return {key:"\n".join(sections[key]).strip() for key in order if "\n".join(sections[key]).strip()}
+
+
+def historical_report_embed(record,original,subject,evidence_count):
+    sections=historical_sections(record)
+    action=sections.get("Action Taken","")
+    status=re.search(r"(?:^|[-|]\s*)Status\s*:\s*(.+?)(?:\s*\|\s*\d{4}-\d{2}-\d{2})?$",original,re.I)
+    status=status.group(1).strip() if status else ""
+    # Classify only explicit report action/status. Never add these to the live ledger.
+    combined=f"{action}\n{status}"
+    kind="Historical Report"
+    if re.search(r"\bstrike(?:s)?\b",combined,re.I):
+        kind="Strike"
+    elif re.search(r"\bwarn(?:ing|ed)?\b",combined,re.I):
+        kind="Warning"
+    blocks=[subject] if subject else []
+    for name in ("Reason","Incident Description","Other Members Involved","Action Taken","Supporting Evidence"):
+        value=sections.pop(name,"")
+        if name=="Supporting Evidence" and evidence_count:
+            value=(value+"\n" if value else "")+evidence_label(evidence_count)
+        if value and not (name=="Other Members Involved" and value.casefold() in ("none","n/a","none supplied")):
+            blocks.append(f"**{name}**\n{value}")
+    if status and status.casefold()!=action.strip().casefold():
+        blocks.append(f"**Historical Status**\n{status}")
+    sections.pop("Subject",None)
+    for name,value in sections.items():
+        if value:
+            blocks.append(f"**{name}**\n{value}")
+    body="\n\n".join(blocks) or "Original report preserved."
+    if len(body)>4000:
+        body=body[:3800].rstrip()+"\n\n*Full original report retained in the secure archive.*"
+    try:
+        timestamp=datetime.fromisoformat(record["created_at"])
+    except (KeyError,ValueError,TypeError):
+        timestamp=None
+    embed=discord.Embed(title=f"NOVUS | {kind}",description=body,color=CHAMPAGNE,timestamp=timestamp)
+    embed.set_footer(text=f"Submitted by {str(record.get('author','Unknown'))[:180]} • Historical")
+    return embed
+
+
+def blank_form_only(original,record):
+    content=str(record.get("content","")).casefold()
+    return (original.strip().casefold()=="template" and not record.get("attachments")
+            and not record.get("embeds") and not subject_values(record)
+            and "please post the reason" in content and "subject of the report" in content
+            and "please explain" in content)
+
+
+async def final_conduct_cleanup(store,chat):
+    if not store.legacy_status("member_consolidation_v2"):
+        return
+    legacy_targets={r["target_id"]:r["source_id"] for r in store.completed_migrations()}
+    canonical={r["thread_id"]:r["member_id"] for r in store.canonical_threads()}
+    for thread_id in sorted(store.archive_thread_ids()):
+        key=f"conduct_final_visual_v2:{thread_id}"
+        if store.legacy_status(key):
+            continue
+        try:
+            thread=await chat.guild.fetch_channel(thread_id)
+        except discord.NotFound:
+            store.legacy_status(key,"missing")
+            continue
+        if not isinstance(thread,discord.Thread) or not thread.is_private() or thread.parent_id!=chat.id:
+            continue
+        if not await safe_archive_rename(chat,thread.id,thread.name):
+            continue
+        messages=[m async for m in thread.history(limit=None,oldest_first=True)]
+        original_id=legacy_targets.get(thread_id)
+        original=store.legacy_status(f"legacy_original_title:{original_id}") if original_id else None
+        originals={}
+        for msg in messages:
+            if msg.author.id!=chat.guild.me.id:
+                continue
+            for attachment in msg.attachments:
+                if not re.fullmatch(r"original-\d+\.json",attachment.filename):
+                    continue
+                payload=await attachment.read()
+                record=json.loads(payload)
+                if str(record.get("message_id"))!=attachment.filename[9:-5]:
+                    raise ValueError("Unexpected conduct metadata attachment")
+                store.preserve_metadata(msg.id,attachment.filename,payload)
+            for saved in store.saved_metadata(msg.id):
+                record=json.loads(bytes(saved["payload"]))
+                originals.setdefault(msg.id,[]).append(record)
+        report_record=None
+        if original_id:
+            report_record=next((r for records in originals.values() for r in records if r.get("message_id")==original_id),None)
+        if original and report_record and blank_form_only(original,report_record):
+            # Only delete the copied empty template, and only if the old source still exists,
+            # contains exactly the form, and the copy contains no human replies or real evidence.
+            try:
+                original_thread=await chat.guild.fetch_channel(original_id)
+            except discord.NotFound:
+                original_thread=None
+            if isinstance(original_thread,discord.Thread) and original_thread.parent_id==MEMBER_REVIEWS_ID:
+                source_messages=[m async for m in original_thread.history(limit=3)]
+                meaningful=[m for m in messages if m.type!=discord.MessageType.channel_name_change]
+                safe_copy=(len(meaningful)==2 and all(m.author.id==chat.guild.me.id for m in meaningful)
+                           and all(not [a for a in m.attachments if not re.fullmatch(r"original-\d+\.json",a.filename)] for m in meaningful))
+                if (len(source_messages)==1 and source_messages[0].id==original_id
+                        and blank_form_only(original,legacy_record(source_messages[0])) and safe_copy):
+                    await thread.delete(reason="Remove verified empty duplicate report template; original retained")
+                    store.legacy_status(key,"blank template copy removed")
+                    log.info("Verified empty duplicate conduct template removed")
+                    continue
+            # If the strict proof is incomplete, keep the original copied form locked.
+            if await safe_archive_rename(chat,thread.id,"Report Template | Archived"):
+                thread=await chat.guild.fetch_channel(thread.id)
+                if not thread.archived or not thread.locked:
+                    await thread.edit(archived=True,locked=True)
+            continue
+        if original and thread_id not in canonical and not store.consolidated(thread_id):
+            # Unresolved identities remain separate. Clean the title, do not bind by guess.
+            if not await safe_archive_rename(chat,thread.id,member_archive_title(original)):
+                continue
+            thread=await chat.guild.fetch_channel(thread.id)
+        archived,locked=thread.archived,thread.locked
+        if archived:
+            thread=await thread.edit(archived=False,locked=False)
+        rendered_report=False
+        redundant=[]
+        try:
+            for msg in messages:
+                if msg.author.id!=chat.guild.me.id:
+                    continue
+                if msg.type==discord.MessageType.channel_name_change:
+                    try:
+                        await msg.delete()
+                    except discord.HTTPException:
+                        log.info("Discord did not permit removal of a conduct thread rename notice")
+                    continue
+                records=originals.get(msg.id,[])
+                keep=[a for a in msg.attachments if not re.fullmatch(r"original-\d+\.json",a.filename)]
+                record=next((r for r in records if r.get("message_id") in legacy_targets.values()),None)
+                if record is not None:
+                    source_id=record["message_id"]
+                    source_title=store.legacy_status(f"legacy_original_title:{source_id}") or original or ""
+                    subject=f"<@{canonical[thread_id]}>" if thread_id in canonical else clean_conduct_name(source_title)
+                    embed=historical_report_embed(record,source_title,subject,len(keep))
+                    await msg.edit(content=None,embed=embed,attachments=keep,allowed_mentions=NONE)
+                    rendered_report=True
+                    continue
+                if records:
+                    # Keep notes, original full metadata and every evidence file.
+                    candidate=records[-1]
+                    if str(candidate.get("content","")).startswith("NOVUS | Legacy Member Review"):
+                        if not keep:
+                            redundant.append(msg)
+                            continue
+                    else:
+                        for r in records:
+                            if not str(r.get("content","")).startswith("Original message ID: "):
+                                candidate=r
+                                break
+                        await msg.edit(content=None,embed=historical_card(candidate,False,len(keep)),attachments=keep,allowed_mentions=NONE)
+                    continue
+                if (len(msg.embeds)==1 and msg.embeds[0].title=="NOVUS | Historical Report"
+                        and not msg.content and not msg.attachments
+                        and msg.embeds[0].description==plain(original or "")):
+                    redundant.append(msg)
+            if rendered_report:
+                for msg in redundant:
+                    # Header-only duplicate, never an actual report or evidence message.
+                    await msg.delete()
+        finally:
+            if archived:
+                await thread.edit(archived=True,locked=locked)
+        store.legacy_status(key,"1")
+    log.info("Conduct record final visual cleanup pass complete")
 
 
 async def refresh_archive_titles(store,chat):
@@ -1313,6 +1561,7 @@ class MemberReviews(commands.Cog):
                     await migrate_legacy_reviews(self.store,chat)
                     await refresh_archive_titles(self.store,chat)
                     await clean_archive_messages(self.store,chat)
+                    await final_conduct_cleanup(self.store,chat)
                 except (ValueError,OSError,asyncio.TimeoutError,discord.HTTPException,sqlite3.Error):
                     log.exception("Historical member review migration incomplete; originals retained")
             except (sqlite3.Error,discord.HTTPException):
