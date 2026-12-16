@@ -1,0 +1,87 @@
+{
+  "schema_version": 2,
+  "guild_id": 1532817291048124466,
+  "group_id": 25802,
+  "generated_at": 1797260400,
+  "complete": true,
+  "roster": [
+    {
+      "wom_id": 1,
+      "rsn": "Member"
+    },
+    {
+      "wom_id": 2,
+      "rsn": "Clan Alt"
+    },
+    {
+      "wom_id": 3,
+      "rsn": "Guest"
+    },
+    {
+      "wom_id": 4,
+      "rsn": "Unknown"
+    }
+  ],
+  "external_trial_accounts": [
+    {
+      "wom_id": 5,
+      "rsn": "Trial"
+    }
+  ],
+  "links": [
+    {
+      "wom_id": 1,
+      "discord_id": 10,
+      "primary": true
+    },
+    {
+      "wom_id": 2,
+      "discord_id": 10,
+      "primary": false
+    },
+    {
+      "wom_id": 5,
+      "discord_id": 20,
+      "primary": true
+    }
+  ],
+  "active_discord_ids": [
+    10
+  ],
+  "trial_discord_ids": [
+    20
+  ],
+  "ineligible_wom_ids": [
+    3
+  ],
+  "rank_evidence": [
+    {
+      "discord_id": 10,
+      "current_rank": "paladin",
+      "completed_months": 12,
+      "held_skill_ranks": [
+        "master"
+      ],
+      "effective_tenure_date": "2025-12-14",
+      "ca_tier": "master",
+      "prestige_wom_id": 1,
+      "raid_kc": {
+        "cox_cm": 50,
+        "tob_hm": 30,
+        "toa_expert": 40,
+        "tfa": null
+      }
+    },
+    {
+      "discord_id": 20,
+      "current_rank": null,
+      "completed_months": null,
+      "held_skill_ranks": [],
+      "trial_completed_months": 0,
+      "trial_pathway": "raid_trial",
+      "trial_episode_id": 7,
+      "trial_started_at": "2026-12-10T15:00:00+00:00",
+      "trial_deadline": "2026-12-24T15:00:00+00:00"
+    }
+  ]
+}
