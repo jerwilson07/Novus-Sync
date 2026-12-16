@@ -226,7 +226,7 @@ class VerifyCog(commands.Cog):
             view.add_item(discord.ui.Button(
                 label="Join Novus",
                 emoji="📋",
-                url=f"https://discord.com/channels/{guild.id}/1537889319220551753/1577123551306186765",
+                url=f"https://discord.com/channels/{guild.id}/1537889319220551753",
             ))
         if nickname_skipped:
             description += "\n\nYour RSN spelling was saved. Discord role hierarchy prevents me from changing your nickname; please set your server nickname to the RSN above manually."
@@ -406,7 +406,7 @@ class VerifyCog(commands.Cog):
         # message. No separate post, second button, or navigation.
         fresh=await channel.fetch_message(message.id)
         welcome_title="Welcome to Novus!"
-        welcome_text="Before getting started, please review our <#1532827531487477800>.\n\nOnce you\'ve reviewed the rules, select **Verify Your RSN** below to get started."
+        welcome_text="Select **Verify Your RSN** below to get started."
         verify_title=f"{check()} RSN Verification"
         verify_text="Select **Verify Your RSN** below and enter the OSRS username of the account you intend to join Novus with.\n\n**Single Account**\n`Minor Mohi`\n\n**Multiple Accounts**\n`Minor Mohi | Echo Mohi`\n\nSeparate multiple accounts using `|` or `/`.\n\n🟡 **List your primary clan account first. Only include additional accounts you intend to have in Novus.**\n\nYour Discord nickname will automatically update, and you'll receive the **Verified** role.\n\nAlternatively, use </rsn:1575000836361162773>."
         invite_title="Share our server with your friends!"
@@ -644,7 +644,46 @@ class VerifyCog(commands.Cog):
             finally:
                 conn.close()
 
-    async def approve_member(self, guild, actor, member, *, pathway=None, pathway_verified=False):
+    @app_commands.command(name="approve", description="Approve a member and update their server roles.")
+    @app_commands.describe(member="The applicant to approve")
+    @app_commands.guild_only()
+    async def approve(self, interaction: discord.Interaction, member: discord.Member):
+        if (getattr(interaction.channel,"topic",None) or "").startswith("novus-native-ticket:"):
+            return await notice(interaction,False,"Native ticket pilot: real membership grants are disabled.",ephemeral=True)
+        import os
+        if os.getenv("CP_MEMBERSHIP_APPROVAL_ENABLED") == "true":
+            return await notice(interaction,False,"Use the verified application ticket approval to complete ranking-enabled membership.",ephemeral=True)
+        guild = interaction.guild
+        if guild is None or guild.id != NOVUS_GUILD_ID:
+            await notice(interaction, False, "This command is only available in Novus.", ephemeral=True)
+            return
+        staff_ids = set(NOVUS_COMMAND_ROLE_IDS) | {1532829195657285843}
+        if not any(r.id in staff_ids for r in interaction.user.roles):
+            await notice(interaction, False, "Only Founder, Council, Moderators and Trial Moderators can approve members.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        delivery=""
+        try:
+            application=self.bot.get_cog("ApplicationCog")
+            linked=await application.approve_from_command(interaction,member) if application else None
+            if linked is None:
+                member, already, logged = await self.approve_member(guild, interaction.user, member)
+            else:
+                member, already, logged, delivery=linked
+        except ValueError as exc:
+            await notice(interaction, True, str(exc), ephemeral=True)
+            return
+        except discord.HTTPException:
+            logger.exception("Approval failed for %s", member.id)
+            await notice(interaction, True, "Could not complete approval. Please check roles and retry; some changes may already have applied.", ephemeral=True)
+            return
+        message = f"{member.mention} is approved. Existing ranks and Verified are preserved. WOM linking and tenure are handled by the existing sync."
+        if not logged:
+            message += " Staff log could not be sent."
+        message += delivery
+        await notice(interaction, True, message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    async def approve_member(self, guild, actor, member, *, pathway=None, pathway_verified=False, authorize_transition=None):
         """Shared role transition for application ticket approval."""
         staff_ids = set(NOVUS_COMMAND_ROLE_IDS) | {1532829195657285843}
         if guild.id != NOVUS_GUILD_ID or not any(r.id in staff_ids for r in actor.roles):
@@ -697,22 +736,33 @@ class VerifyCog(commands.Cog):
                               and existing_tenure <= {squire_id, entry_rank.id})
             if not existing_tenure or (upgrade_squire and entry_rank.id not in existing_tenure):
                 add.append(entry_rank)
-            if add:
-                await member.add_roles(*add, reason=f"Novus approval by {actor.id}")
             remove = [r for r in (friend, trial) if r in member.roles]
             if upgrade_squire:
                 remove.extend(r for r in member.roles if r.id == ROLE_IDS["squire"])
-            if remove:
-                await member.remove_roles(*remove, reason=f"Novus approval by {actor.id}")
             if ranking_enabled:
+                if authorize_transition is None:
+                    raise ValueError("Verified application ticket approval required.")
+                # One Discord role edit avoids an intermediate mixed Member/Trial
+                # state that would invalidate the CP projection or close the episode.
+                target={r.id:r for r in member.roles if r.id!=guild.id and r not in remove}
+                target.update({r.id:r for r in add})
+                required={full.id,verified.id} | (set(target)&TENURE_IDS)
+                forbidden={trial.id,friend.id}
+                if upgrade_squire:
+                    forbidden.add(squire_id)
+                authorize_transition(graduation_episode,required,forbidden,already)
+                if add or remove:
+                    await member.edit(roles=list(target.values()),reason=f"Novus approval by {actor.id}")
                 confirmed = await guild.fetch_member(member.id)
                 confirmed_ids = {r.id for r in confirmed.roles}
-                if (full.id not in confirmed_ids or trial.id in confirmed_ids
-                        or friend.id in confirmed_ids or verified.id not in confirmed_ids
-                        or (entry_rank in add and entry_rank.id not in confirmed_ids)
-                        or (upgrade_squire and ROLE_IDS["squire"] in confirmed_ids)):
+                if not required<=confirmed_ids or forbidden&confirmed_ids:
                     raise ValueError("Membership role transition could not be confirmed. Staff review required.")
                 member = confirmed
+            else:
+                if add:
+                    await member.add_roles(*add, reason=f"Novus approval by {actor.id}")
+                if remove:
+                    await member.remove_roles(*remove, reason=f"Novus approval by {actor.id}")
             if graduation_episode is not None:
                 try:
                     confirmed=await guild.fetch_member(member.id)

@@ -78,15 +78,46 @@ def overlaps(a, b):
 
 
 def group_records(records):
+    """One changelog group per local date; preserve each original source section.
+
+    Game news remains separate unless exactly one group overlaps its content.
+    Do not merge multiple news announcements merely because they share a date.
+    """
     groups = []
-    for item in sorted(records, key=lambda r: r["time"]):
-        # Never use time proximity alone or merge two records of the same type.
-        matches = [g for g in groups if len(g) == 1 and overlaps(g[0], item)]
+    daily = {}
+    ordered = sorted(records, key=lambda r: r["time"])
+    for item in ordered:
+        if item["source"] == CHANGE:
+            day = item["time"].astimezone(NY).date()
+            daily.setdefault(day, []).append(item)
+    groups.extend(daily.values())
+    for item in ordered:
+        if item["source"] != NEWS:
+            continue
+        matches = [g for g in daily.values()
+                   if not any(r["source"] == NEWS for r in g)
+                   and any(overlaps(r, item) for r in g)]
         if len(matches) == 1:
             matches[0].append(item)
         else:
             groups.append([item])
-    return groups
+    return sorted(groups, key=lambda g: min(r["time"] for r in g))
+
+
+def daily_batches(records):
+    """Separate news announcements from the single daily changelog batch."""
+    days = {}
+    for item in sorted(records, key=lambda r: r["time"]):
+        day = item["time"].astimezone(NY).date()
+        news, changes = days.setdefault(day, ([], []))
+        (news if item["source"] == NEWS else changes).append(item)
+    return [(day, *days[day]) for day in sorted(days)]
+
+
+def changelog_title(day):
+    n = day.day
+    suffix = "th" if 11 <= n % 100 <= 13 else {1:"st", 2:"nd", 3:"rd"}.get(n % 10, "th")
+    return f"Changelog | {day:%B} {n}{suffix}"
 
 
 def render_group(group):
@@ -109,12 +140,17 @@ def self_test():
     for item in (a, b, c):
         item["links"] = official_links(item["body"])
     assert overlaps(a, b) and not overlaps(a, c)
-    assert len(group_records([a, b, c])) == 2
+    assert len(group_records([a, b, c])) == 1  # Same-day changelog sections share a thread.
+    tomorrow = dict(c, time=time + dt.timedelta(days=1))
+    assert len(group_records([a, b, tomorrow])) == 2
     result = render_group([a, b])
     assert "[Read](https://oldschool.runescape.com/news/test?x=1)" in result
     assert "[Patch](https://oldschool.runescape.com/news/test?x=2)" in result
     assert "@Game News" not in result
     assert clean("<@&123> **Update**") == "**Update**"
+    late_news = dict(a, time=time + dt.timedelta(minutes=20))
+    batches = daily_batches([c, late_news, b, a])
+    assert len(batches) == 1 and batches[0][1] == [a, late_news] and batches[0][2] == [c, b]
 
 
 def record(message):
@@ -227,6 +263,7 @@ class OSRSNewsRelay(commands.Cog):
         await self.move_dec9_to_standalone(dest)
         await self.title_dec9(dest)
         await self.clean_thread_notices(dest)
+        await self.consolidate_dec16(dest)
         ready = incoming == SOURCES and direct == set()
         if ready:
             await self.manual_dec9(dest, roles, now)
@@ -260,15 +297,22 @@ class OSRSNewsRelay(commands.Cog):
             self.setting("live_since", now.isoformat())
             return
         cutoff = dt.datetime.fromisoformat(live_since)
-        for group in groups:
-            existing = any(self.post_id(r["key"]) for r in group)
-            if not existing and max(r["time"] for r in group) < cutoff:
+        await self.finish_changelog_moves(dest)
+        for day, news, changes in daily_batches(records):
+            news = [r for r in news if self.post_id(r["key"]) is not None or r["time"] >= cutoff]
+            if not any(self.post_id(r["key"]) is not None for r in changes):
+                changes = [r for r in changes if r["time"] >= cutoff]
+            for item in news:
+                if self.post_id(item["key"]) is None and now - item["time"] >= HOLD:
+                    await self.deliver(dest, roles, [item])
+            if not changes or any(not (self.post_id(r["key"]) or 0) > 0 for r in news):
                 continue
-            if all(self.post_id(r["key"]) for r in group):
+            # Allow the day's news to settle before publishing its standalone link.
+            if now - max(r["time"] for r in news + changes) < HOLD:
                 continue
-            if len(group) == 1 and now - group[0]["time"] < HOLD:
-                continue
-            await self.deliver(dest, roles, group)
+            if not all(self.post_id(r["key"]) is not None for r in changes):
+                await self.deliver(dest, roles, changes)
+            await self.ensure_changelog_last(dest, day, news, changes)
 
     async def restyle_dec9(self, dest):
         if self.get_setting("dec9_complete_silent_v2"):
@@ -332,6 +376,158 @@ class OSRSNewsRelay(commands.Cog):
         self.db.commit()
         self.setting("backfill_20261209", "done")
         log.info("OSRS news relay manual backfill posted: destination=%s message=%s", DEST, post.id)
+
+    async def consolidate_dec16(self, dest):
+        """One-time safe repair of duplicate bot-created December 16 link posts.
+
+        Preserve the old thread and all source messages. Never delete a channel,
+        thread or member message. Do not touch cards with unverified provenance.
+        """
+        if self.get_setting("dec16_changelog_consolidated_v1"):
+            return
+        title = "Changelog | December 16th"
+        parents = [m async for m in dest.history(limit=150)
+                   if m.author.id == self.bot.user.id and m.content.strip() == title]
+        if len(parents) < 2:
+            return
+        parents.sort(key=lambda m: m.id)
+        verified = []
+        for parent in parents:
+            saved = self.get_setting(f"standalone_changelog:{parent.id}")
+            if not saved or not saved.isdigit():
+                log.warning("OSRS news relay Dec16 repair: unverified parent; no cleanup")
+                return
+            thread = await self.bot.fetch_channel(int(saved))
+            if not isinstance(thread, discord.Thread) or thread.parent_id != dest.id or thread.name != title:
+                return
+            link = f"https://discord.com/channels/{dest.guild.id}/{thread.id}"
+            urls = [getattr(b, "url", None) for row in parent.components
+                    for b in getattr(row, "children", ())]
+            if urls != [link] or parent.attachments or parent.embeds:
+                return
+            messages = [m async for m in thread.history(limit=201, oldest_first=True)]
+            if not messages or len(messages) >= 201 or any(
+                m.author.id != self.bot.user.id or m.attachments or m.components or
+                any(e.type != "rich" or e.image or e.thumbnail or e.video for e in m.embeds)
+                for m in messages):
+                log.warning("OSRS news relay Dec16 repair: thread contains discussion or unsupported media; manual review required")
+                return
+            verified.append((parent, thread, messages))
+        primary, target, original = verified[0]
+        def signature(message):
+            # All accepted messages are bot-generated text/rich text embeds.
+            return (message.content or "", tuple(
+                (e.title, e.description, e.url, e.colour.value if e.colour else None,
+                 tuple((f.name, f.value, f.inline) for f in e.fields),
+                 e.footer.text, e.author.name) for e in message.embeds))
+        if target.archived:
+            await target.edit(archived=False)
+        existing = {signature(m) for m in original}
+        for parent, thread, messages in verified[1:]:
+            for message in messages:
+                sig = signature(message)
+                if sig in existing:
+                    continue
+                await target.send(content=message.content or None,
+                                  embeds=[discord.Embed.from_dict(e.to_dict()) for e in message.embeds],
+                                  allowed_mentions=discord.AllowedMentions.none())
+                existing.add(sig)
+        readback = {signature(m) async for m in target.history(limit=201)}
+        if not all(signature(m) in readback for _, _, messages in verified for m in messages):
+            log.warning("OSRS news relay Dec16 repair: readback incomplete; no cleanup")
+            return
+        # Point future source updates to the retained parent before removing
+        # redundant bot-owned link messages. Old threads remain intact.
+        for parent, thread, _ in verified[1:]:
+            self.db.execute("UPDATE relayed SET post_id=? WHERE post_id=?", (primary.id, parent.id))
+            self.db.commit()
+            await parent.delete()
+            log.info("OSRS news relay Dec16 duplicate link removed: parent=%s retained=%s preserved_thread=%s",
+                     parent.id, primary.id, thread.id)
+        self.setting("dec16_changelog_consolidated_v1", "done")
+        log.info("OSRS news relay Dec16 changelog consolidation verified: parent=%s thread=%s",
+                 primary.id, target.id)
+
+    async def ensure_changelog_last(self, dest, day, news, changes):
+        """Move only the bot-owned link, not its thread, after late same-day news."""
+        change_ids = {self.post_id(r["key"]) for r in changes}
+        news_ids = {self.post_id(r["key"]) for r in news}
+        if len(change_ids) != 1 or any(not isinstance(x, int) or x <= 0 for x in change_ids | news_ids):
+            return
+        old_id = next(iter(change_ids))
+        title = changelog_title(day)
+        old = await dest.fetch_message(old_id)
+        if old.author.id != self.bot.user.id:
+            return
+        standalone = old.content.strip() == title and not old.attachments and not old.embeds
+        if standalone and old_id > max(news_ids, default=0):
+            return
+        if not standalone and old_id not in news_ids:
+            log.warning("OSRS news relay: nonstandard changelog parent; no move")
+            return
+        key = f"changelog_move:{old_id}"
+        if self.get_setting(key):
+            return
+        saved = self.get_setting(f"standalone_changelog:{old_id}")
+        if not saved or not saved.isdigit():
+            return
+        thread = await self.bot.fetch_channel(int(saved))
+        if not isinstance(thread, discord.Thread) or thread.parent_id != dest.id or thread.name != title:
+            return
+        url = f"https://discord.com/channels/{dest.guild.id}/{thread.id}"
+        links = [getattr(b, "url", None) for row in old.components for b in getattr(row, "children", ())]
+        if links != [url]:
+            return
+        # Fail closed on an uncertain HTTP send: do not blindly post a duplicate.
+        self.setting(key, "sending")
+        view = discord.ui.View(timeout=None)
+        view.add_item(discord.ui.Button(label="View Changelog", style=discord.ButtonStyle.link, url=url))
+        new = await dest.send(title, view=view, allowed_mentions=discord.AllowedMentions.none())
+        if new.author.id != self.bot.user.id or new.channel.id != dest.id:
+            raise RuntimeError("OSRS news relay: unexpected replacement link")
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO relay_settings VALUES (?,?)",
+                            (f"standalone_changelog:{new.id}", str(thread.id)))
+            for item in changes:
+                self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=? AND post_id=?",
+                                (new.id, item["key"], old_id))
+            self.db.execute("UPDATE relay_settings SET value=? WHERE name=?",
+                            (f"moved:{new.id}:{thread.id}:{int(standalone)}", key))
+        await self.finish_changelog_moves(dest)
+        log.info("OSRS news relay changelog positioned below news: parent=%s thread=%s", new.id, thread.id)
+
+    async def finish_changelog_moves(self, dest):
+        """Remove a redundant link only after verifying its replacement."""
+        rows = self.db.execute("SELECT name,value FROM relay_settings WHERE name LIKE 'changelog_move:%' AND value LIKE 'moved:%'").fetchall()
+        for key, value in rows:
+            old_id = int(key.split(":")[1])
+            _, new_id, thread_id, standalone = value.split(":")
+            url = f"https://discord.com/channels/{dest.guild.id}/{thread_id}"
+            def links(message):
+                return [getattr(b, "url", None) for row in message.components for b in getattr(row, "children", ())]
+            try:
+                new = await dest.fetch_message(int(new_id))
+                if new.author.id != self.bot.user.id or links(new) != [url]:
+                    continue
+                try:
+                    old = await dest.fetch_message(old_id)
+                except discord.NotFound:
+                    self.setting(key, "done")
+                    continue
+                if old.author.id != self.bot.user.id:
+                    continue
+                if links(old) == [url]:
+                    if standalone == "1":
+                        if old.content.strip() != new.content.strip() or old.embeds or old.attachments:
+                            continue
+                        await old.delete()
+                    else:
+                        await old.edit(view=None, allowed_mentions=discord.AllowedMentions.none())
+                elif links(old) or standalone == "1":
+                    continue
+                self.setting(key, "done")
+            except discord.HTTPException:
+                log.warning("OSRS news relay: changelog link cleanup pending; thread preserved")
 
     async def changelog_thread(self, dest, parent, name):
         key = f"standalone_changelog:{parent.id}"
@@ -547,8 +743,10 @@ class OSRSNewsRelay(commands.Cog):
                 f.close()
 
     async def deliver(self, dest, roles, group):
-        previous = {self.post_id(r["key"]) for r in group} - {None}
-        if -1 in previous or len(previous) > 1:
+        change_parents = {self.post_id(r["key"]) for r in group if r["source"] == CHANGE} - {None}
+        news_parents = {self.post_id(r["key"]) for r in group if r["source"] == NEWS} - {None}
+        previous = change_parents | news_parents
+        if -1 in previous or len(change_parents) > 1 or len(news_parents) > 1:
             log.warning("OSRS news relay: ambiguous prior delivery; leaving source intact")
             return False
         pending = [r for r in group if self.post_id(r["key"]) is None]
@@ -558,7 +756,10 @@ class OSRSNewsRelay(commands.Cog):
         if not (perms.create_public_threads and perms.send_messages_in_threads and perms.embed_links):
             log.warning("OSRS news relay: missing public thread or embed permissions; not sending")
             return False
-        parent = await dest.fetch_message(next(iter(previous))) if previous else None
+        existing = change_parents or news_parents
+        parent = await dest.fetch_message(next(iter(existing))) if existing else None
+        if parent is not None and parent.author.id != self.bot.user.id:
+            raise RuntimeError("OSRS news relay: unexpected existing parent")
         for item in sorted(pending, key=lambda r: r["source"] != NEWS):
             date = item["time"].astimezone(NY)
             day = date.day
@@ -567,11 +768,14 @@ class OSRSNewsRelay(commands.Cog):
             self.db.execute("INSERT INTO relayed VALUES (?, -1)", (item["key"],))
             self.db.commit()
             if item["source"] == NEWS:
+                posted = await self.send_source(dest, item)
+                # A late news post must not replace the existing changelog parent.
                 if parent is None:
-                    parent = await self.send_source(dest, item)
-                else:
-                    # Preserve news even if a separate changelog arrived first.
-                    parent = await self.send_source(dest, item)
+                    parent = posted
+                self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (posted.id, item["key"]))
+                self.db.commit()
+                log.info("OSRS news relay posted source=%s parent=%s", item["key"], posted.id)
+                continue
             else:
                 if parent is None:
                     parent = await dest.send(name, allowed_mentions=discord.AllowedMentions.none())

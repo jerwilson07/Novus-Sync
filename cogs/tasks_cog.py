@@ -22,6 +22,8 @@ from common import (
 )
 from rsn_spelling import resolve as resolve_rsn_spelling, save_chat_spelling
 from novus_roles import ROLE_IDS as CANONICAL_ROLE_IDS, TENURE_IDS
+from novus_brand_palette import CHAMPAGNE
+from novus_emojis import EMOJIS
 from departure_guard import roster_index
 from clan_chat_spelling import (CHANNEL_ID as CLAN_CHAT_CHANNEL_ID, WEBHOOK_NAME,
                                 extract_senders, linked_roster_names, trusted_message)
@@ -48,30 +50,42 @@ def report_member_label(guild, member_id):
 def promotion_rank_label(guild, rank):
     name = str(rank).strip()
     key = name.casefold()
-    emoji = next((e for e in guild.emojis if e.name.casefold() == key and e.available), None)
-    label = name.upper() if key in {"ca", "gm"} else name.title()
+    ca_tier = {"master ca": "master", "grandmaster ca": "grandmaster"}.get(key)
+    emoji_key = ca_tier or key
+    emoji = next((e for e in guild.emojis if e.name.casefold() == emoji_key and e.available), None)
+    if ca_tier:
+        emoji = emoji or EMOJIS[ca_tier]
+    label = f"{ca_tier.title()} CA" if ca_tier else name.upper() if key in {"ca", "gm"} else name.title()
     return f"{emoji} {label}" if emoji else label
 
 
-def promotion_entry_label(entry):
+def daily_profile_link(member_id, name):
+    name = " ".join(str(name).split()).replace("[", "(").replace("]", ")")
+    name = discord.utils.escape_mentions(discord.utils.escape_markdown(name)).replace(r"\|", "|")
+    return f"[{name}](https://discord.com/users/{int(member_id)})"
+
+
+def promotion_entry_label(entry, *, clickable=False):
     member = entry["member"]
     name = " ".join(member.display_name.split()) or f"Member …{str(member.id)[-6:]}"
     rsn = str(entry["rsn"])
     if rsn.casefold() != member.display_name.strip().casefold():
         name += f" ({rsn})"
-    name = inline_audit_name(name)
+    name = daily_profile_link(member.id, name) if clickable else inline_audit_name(name)
     return (f"- {name}: "
             f"{promotion_rank_label(member.guild, entry['current_rank'])} → "
             f"{promotion_rank_label(member.guild, entry['target_rank'])}")
 
 
-def upcoming_promotion_label(entry):
+def upcoming_promotion_label(entry, *, clickable=False):
     # The countdown is based on the eligibility calendar date, not the join hour.
     # A midnight UTC timestamp may display the preceding date in Discord.
     day = entry["eligible_at"].date()
     date_label = f"{day.strftime('%B')} {day.day}, {day.year}"
     remaining = entry["days_until"]
-    return f"{promotion_entry_label(entry)} on {date_label} ({'Today' if remaining == 0 else f'{remaining}d'})"
+    if clickable:
+        return f"{promotion_entry_label(entry, clickable=True)} {'today' if remaining == 0 else f'in {remaining}d'}"
+    return f"{promotion_entry_label(entry, clickable=clickable)} on {date_label} ({'Today' if remaining == 0 else f'{remaining}d'})"
 
 
 def render_promotion_names(value, guild):
@@ -162,7 +176,7 @@ def mobile_staff_promotion_embed(embed, guild):
         lines = []
         for line in field.value.splitlines():
             match = re.match(r"^([-•] )(.+?)(: .+)$", line)
-            if match and not match.group(2).startswith("`"):
+            if match and not match.group(2).startswith("`") and not _DAILY_PROFILE_LINK.fullmatch(match.group(2)):
                 name = re.sub(r"\\([_*~|\\])", r"\1", match.group(2))
                 mention = re.fullmatch(r"<@!?(\d+)>", name)
                 if mention:
@@ -185,6 +199,7 @@ _DAILY_DISPLAY_HEADINGS = {
     "Linked Members With No Active RSN": "Members Without Active RSNs",
 }
 _DAILY_PROFILE_LINK = re.compile(r"\[(?:\\.|[^\]\\])*\]\(https://discord\.com/users/(\d+)\)")
+_DAILY_ACCOUNT_LINK_FIELDS = ("In-Game Promotions Due Today", "Overdue In-Game Promotions", "Upcoming In-Game Promotions", "Users Removed")
 _DAILY_FIELD_SPACER = "\n\u2800"
 _DAILY_LEGACY_SPACER = "\n\u200b"
 
@@ -203,7 +218,11 @@ def canonical_daily_audit_embed(embed):
                 name = original + name[len(display):]
                 break
         value = field.value.removesuffix(_DAILY_FIELD_SPACER).removesuffix(_DAILY_LEGACY_SPACER)
-        value = _DAILY_PROFILE_LINK.sub(lambda match: f"<@{match.group(1)}>", value)
+        # Keep exact account labels and IDs for in-game rows and departed members.
+        if not name.startswith(_DAILY_ACCOUNT_LINK_FIELDS):
+            value = _DAILY_PROFILE_LINK.sub(lambda match: f"<@{match.group(1)}>", value)
+        if name.startswith(AUTO_TENURE_HEADING):
+            value = "\n".join("- " + line[len(check()) + 1:] if line.startswith(check() + " ") else line for line in value.splitlines())
         result.set_field_at(index, name=name, value=value, inline=field.inline)
     return result
 
@@ -220,6 +239,8 @@ def daily_audit_display_embed(embed, guild, day):
     # Explicit labels remain legible even when Discord's mobile mention cache
     # is cold. The profile URL retains the member ID without generating pings.
     result = mobile_staff_promotion_embed(canonical_daily_audit_embed(embed), guild)
+    result.title = "NOVUS | Daily Audit (Incomplete)" if (result.title or "").endswith("(Incomplete)") else "NOVUS | Daily Audit"
+    result.colour = discord.Colour(CHAMPAGNE)
     result.set_footer(text=daily_audit_date_label(day))
     get_member = getattr(guild, "get_member", None)
 
@@ -229,9 +250,26 @@ def daily_audit_display_embed(embed, guild, day):
         name = getattr(member, "display_name", None)
         if not isinstance(name, str) or not name.strip():
             name = f"Member …{member_id[-6:]}"
-        name = " ".join(name.split()).replace("[", "(").replace("]", ")")
-        name = discord.utils.escape_mentions(discord.utils.escape_markdown(name)).replace(r"\|", "|")
-        return f"[{name}](https://discord.com/users/{member_id})"
+        return daily_profile_link(member_id, name)
+
+    # For existing reports that predate account links, use a unique exact
+    # current display name only. Never guess at duplicate or absent members.
+    members_by_name = {}
+    for member in getattr(guild, "members", ()):
+        display = getattr(member, "display_name", "")
+        if isinstance(display, str) and display.strip():
+            key = " ".join(display.split()).casefold()
+            members_by_name.setdefault(key, []).append(member)
+
+    def link_legacy_account_row(line):
+        match = re.match(r"^([-•] )(.+?)(: .+)$", line)
+        if not match or _DAILY_PROFILE_LINK.fullmatch(match.group(2)):
+            return line
+        label = match.group(2).strip("`")
+        candidates = members_by_name.get(label.casefold(), [])
+        if len(candidates) != 1:
+            return line
+        return match.group(1) + daily_profile_link(candidates[0].id, label) + match.group(3)
 
     for index, field in enumerate(result.fields):
         name = field.name
@@ -241,8 +279,25 @@ def daily_audit_display_embed(embed, guild, day):
                 break
         value = field.value
         if field.name.startswith(("Account Link and Name Updates", "In-Game Promotions Due Today",
-                                  "Overdue In-Game Promotions", "Upcoming In-Game Promotions")):
+                                  "Overdue In-Game Promotions", "Upcoming In-Game Promotions", "Users Removed (")):
             value = plain_daily_rsn_labels(value)
+        if field.name.startswith(AUTO_TENURE_HEADING):
+            value = "\n".join(check() + " " + line[2:] if _AUTO_TENURE_ROW.fullmatch(line) else line for line in value.splitlines())
+        if field.name.startswith(("In-Game Promotions Due Today", "Overdue In-Game Promotions", "Upcoming In-Game Promotions")):
+            def normalize_ca(line):
+                before, sep, ranks = line.partition(": ")
+                if not sep:
+                    return line
+                ranks = re.sub(r"(?i)(?:<a?:[A-Za-z0-9_]+:\d+>\s*)?\b(grandmaster|master) ca\b",
+                               lambda m: promotion_rank_label(guild, m.group(1) + " CA"), ranks)
+                return before + sep + ranks
+            value = "\n".join(link_legacy_account_row(normalize_ca(line)) for line in value.splitlines())
+        if field.name.startswith("Upcoming In-Game Promotions"):
+            def compact_date(match):
+                remaining = match.group(1).lower()
+                return " today" if remaining == "today" else " in " + ("1d" if remaining == "tomorrow" else remaining)
+            # Normalize both original date strings and the previous compact layout.
+            value = re.sub(r" on [A-Za-z]+ \d{1,2}(?:, \d{4})? \((Today|Tomorrow|\d+d)\)(?=\n|$)", compact_date, value, flags=re.I)
         value = re.sub(r"<@!?(\d+)>", profile_label, value)
         spacer = _DAILY_FIELD_SPACER if index < len(result.fields) - 1 else ""
         if len(value + spacer) <= 1024 and len(result) - len(field.name) - len(field.value) + len(name) + len(value + spacer) <= 6000:
@@ -285,7 +340,7 @@ def is_daily_audit_embed(embed, day, *, complete=False):
     """Recognize both the historical and new layouts for recovery/readback."""
     title = embed.title or ""
     footer = embed.footer.text or ""
-    if title == "Daily Audit" or (not complete and title == "Daily Audit (Incomplete)"):
+    if title in ("Daily Audit", "NOVUS | Daily Audit") or (not complete and title in ("Daily Audit (Incomplete)", "NOVUS | Daily Audit (Incomplete)")):
         return footer in (day, daily_audit_date_label(day))
     legacy_title = title.startswith("Sync Complete") or (not complete and title.startswith("Sync Incomplete"))
     return legacy_title and f"Daily audit • {day}" in (embed.description or "") and footer in ("Novus Sync", "Novus Sync - Staff Sync")
@@ -6056,6 +6111,7 @@ class TasksCog(commands.Cog):
             )
         )
         removed_users_count = 0
+        removed_user_names = []
 
         if autolink_result:
             for member, rsn in autolink_result.get(
@@ -6124,6 +6180,7 @@ class TasksCog(commands.Cog):
 
                 clear_staff_role_removal_candidates(c, guild.id, discord_id)
                 removed_users_count += 1
+                removed_user_names.append(daily_profile_link(discord_id, stored_rsn or f"Discord ID {discord_id}"))
                 continue
 
             if not has_novus_member_role(
@@ -6565,7 +6622,7 @@ class TasksCog(commands.Cog):
                     ),
                     value="\n".join(
                         (
-                            f"{promotion_entry_label(entry)}"
+                            f"{promotion_entry_label(entry, clickable=bool(scheduled_day))}"
                         )
                         for entry
                         in due_today_promotions
@@ -6581,7 +6638,7 @@ class TasksCog(commands.Cog):
                     ),
                     value="\n".join(
                         (
-                            f"{promotion_entry_label(entry)} "
+                            f"{promotion_entry_label(entry, clickable=bool(scheduled_day))} "
                             f"({entry['overdue_days']}d overdue)"
                         )
                         for entry
@@ -6591,14 +6648,14 @@ class TasksCog(commands.Cog):
                 )
 
             if upcoming_promotions:
-                rows = [upcoming_promotion_label(entry) for entry in upcoming_promotions]
+                rows = [upcoming_promotion_label(entry, clickable=bool(scheduled_day)) for entry in upcoming_promotions]
                 visible = []
                 for row in rows:
                     if len("\n".join(visible + [row])) > 980:
                         break
                     visible.append(row)
                 if len(visible) < len(rows):
-                    visible.append(f"… {len(rows)-len(visible)} more; use `/promotions`.")
+                    visible.append(f"… {len(rows)-len(visible)} more upcoming promotions.")
                 embed.add_field(name=f"Upcoming In-Game Promotions ({len(rows)})",
                                 value="\n".join(visible), inline=False)
 
@@ -6682,12 +6739,8 @@ class TasksCog(commands.Cog):
 
             if removed_users_count:
                 embed.add_field(
-                    name="Users Removed",
-                    value=(
-                        f"**{removed_users_count}** linked "
-                        + ("user is" if removed_users_count == 1 else "users are")
-                        + " no longer in the Discord server."
-                    ),
+                    name=f"Users Removed ({removed_users_count})",
+                    value="\n".join(f"- {name}" for name in removed_user_names)[:1024],
                     inline=False
                 )
 
@@ -6759,7 +6812,7 @@ class TasksCog(commands.Cog):
                         prefixes = ("Account Link and Name Updates (", "Inactive Members Cleaned (",
                                     "Inactive Trials Cleaned (", "Automatic Discord Tenure Promotions (",
                                     "Discord Tenure Roles Adjusted After Reset (", "Duplicate Tenure Roles Cleaned (",
-                                    "Staff Role Updates (", "Automatic Discord CA Promotions (")
+                                    "Staff Role Updates (", "Automatic Discord CA Promotions (", "Users Removed (")
                         for field in canonical_daily_audit_embed(existing.embeds[0]).fields:
                             prefix = next((p for p in prefixes if field.name.startswith(p)), None)
                             if not prefix:
@@ -7298,7 +7351,7 @@ class TasksCog(commands.Cog):
         """Edit the verified existing report only; never rerun roles or repost."""
         if guild.id != NOVUS_GUILD_ID or not message_id:
             return
-        key = f"daily_audit_mobile_layout_v4:{guild.id}:{day}"
+        key = f"daily_audit_mobile_layout_v8:{guild.id}:{day}"
         with closing(sqlite3.connect("wom_multi.db")) as conn:
             if self._one_time_delivery_sent(conn.cursor(), key):
                 return
