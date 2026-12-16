@@ -25,7 +25,7 @@ from native_ticket_policy import native_ticket_marker, CYAN, MEMBERSHIP_COMPLETE
 from novus_emojis import EMOJIS
 from novus_brand_palette import CHAMPAGNE
 from trial_ticket_topic import trial_ticket_identity
-from novus_artwork import ARTWORK_URLS, novus_icon_url
+from novus_artwork import novus_icon_url
 from novus_channels import TRANSCRIPT_CHANNEL, WELCOME_CHANNELS, AREA51_CHANNEL
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
@@ -1406,7 +1406,7 @@ class ApplicationCog(commands.Cog):
     def applicant_card(self,channel,eligibility,*,submitted=False,approved=False):
         card=applicant_status_embed(eligibility,submitted=submitted,approved=approved)
         native = self.uses_native_ticket_marker(channel)
-        card.set_thumbnail(url=ARTWORK_URLS["static_icon"] if native else novus_icon_url(getattr(channel, "guild", None)))
+        card.set_thumbnail(url=None if native else novus_icon_url(getattr(channel, "guild", None)))
         if native:
             card.color=discord.Color(CHAMPAGNE)
         if submitted or approved:

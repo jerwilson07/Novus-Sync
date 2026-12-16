@@ -102,40 +102,39 @@ class FinalStaffPanelTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ApplicationBrandingTests(unittest.TestCase):
-    def test_native_and_legacy_review_cards_use_clan_icon_and_compact_status(self):
+    def test_native_review_cards_are_thumbnail_free_and_legacy_uses_clan_icon(self):
         import discord
         from cogs.application_cog import ApplicationCog
         from novus_artwork import ARTWORK_URLS, novus_icon_url
         cog = SimpleNamespace(uses_native_ticket_marker=ApplicationCog.uses_native_ticket_marker)
         guild = SimpleNamespace(icon=SimpleNamespace(url="https://example.com/novus.png"))
         source = discord.Embed(description="**Applicant:** <@123>")
+        source.set_thumbnail(url="https://example.com/old-thumbnail.png")
         for topic in ("novus-native-ticket:application", "legacy"):
             with self.subTest(topic=topic):
                 channel = SimpleNamespace(topic=topic, guild=guild)
                 card = ApplicationCog.applicant_card(cog, channel, source, submitted=True)
-                self.assertEqual(card.thumbnail.url, ARTWORK_URLS["static_icon"] if ApplicationCog.uses_native_ticket_marker(channel) else guild.icon.url)
+                self.assertEqual(card.thumbnail.url, None if ApplicationCog.uses_native_ticket_marker(channel) else guild.icon.url)
                 self.assertEqual(len(card.description.splitlines()), 2)
                 self.assertNotIn("\n\n", card.description)
                 self.assertIn("Ready for review", card.description)
                 self.assertFalse(card.fields)
                 approved = ApplicationCog.applicant_card(cog, channel, source, approved=True)
                 self.assertIn("Application approved", approved.fields[0].value)
-                self.assertEqual(approved.thumbnail.url, ARTWORK_URLS["static_icon"] if ApplicationCog.uses_native_ticket_marker(channel) else guild.icon.url)
+                self.assertEqual(approved.thumbnail.url, None if ApplicationCog.uses_native_ticket_marker(channel) else guild.icon.url)
         self.assertEqual(novus_icon_url(SimpleNamespace(icon=None)), ARTWORK_URLS["icon"])
         self.assertEqual(novus_icon_url(None), ARTWORK_URLS["icon"])
 
-    def test_pending_native_card_uses_permanent_logo_and_new_title(self):
+    def test_pending_native_card_is_thumbnail_free_and_uses_new_title(self):
         import discord
         from cogs.application_cog import ApplicationCog, public_report
-        from novus_artwork import ARTWORK_URLS
         cog = SimpleNamespace(uses_native_ticket_marker=ApplicationCog.uses_native_ticket_marker)
         guild = SimpleNamespace(icon=SimpleNamespace(url="https://example.com/seasonal.png"), emojis=[])
         channel = SimpleNamespace(topic="novus-native-ticket:application", guild=guild)
         source = discord.Embed(description="**Applicant:** <@123>")
         card = ApplicationCog.applicant_card(cog, channel, source)
         self.assertEqual(card.title, "NOVUS | Membership Application")
-        self.assertEqual(card.thumbnail.url, ARTWORK_URLS["static_icon"])
-        self.assertTrue(card.thumbnail.url.endswith(".png"))
+        self.assertIsNone(card.thumbnail.url)
         self.assertTrue(card.image.url.endswith("/reqs.png"))
         self.assertEqual(card.color.value, 0xD2AA7A)
         self.assertIn("Complete Application", card.description)
