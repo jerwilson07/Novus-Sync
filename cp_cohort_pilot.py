@@ -6,6 +6,7 @@ import re
 import sqlite3
 import time
 from contextlib import closing
+from collections import Counter
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from aiohttp import web
@@ -32,7 +33,24 @@ def eligibility(guild):
         result[m.id]=("member" if full else "trial",held[0] if len(held)==1 and full else None)
     return result
 
-def build_rows(guild,group,primary,alts,stamp,tasks,path):
+def primary_issue(did, primary, roster_ids, eligible_wids):
+    """Explain why the verified primary is unavailable without guessing a replacement."""
+    links=[wid for owner,_,wid in primary if owner==did]
+    if not links:
+        return "primary_missing"
+    if len(links)!=1:
+        return "primary_ambiguous"
+    wid=links[0]
+    if type(wid) is not int or wid<=0:
+        return "primary_invalid"
+    if wid not in roster_ids:
+        return "primary_outside_roster"
+    if wid not in eligible_wids:
+        return "primary_not_eligible"
+    return None
+
+
+def build_rows(guild,group,primary,alts,stamp,tasks,path,*,audit=None):
     before=eligibility(guild)
     snapshot=build_feed_snapshot(group,primary,alts,guild,now=stamp)
     eligible_wids={row["wom_id"] for row in snapshot["accounts"]}
@@ -41,6 +59,12 @@ def build_rows(guild,group,primary,alts,stamp,tasks,path):
         if did in before and wid in eligible_wids:
             current.setdefault(did,set()).add(wid)
     verified_primary={did for did,_,wid in primary if did in before and wid in eligible_wids}
+    roster_ids={m["player"]["id"] for m in group["memberships"]}
+    issues=[]
+    for did,(kind,_) in sorted(before.items()):
+        issue=primary_issue(did,primary,roster_ids,eligible_wids)
+        if issue:
+            issues.append({"discord_id":did,"membership":kind,"issue":issue})
     today=dt.datetime.fromtimestamp(stamp,dt.timezone.utc).astimezone(ZoneInfo("America/New_York")).date()
     rows=[]
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
@@ -51,7 +75,7 @@ def build_rows(guild,group,primary,alts,stamp,tasks,path):
         if (db.execute("SELECT discord_id,rsn,wom_id FROM links WHERE guild_id=?",(GUILD_ID,)).fetchall()!=primary
                 or db.execute("SELECT discord_id,rsn,wom_id FROM alt_links WHERE guild_id=?",(GUILD_ID,)).fetchall()!=alts):
             raise ValueError("Link evidence changed")
-        from cp_trial_window_evidence import trial_window_evidence
+        from cp_trial_window_evidence import inspect_trial_window
         observation=dt.datetime.fromtimestamp(stamp,dt.timezone.utc)
         primary_by_owner={did:wid for did,_,wid in primary if did in verified_primary}
         trial_windows=0
@@ -59,11 +83,13 @@ def build_rows(guild,group,primary,alts,stamp,tasks,path):
         for did in sorted(verified_primary):
             if before[did][0]=="trial":
                 try:
-                    window=trial_window_evidence(db.cursor(),did,primary_by_owner[did],observation)
+                    window,reason=inspect_trial_window(db.cursor(),did,primary_by_owner[did],observation)
                 except sqlite3.OperationalError:
-                    window={}
+                    window,reason={},"trial_evidence_unavailable"
                 trial_windows+=int(bool(window))
                 trial_window_unknown+=int(not window)
+                if reason:
+                    issues.append({"discord_id":did,"membership":"trial","issue":reason})
             membership,rank=before[did]
             effective=None
             months=None
@@ -87,10 +113,16 @@ def build_rows(guild,group,primary,alts,stamp,tasks,path):
     log=__import__("logging").getLogger(__name__)
     log.info("CP cohort evidence audit verified_trial_windows=%d unresolved_trial_windows=%d unresolved_member_primary=%d unresolved_trial_primary=%d",
              trial_windows,trial_window_unknown,missing["member"],missing["trial"])
+    # IDs are returned only to a freshly authorized Council audit request.
+    # Operational logs contain aggregate reason counts, not user-identifying detail.
+    log.info("CP cohort evidence issue counts=%s",dict(sorted(Counter(x["issue"] for x in issues).items())))
+    if audit is not None:
+        audit.extend(issues)
     return rows,missing
 
 PROFILE_PATH="/contributions/vecs-profile-preview"
 COUNCIL_PATH="/contributions/council-rank-preview"
+COUNCIL_AUDIT_PATH="/contributions/council-evidence-audit"
 
 def vecs_profile_document(env,guild,group,primary,rows,stamp):
     # The user authorized Vecs only. Require the configured Dink tester to
@@ -103,6 +135,14 @@ def vecs_profile_document(env,guild,group,primary,rows,stamp):
 def council_member(guild,did):
     member=guild.get_member(did)
     return member is not None and not member.bot and bool({r.id for r in member.roles}&{ROLE_IDS["founder"],ROLE_IDS["council"]})
+
+async def fresh_council_member(guild,did):
+    try:
+        member=await guild.fetch_member(did)
+        return member is not None and not member.bot and bool({r.id for r in member.roles}&{ROLE_IDS["founder"],ROLE_IDS["council"]})
+    except Exception:
+        return False
+
 
 def personal_profile_document(guild,group,primary,rows,stamp,did,*,expected_name=None):
     linked=[wid for owner,_,wid in primary if owner==did]
@@ -249,13 +289,29 @@ def attach_cohort(bot,app,env):
         try:
             async with lock:
                 guild=bot.get_guild(GUILD_ID)
+                audit_request=request.path==COUNCIL_AUDIT_PATH
+                if audit_request:
+                    raw=request.headers.get("X-Novus-Council-User","")
+                    if not re.fullmatch(r"[0-9]{17,20}",raw) or not await fresh_council_member(guild,int(raw)):
+                        return web.Response(status=404,headers=headers)
                 group,primary,alts,stamp=await asyncio.wait_for(load(guild),timeout=8)
                 tasks=bot.get_cog("TasksCog")
                 if tasks is None:
                     raise ValueError("Tenure service unavailable")
-                rows,missing=build_rows(guild,group,primary,alts,stamp,tasks,path)
+                audit=[]
+                rows,missing=(build_rows(guild,group,primary,alts,stamp,tasks,path,audit=audit)
+                              if audit_request else build_rows(guild,group,primary,alts,stamp,tasks,path))
                 if len(rows)>1000 or not 0<=int(time.time())-stamp<=30:
                     raise ValueError("Cohort out of bounds")
+                if audit_request:
+                    # No names, raw timestamps, WOM links or role writes are exposed.
+                    # Verify Council authorization again after obtaining the snapshot.
+                    if not await fresh_council_member(guild,int(raw)):
+                        return web.Response(status=404,headers=headers)
+                    if len(audit)>2000 or not 0<=int(time.time())-stamp<=30 or read_links(path,GUILD_ID)!=(primary,alts):
+                        raise ValueError("Evidence audit changed or expired")
+                    return web.json_response({"schema_version":1,"nonce":nonce,"generated_at":stamp,
+                                              "issues":audit},headers=headers)
                 if request.path==COUNCIL_PATH:
                     raw=request.headers.get("X-Novus-Council-User","")
                     if not re.fullmatch(r"[0-9]{17,20}",raw) or not council_member(guild,int(raw)):
@@ -294,3 +350,4 @@ def attach_cohort(bot,app,env):
 
     if env.get("CP_COUNCIL_RANK_PILOT_ENABLED")=="true":
         app.router.add_get(COUNCIL_PATH,serve,allow_head=False)
+        app.router.add_get(COUNCIL_AUDIT_PATH,serve,allow_head=False)
