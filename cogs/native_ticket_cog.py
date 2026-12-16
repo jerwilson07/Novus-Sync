@@ -512,7 +512,8 @@ class StandardInfoView(discord.ui.View):
                 duration="Upon full membership" if months==0 else f"{months} month"+("s" if months!=1 else "")
                 lines.append(f"{icon(name)}**{label}:** {duration}")
             embed=discord.Embed(title="NOVUS | Clan Ranks",color=CHAMPAGNE,
-                description="Clan tenure ranks are based on your in-game clan join date.\n\n"+"\n".join(lines))
+                description="Clan tenure ranks are currently based on your in-game clan join date.\n\n"+"\n".join(lines)+
+                "\n\n**✦ Coming Soon**\nA new era of Novus progression. Earn **Clan Points (CP)** through PvM achievements and contributions, and work toward three new ranks:\n\n**Templar · Sovereign · Ascendant**\n\n*Preview only. Current rank requirements remain in effect.*")
         else:
             binding=self.cog.public_panels.get("pvm-diary")
             target=f"https://discord.com/channels/{GUILD_ID}/{binding[0]}/{binding[1]}" if binding else f"https://discord.com/channels/{GUILD_ID}/{panel_channel('pvm-diary')}"
