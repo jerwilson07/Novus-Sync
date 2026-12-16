@@ -299,7 +299,7 @@ def daily_audit_display_embed(embed, guild, day):
             # Normalize both original date strings and the previous compact layout.
             value = re.sub(r" on [A-Za-z]+ \d{1,2}(?:, \d{4})? \((Today|Tomorrow|\d+d)\)(?=\n|$)", compact_date, value, flags=re.I)
         value = re.sub(r"<@!?(\d+)>", profile_label, value)
-        spacer = ""
+        spacer = _DAILY_FIELD_SPACER if index < len(result.fields) - 1 else ""
         if len(value + spacer) <= 1024 and len(result) - len(field.name) - len(field.value) + len(name) + len(value + spacer) <= 6000:
             result.set_field_at(index, name=name, value=value + spacer, inline=field.inline)
         elif len(value) <= 1024 and len(result) - len(field.name) - len(field.value) + len(name) + len(value) <= 6000:
@@ -7351,7 +7351,7 @@ class TasksCog(commands.Cog):
         """Edit the verified existing report only; never rerun roles or repost."""
         if guild.id != NOVUS_GUILD_ID or not message_id:
             return
-        key = f"daily_audit_mobile_layout_v7:{guild.id}:{day}"
+        key = f"daily_audit_mobile_layout_v8:{guild.id}:{day}"
         with closing(sqlite3.connect("wom_multi.db")) as conn:
             if self._one_time_delivery_sent(conn.cursor(), key):
                 return
