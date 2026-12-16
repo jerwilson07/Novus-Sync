@@ -10,6 +10,7 @@ DEFAULT_ASSETS = {"reqs": "reqs.png", "trial": "rpp.png"}
 PUBLIC_ASSETS = "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets"
 ARTWORK_URLS = {
     "icon": f"{PUBLIC_ASSETS}/Novus_Animated.webp",
+    "static_icon": "https://raw.githubusercontent.com/jerwilson07/Novus-Sync/main/assets/novus-static.png",
     "banner": f"{PUBLIC_ASSETS}/Novus_Animated_Banner.webp",
 }
 

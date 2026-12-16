@@ -18,10 +18,10 @@ class NativeTrialStatusTests(unittest.TestCase):
         legacy_card=applicant_status_embed(desired,submitted=True)
         # Both renderers intentionally use the same champagne color.
         self.assertEqual(native_card.color.value,0xD2AA7A)
-        self.assertEqual(native_card.thumbnail.url, ARTWORK_URLS["icon"])
+        self.assertEqual(native_card.thumbnail.url, ARTWORK_URLS["static_icon"])
         native.guild.icon=SimpleNamespace(url="https://example.com/novus.png")
         self.assertEqual(cog.applicant_card(native,desired,submitted=True).thumbnail.url,
-                         ARTWORK_URLS["icon"])
+                         ARTWORK_URLS["static_icon"])
         native.guild.icon=None
         self.assertEqual(public_status_key(native_card),public_status_key(legacy_card))
         pending=discord.Embed(title="Private",description="**Applicant:** <@123>")

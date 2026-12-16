@@ -113,14 +113,14 @@ class ApplicationBrandingTests(unittest.TestCase):
             with self.subTest(topic=topic):
                 channel = SimpleNamespace(topic=topic, guild=guild)
                 card = ApplicationCog.applicant_card(cog, channel, source, submitted=True)
-                self.assertEqual(card.thumbnail.url, ARTWORK_URLS["icon"] if ApplicationCog.uses_native_ticket_marker(channel) else guild.icon.url)
+                self.assertEqual(card.thumbnail.url, ARTWORK_URLS["static_icon"] if ApplicationCog.uses_native_ticket_marker(channel) else guild.icon.url)
                 self.assertEqual(len(card.description.splitlines()), 2)
                 self.assertNotIn("\n\n", card.description)
                 self.assertIn("Ready for review", card.description)
                 self.assertFalse(card.fields)
                 approved = ApplicationCog.applicant_card(cog, channel, source, approved=True)
                 self.assertIn("Application approved", approved.fields[0].value)
-                self.assertEqual(approved.thumbnail.url, ARTWORK_URLS["icon"] if ApplicationCog.uses_native_ticket_marker(channel) else guild.icon.url)
+                self.assertEqual(approved.thumbnail.url, ARTWORK_URLS["static_icon"] if ApplicationCog.uses_native_ticket_marker(channel) else guild.icon.url)
         self.assertEqual(novus_icon_url(SimpleNamespace(icon=None)), ARTWORK_URLS["icon"])
         self.assertEqual(novus_icon_url(None), ARTWORK_URLS["icon"])
 
@@ -134,7 +134,8 @@ class ApplicationBrandingTests(unittest.TestCase):
         source = discord.Embed(description="**Applicant:** <@123>")
         card = ApplicationCog.applicant_card(cog, channel, source)
         self.assertEqual(card.title, "NOVUS | Membership Application")
-        self.assertEqual(card.thumbnail.url, ARTWORK_URLS["icon"])
+        self.assertEqual(card.thumbnail.url, ARTWORK_URLS["static_icon"])
+        self.assertTrue(card.thumbnail.url.endswith(".png"))
         self.assertTrue(card.image.url.endswith("/reqs.png"))
         self.assertEqual(card.color.value, 0xD2AA7A)
         self.assertIn("Complete Application", card.description)
@@ -150,9 +151,99 @@ class ApplicationBrandingTests(unittest.TestCase):
         message = SimpleNamespace(author=SimpleNamespace(id=123), webhook_id=None,
                                   attachments=[], embeds=[card], components=[SimpleNamespace(children=[button])])
         self.assertTrue(redundant_native_application_intro(message, 123))
+        message.embeds = []
+        self.assertTrue(redundant_native_application_intro(message, 123))
+        message.embeds = [card]
         self.assertFalse(redundant_native_application_intro(message, 456))
         button.disabled = True
         self.assertFalse(redundant_native_application_intro(message, 123))
         button.disabled = False
         card.add_field(name="Evidence", value="Keep", inline=False)
         self.assertFalse(redundant_native_application_intro(message, 123))
+
+
+class NativeApplicationArchiveLayoutTests(unittest.IsolatedAsyncioTestCase):
+    async def test_archive_is_last_and_kept_for_all_native_public_states(self):
+        from unittest.mock import AsyncMock
+        from cogs.application_cog import ApplicationView
+        adapter = SimpleNamespace(open_archive_confirmation=AsyncMock())
+        cog = SimpleNamespace(bot=SimpleNamespace(get_cog=lambda name: adapter))
+        for flags in ({}, {"submitted":True}, {"approved":True}, {"graduation":True}, {"separate_prompt":True}):
+            with self.subTest(flags=flags):
+                view = ApplicationView(cog, native_archive=True, **flags)
+                archive = view.children[-1]
+                self.assertEqual(archive.label, "Transcript & Delete")
+                self.assertEqual(archive.custom_id, "novus:ticket:v1:archive")
+                self.assertEqual(archive.row, 4)
+                self.assertEqual(sum(item.custom_id == archive.custom_id for item in view.children), 1)
+                view.enable_native_archive()
+                self.assertEqual(sum(item.custom_id == archive.custom_id for item in view.children), 1)
+                if not flags:
+                    self.assertEqual([item.label for item in view.children], ["Complete Application", "Transcript & Delete"])
+                interaction = SimpleNamespace()
+                await archive.callback(interaction)
+                adapter.open_archive_confirmation.assert_awaited_with(interaction)
+        self.assertNotIn("novus:ticket:v1:archive", [item.custom_id for item in ApplicationView(cog).children])
+        self.assertFalse(ApplicationView(cog, approved=True, native_archive=True, private_report_id=123).children)
+
+    async def test_migration_builds_archive_view_without_replacing_existing_actions(self):
+        from cogs.application_cog import ApplicationCog, ApplicationView, application_button_layout
+        cog = SimpleNamespace()
+        for flags in ({}, {"submitted":True}, {"approved":True}, {"separate_prompt":True}):
+            before = ApplicationView(cog, **flags).to_components()
+            report = SimpleNamespace(components=[SimpleNamespace(to_dict=lambda row=row: row) for row in before])
+            updated = ApplicationCog.native_archive_view_for_report(cog, report, "Test")
+            self.assertIsNotNone(updated)
+            after = updated.to_components()
+            self.assertEqual(application_button_layout(before), application_button_layout(after[:-1]))
+            self.assertEqual(after[-1]["components"][0]["custom_id"], "novus:ticket:v1:archive")
+        foreign = SimpleNamespace(components=[SimpleNamespace(to_dict=lambda: {"components":[{"custom_id":"foreign"}]})])
+        self.assertIsNone(ApplicationCog.native_archive_view_for_report(cog,foreign,"Test"))
+
+    async def test_old_control_is_removed_only_after_archive_readback(self):
+        import discord
+        from unittest.mock import AsyncMock, patch
+        from cogs.application_cog import ApplicationCog, ApplicationView
+        cog = object.__new__(ApplicationCog)
+        cog.bot = SimpleNamespace(user=SimpleNamespace(id=42))
+        cog.native_application_owner = AsyncMock(return_value=SimpleNamespace(id=123))
+        row = (123,"Test",456)
+        def components(view):
+            return [SimpleNamespace(to_dict=lambda r=r: r,
+                       children=[SimpleNamespace(custom_id=b["custom_id"],disabled=b.get("disabled",False))
+                                 for b in r["components"]]) for r in view.to_components()]
+        report = SimpleNamespace(id=456,author=cog.bot.user,webhook_id=None,
+                                 embeds=[discord.Embed(title="NOVUS | Membership Application")],
+                                 components=components(ApplicationView(cog)))
+        intro = SimpleNamespace(id=789,author=cog.bot.user,webhook_id=None,attachments=[],
+                                embeds=[],content="",pinned=False,
+                                components=[SimpleNamespace(children=[SimpleNamespace(custom_id="novus:ticket:v1:archive",disabled=False)])])
+        channel = SimpleNamespace(id=1,topic="novus-native-ticket:application")
+        removed = False
+        async def history(**kwargs):
+            yield intro
+            yield report
+        async def fetch(mid):
+            if mid==456:
+                return report
+            if not removed:
+                return intro
+            raise discord.NotFound(SimpleNamespace(status=404,reason="Not Found"),"Unknown Message")
+        async def move(**kwargs):
+            report.components = components(kwargs["view"])
+        async def delete():
+            nonlocal removed
+            self.assertTrue(any(b.custom_id=="novus:ticket:v1:archive" for r in report.components for b in r.children))
+            removed = True
+        channel.history = history
+        channel.fetch_message = fetch
+        intro.delete = AsyncMock(side_effect=delete)
+        # Without confirmed replacement, preserve the original button.
+        report.edit = AsyncMock()
+        with patch("cogs.application_cog.get_report",return_value=row):
+            with self.assertRaisesRegex(RuntimeError,"archive move readback"):
+                await cog.consolidate_native_application_intro(channel,456,123)
+            intro.delete.assert_not_awaited()
+            report.edit = AsyncMock(side_effect=move)
+            await cog.consolidate_native_application_intro(channel,456,123)
+            intro.delete.assert_awaited_once()

@@ -269,14 +269,14 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
 
 def redundant_native_application_intro(message, bot_id):
     """Match only the original bot-authored application introduction and archive control."""
-    if message.author.id != bot_id or message.webhook_id or message.attachments or len(message.embeds) != 1:
+    if message.author.id != bot_id or message.webhook_id or message.attachments or len(message.embeds) > 1:
         return False
-    embed = message.embeds[0]
+    embed = message.embeds[0] if message.embeds else None
     controls = [item for row in message.components for item in row.children]
     return (
-        embed.title in ("NOVUS | 📝 Membership Application", "NOVUS | 📋 Membership Application")
-        and embed.description == "Complete your application below for staff review."
-        and not embed.fields and not embed.image.url and not embed.thumbnail.url
+        (embed is None or (embed.title in ("NOVUS | 📝 Membership Application", "NOVUS | 📋 Membership Application")
+                           and embed.description == "Complete your application below for staff review."
+                           and not embed.fields and not embed.image.url and not embed.thumbnail.url))
         and len(controls) == 1
         and controls[0].custom_id == "novus:ticket:v1:archive"
         and not controls[0].disabled
@@ -1108,11 +1108,12 @@ class ApplicationPromptView(discord.ui.View):
         await self.cog.open_application_form(interaction)
 
 class ApplicationView(LoggedView):
-    def __init__(self, cog, rsn=None, verified=False, approved=False, submitted=False, separate_prompt=False, trial=False, graduation=False, private_report_id=None):
+    def __init__(self, cog, rsn=None, verified=False, approved=False, submitted=False, separate_prompt=False, trial=False, graduation=False, private_report_id=None, native_archive=False):
         super().__init__(timeout=300 if private_report_id else None)
         self.cog = cog
         self.private_report_id = private_report_id
         self.review_message = None
+        self.remove_item(self.archive_ticket)
         self.remove_item(self.verify_gear if verified else self.undo_gear)
         if not verified and not submitted:
             self.verify_gear.disabled = True
@@ -1162,6 +1163,21 @@ class ApplicationView(LoggedView):
                     self.add_item(self.staff_review)
             elif self.staff_review in self.children:
                 self.remove_item(self.staff_review)
+        if native_archive:
+            self.enable_native_archive()
+
+    def enable_native_archive(self):
+        if self.private_report_id is None and self.archive_ticket not in self.children:
+            self.add_item(self.archive_ticket)
+        return self
+
+    @discord.ui.button(label="Transcript & Delete", style=discord.ButtonStyle.danger, custom_id="novus:ticket:v1:archive", row=4)
+    async def archive_ticket(self, interaction, button):
+        adapter = self.cog.bot.get_cog("NativeTicketCog")
+        if not adapter:
+            return await notice(interaction, False, "Ticket archive is temporarily unavailable.", ephemeral=True)
+        # The native adapter performs fresh staff, ticket, privacy and archive checks.
+        await adapter.open_archive_confirmation(interaction)
 
     @discord.ui.button(label="Staff Review", style=discord.ButtonStyle.secondary, custom_id="novus:application:staff-review:v1", row=0)
     async def staff_review(self, interaction, button):
@@ -1390,7 +1406,7 @@ class ApplicationCog(commands.Cog):
     def applicant_card(self,channel,eligibility,*,submitted=False,approved=False):
         card=applicant_status_embed(eligibility,submitted=submitted,approved=approved)
         native = self.uses_native_ticket_marker(channel)
-        card.set_thumbnail(url=ARTWORK_URLS["icon"] if native else novus_icon_url(getattr(channel, "guild", None)))
+        card.set_thumbnail(url=ARTWORK_URLS["static_icon"] if native else novus_icon_url(getattr(channel, "guild", None)))
         if native:
             card.color=discord.Color(CHAMPAGNE)
         if submitted or approved:
@@ -1419,8 +1435,25 @@ class ApplicationCog(commands.Cog):
             card.set_image(url=image)
         return card
 
+    def native_archive_view_for_report(self,report,rsn):
+        """Reconstruct only known public application controls; preserve their exact layout."""
+        rows = [r.to_dict() for r in report.components]
+        controls = {c.get("custom_id") for row in rows for c in row.get("components",[])}
+        public_ids = {"novus:application:form:v1","novus:application:staff-review:v1","novus:application:resubmit:v1"}
+        if not controls.issubset(public_ids):
+            return None
+        form = "novus:application:form:v1" in controls
+        review = "novus:application:staff-review:v1" in controls
+        resubmit = "novus:application:resubmit:v1" in controls
+        view = ApplicationView(self,rsn,verified=form and review,submitted=resubmit,
+                               approved=review and not form and not resubmit,
+                               separate_prompt=not form)
+        if application_button_layout(rows) != application_button_layout(view.to_components()):
+            return None
+        return view.enable_native_archive()
+
     async def consolidate_native_application_intro(self,channel,report_id,applicant_id):
-        """Keep the archive action; remove only the redundant intro embed after report delivery."""
+        """Move the native archive control to the verified application report before cleanup."""
         if not self.uses_native_ticket_marker(channel):
             return
         owner = await self.native_application_owner(channel)
@@ -1437,14 +1470,39 @@ class ApplicationCog(commands.Cog):
         intro = await channel.fetch_message(matches[0].id)
         if not redundant_native_application_intro(intro,self.bot.user.id) or get_report(channel.id) != row:
             return
-        # Editing only embeds retains the persistent staff-only archive action,
-        # any existing content, and the original message ID.
-        await intro.edit(embeds=[],allowed_mentions=discord.AllowedMentions.none())
-        fresh = await channel.fetch_message(intro.id)
-        controls = [item for r in fresh.components for item in r.children]
-        if fresh.embeds or len(controls) != 1 or controls[0].custom_id != "novus:ticket:v1:archive" or controls[0].disabled:
-            raise RuntimeError("Native application intro consolidation readback mismatch")
-        logger.info("Native application intro consolidated channel=%s report=%s",channel.id,report_id)
+        archive_id = "novus:ticket:v1:archive"
+        def archive_buttons(message):
+            return [item for r in message.components for item in r.children
+                    if getattr(item,"custom_id",None)==archive_id and not item.disabled]
+        if not archive_buttons(report):
+            view = self.native_archive_view_for_report(report,row[1])
+            if view is None:
+                logger.warning("Native application archive move withheld: unexpected controls channel=%s",channel.id)
+                return
+            await report.edit(view=view,allowed_mentions=discord.AllowedMentions.none())
+        fresh = await channel.fetch_message(report_id)
+        if fresh.author.id != self.bot.user.id or not fresh.embeds or not public_report(fresh.embeds[0]) or len(archive_buttons(fresh)) != 1 or get_report(channel.id) != row:
+            raise RuntimeError("Native application archive move readback mismatch")
+        # Only clean the exact old bot control once the replacement has been verified.
+        intro = await channel.fetch_message(intro.id)
+        if not redundant_native_application_intro(intro,self.bot.user.id):
+            return
+        if intro.content:
+            await intro.edit(embeds=[],view=None,allowed_mentions=discord.AllowedMentions.none())
+            verified = await channel.fetch_message(intro.id)
+            if verified.embeds or verified.components or verified.content != intro.content:
+                raise RuntimeError("Native application old control cleanup readback mismatch")
+        elif not intro.pinned:
+            await intro.delete()
+            try:
+                await channel.fetch_message(intro.id)
+            except discord.NotFound:
+                pass
+            else:
+                raise RuntimeError("Native application old control still present")
+        else:
+            return
+        logger.info("Native application archive control consolidated channel=%s report=%s",channel.id,report_id)
 
     async def native_production_approval_allowed(self,channel,actor,report_id=None):
         # Non-native tickets continue through the existing legacy checks.
@@ -2147,7 +2205,9 @@ class ApplicationCog(commands.Cog):
             if attachments is not None:
                 kwargs["attachments"] = attachments
             view=kwargs.get("view")
-            if view is not None and native_review_ticket(message.channel):
+            if isinstance(view,ApplicationView) and self.uses_native_ticket_marker(message.channel):
+                view.enable_native_archive()
+            elif view is not None and native_review_ticket(message.channel):
                 self.add_native_delete_control(view)
             store_private_eligibility(message.channel.id,message.id,embeds[0])
             embeds[0] = self.applicant_card(message.channel,embeds[0], submitted=bool(details or form_submission(message.channel.id,message.id)), approved=bool(final_approval(message.channel.id,message.id)))
@@ -2283,7 +2343,7 @@ class ApplicationCog(commands.Cog):
                     logger.exception("Applicant CA research baseline could not be saved; application continues")
             trial = await self.trial_context(channel, applicant_id)
             eligibility = report_embed(rsn, payload, test, note, trial=trial, logo_url=novus_icon_url(channel.guild), applicant_id=applicant_id)
-            message = await channel.send(embed=self.applicant_card(channel,eligibility), view=ApplicationView(self, rsn, separate_prompt=False, trial=trial is not None, graduation=trial.get("approval_pathway") if graduation_ready(trial) else False), allowed_mentions=discord.AllowedMentions.none())
+            message = await channel.send(embed=self.applicant_card(channel,eligibility), view=ApplicationView(self, rsn, separate_prompt=False, trial=trial is not None, graduation=trial.get("approval_pathway") if graduation_ready(trial) else False, native_archive=self.uses_native_ticket_marker(channel)), allowed_mentions=discord.AllowedMentions.none())
             store_private_eligibility(channel.id,message.id,eligibility)
             save_report(channel.id, applicant_id, rsn, message.id)
             await self.remove_verification_prompt(channel)
@@ -3664,7 +3724,9 @@ class ApplicationCog(commands.Cog):
                         submitted=bool(form_submission(cid,rid) or len(report.embeds)>1)
                         compact=any(f.name=="Trial Member Graduation" for f in full.fields) and "**Total Raid KC:**" not in (full.description or "")
                         view=ApplicationView(self,rsn,approved=approved,submitted=submitted,separate_prompt=bool(get_form_prompt(cid)),graduation=compact)
-                        if native_review_ticket(channel):
+                        if self.uses_native_ticket_marker(channel):
+                            view.enable_native_archive()
+                        elif native_review_ticket(channel):
                             self.add_native_delete_control(view)
                         # Preserve every existing attachment and submitted details card.
                         await self.edit_preserving_gear(report,[self.applicant_card(channel,full,submitted=submitted,approved=approved),*report.embeds[1:]],view=view)
@@ -3734,7 +3796,7 @@ class ApplicationCog(commands.Cog):
                     if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:continue
                     graduated_reports.add((channel_id,report_id))
                     desired=report_embed(rsn,None,trial=trial,logo_url=novus_icon_url(channel.guild),applicant_id=applicant_id)
-                    view=ApplicationView(self,rsn,trial=True,graduation=trial["approval_pathway"])
+                    view=ApplicationView(self,rsn,trial=True,graduation=trial["approval_pathway"],native_archive=self.uses_native_ticket_marker(channel))
                     if private_eligibility(report).to_dict()!=desired.to_dict() or application_button_layout([r.to_dict() for r in report.components])!=application_button_layout(view.to_components()):
                         await self.edit_application_report(report,desired,content=None,view=view)
                     if get_form_prompt(channel_id):
@@ -3830,7 +3892,7 @@ class ApplicationCog(commands.Cog):
                     approved=bool(final_approval(channel_id,report_id))
                     current=await channel.fetch_message(report_id)
                     trial=not approved and bool(await self.trial_context(channel,row[0]))
-                    desired_view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel_id,report_id)),approved=approved,submitted=True,separate_prompt=bool(get_form_prompt(channel_id)),trial=trial)
+                    desired_view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel_id,report_id)),approved=approved,submitted=True,separate_prompt=bool(get_form_prompt(channel_id)),trial=trial,native_archive=self.uses_native_ticket_marker(channel))
                     if application_button_layout([action_row.to_dict() for action_row in current.components])!=application_button_layout(desired_view.to_components()):
                         await current.edit(view=desired_view,allowed_mentions=discord.AllowedMentions.none())
                         logger.info("Application controls revised channel=%s report=%s approved=%s",channel_id,report_id,approved)
@@ -3872,7 +3934,7 @@ class ApplicationCog(commands.Cog):
                     buttons = {getattr(child, "custom_id", None): child for action_row in report.components for child in action_row.children}
                     gear = buttons.get("novus:application:gear:verify:v1")
                     if (gear is not None and not gear.disabled) or "novus:application:approve:v1" in buttons:
-                        await report.edit(view=ApplicationView(self, row[1], verified=bool(gear_reviewer(channel_id, report_id)), separate_prompt=bool(get_form_prompt(channel_id)), trial=any(f.name == "Trial Member Graduation" for f in private_eligibility(report).fields)))
+                        await report.edit(view=ApplicationView(self, row[1], verified=bool(gear_reviewer(channel_id, report_id)), separate_prompt=bool(get_form_prompt(channel_id)), trial=any(f.name == "Trial Member Graduation" for f in private_eligibility(report).fields), native_archive=self.uses_native_ticket_marker(channel)))
                         logger.info("Application gear gate reconciled channel=%s report=%s", channel_id, report_id)
                     # Consolidate only genuinely unsubmitted ordinary applications.
                     # Keep the original report ID and private eligibility.
@@ -3891,7 +3953,7 @@ class ApplicationCog(commands.Cog):
                             # Do not overwrite eligibility if the private record is missing.
                             continue
                         desired=self.applicant_card(channel,full)
-                        desired_view=ApplicationView(self,row[1],trial=any(f.name=="Trial Member Graduation" for f in full.fields))
+                        desired_view=ApplicationView(self,row[1],trial=any(f.name=="Trial Member Graduation" for f in full.fields),native_archive=self.uses_native_ticket_marker(channel))
                         if report.content or desired.to_dict()!=report.embeds[0].to_dict() or application_button_layout([r.to_dict() for r in report.components])!=application_button_layout(desired_view.to_components()):
                             await report.edit(content=None,embed=desired,view=desired_view,allowed_mentions=discord.AllowedMentions.none())
                         if prompt_id:
