@@ -1889,7 +1889,24 @@ class MemberReviews(commands.Cog):
                     embed.add_field(name="Attachments",value="\n".join(a.filename for a in message.attachments)[:1024],inline=False)
             if destination.archived:
                 await destination.edit(archived=False)
-            await destination.send(embed=embed,allowed_mentions=NONE)
+            files=[]
+            if message is not None:
+                for attachment in message.attachments[:10]:
+                    if attachment.size>min(guild.filesize_limit,8*1024*1024):
+                        continue
+                    try:
+                        files.append(await attachment.to_file(use_cached=True))
+                    except (discord.HTTPException,OSError):
+                        log.info("Native audit deleted attachment unavailable")
+            try:
+                await destination.send(embed=embed,files=files,allowed_mentions=NONE)
+            except discord.HTTPException:
+                if not files:
+                    raise
+                await destination.send(embed=embed,allowed_mentions=NONE)
+            finally:
+                for file in files:
+                    file.close()
             log.info("Native audit deletion delivered")
         except Exception:
             log.exception("Native audit deletion delivery failed")
