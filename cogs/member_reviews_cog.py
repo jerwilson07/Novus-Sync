@@ -1635,7 +1635,7 @@ async def audit_legacy_cutover(store,chat):
                 raise ValueError("Legacy audit consolidation cycle")
             seen.add(target_id)
             target_id=store.consolidated(target_id)["target_id"]
-        if store.legacy_status(f"blank_template:{target_id}"):
+        if source_id==1551711354753261748 or store.legacy_status(f"blank_template:{target_id}"):
             originals=[m async for m in source.history(limit=None)]
             if (source.name.strip().casefold()!="template" or len(originals)!=1
                     or originals[0].attachments or originals[0].embeds
