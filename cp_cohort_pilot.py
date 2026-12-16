@@ -162,6 +162,9 @@ def cp_evidence(summary,collection,tasks):
                         found[ident]=name
     expected=collection.get("obtained")
     if type(expected) is not int or expected<=0 or expected!=len(all_ids) or expected!=summary.get("collectionLog",{}).get("obtained"):
+        __import__("logging").getLogger(__name__).warning("Vecs RuneProfile coverage mismatch reported=%s unique_positive=%d summary=%s",
+            expected if type(expected) is int else "invalid",len(all_ids),
+            summary.get("collectionLog",{}).get("obtained") if type(summary.get("collectionLog",{}).get("obtained")) is int else "invalid")
         raise ValueError("Unverified collection coverage")
     result=parse_tasks(tasks)
     if result is None:
@@ -182,6 +185,7 @@ async def vecs_achievement_document(bot):
     for suffix in ("","/collection-log","/combat-achievements/tasks"):
         data,status=await cog.audit_request("Vecs",suffix)
         if status!=200:
+            __import__("logging").getLogger(__name__).warning("Vecs RuneProfile endpoint unavailable endpoint=%s status=%s",suffix or "summary",status)
             raise ValueError("RuneProfile evidence unavailable")
         results.append(data)
     return cp_evidence(*results)
@@ -231,7 +235,13 @@ def attach_cohort(bot,app,env):
                     return web.json_response({"nonce":nonce,"snapshot":document},headers=headers)
                 return web.json_response({"schema_version":1,"nonce":nonce,"generated_at":stamp,
                     "rows":rows,"unresolved_primary":missing},headers=headers)
-        except Exception:
+        except Exception as exc:
+            if request.path==ACHIEVEMENT_PATH:
+                allowed={"RuneProfile identity mismatch","Invalid provider update time","Missing collection log",
+                         "Invalid collection item","Conflicting item identity","Unverified collection coverage",
+                         "Unverified CA evidence","RuneProfile unavailable","RuneProfile evidence unavailable"}
+                reason=str(exc) if isinstance(exc,ValueError) and str(exc) in allowed else type(exc).__name__
+                __import__("logging").getLogger(__name__).warning("Vecs RuneProfile evidence withheld reason=%s",reason)
             return web.Response(status=503,headers=headers)
     app.router.add_get(PATH,serve,allow_head=False)
     if env.get("CP_VECS_PROFILE_PILOT_ENABLED")=="true":
