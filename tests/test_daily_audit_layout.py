@@ -67,7 +67,7 @@ class DailyAuditLayoutTests(unittest.TestCase):
         shown = daily_audit_display_embed(embed, guild, "2026-12-16")
         self.assertEqual(promotion_rank_label(guild, "GrandMaster CA"), EMOJIS["grandmaster"] + " Grandmaster CA")
         self.assertIn(EMOJIS["master"] + " Master CA", shown.fields[0].value)
-        self.assertTrue(shown.fields[1].value.endswith("December 17 (Tomorrow)"))
+        self.assertTrue(shown.fields[1].value.endswith("in 1d"))
         self.assertEqual(shown.fields[2].value, "- Former Member")
         self.assertEqual(daily_audit_display_embed(shown, guild, "2026-12-16").to_dict(), shown.to_dict())
         self.assertTrue(is_daily_audit_embed(shown, "2026-12-16", complete=True))
@@ -102,3 +102,17 @@ class DailyAuditLayoutTests(unittest.TestCase):
         guild.members.append(SimpleNamespace(id=999, display_name="MJ4"))
         ambiguous = daily_audit_display_embed(embed, guild, "2026-12-16")
         self.assertNotIn("https://discord.com/users/", ambiguous.fields[0].value)
+
+    def test_short_countdown_migrates_both_date_formats(self):
+        guild = SimpleNamespace(emojis=[], get_member=lambda _: None)
+        embed = discord.Embed(title="Daily Audit")
+        embed.add_field(name="Upcoming In-Game Promotions (3)", value=(
+            "- A: Squire → Duellist on December 17 (Tomorrow)\n"
+            "- B: Squire → Duellist on December 18, 2026 (2d)\n"
+            "- C: Squire → Duellist in 3d"), inline=False)
+        shown = daily_audit_display_embed(embed, guild, "2026-12-16")
+        self.assertEqual(shown.fields[0].value, (
+            "- A: Squire → Duellist in 1d\n"
+            "- B: Squire → Duellist in 2d\n"
+            "- C: Squire → Duellist in 3d"))
+        self.assertEqual(daily_audit_display_embed(shown, guild, "2026-12-16").to_dict(), shown.to_dict())
