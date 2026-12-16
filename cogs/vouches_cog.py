@@ -7,6 +7,10 @@ import re
 import sqlite3
 from contextlib import closing
 from trial_policy import REQUIRED_VOUCHES, RAID_GUIDANCE, PATHWAY_NAMES
+from trial_cp_notice import (add_trial_cp_notice,notice_enabled,REVIEW_TITLES,
+    PENDING_STATES,set_notice_status,notice_content_key)
+from novus_brand_palette import CHAMPAGNE
+from novus_artwork import ARTWORK_URLS
 
 import discord
 from novus_logging import check, notice
@@ -275,7 +279,7 @@ class VouchesCog(commands.Cog):
             destination=self.staff_channel(guild) if guild else None
             if not guild or guild.id!=GUILD_ID or destination is None or message.author.id!=self.bot.user.id or message.channel.id!=destination.id:
                 raise RuntimeError("Invalid staff review source")
-            if not message.embeds or message.embeds[0].title!="Trial Member Ready for Staff Review":
+            if not message.embeds or message.embeds[0].title not in REVIEW_TITLES:
                 raise RuntimeError("Review message mismatch")
             match=re.fullmatch(r"\*\*Trial Member:\*\* <@!?(\d+)>",message.embeds[0].description or "")
             if not match:raise RuntimeError("Review member mismatch")
@@ -284,6 +288,10 @@ class VouchesCog(commands.Cog):
             if not cog:raise RuntimeError("Application service unavailable")
             evidence=await cog.graduation_evidence(guild,member,fresh=True)
             if not app.graduation_ready(evidence):raise RuntimeError("Trial not eligible")
+            if notice_enabled():
+                probe=discord.Embed()
+                if await add_trial_cp_notice(probe,self.bot,guild,member,evidence["episode_id"])!="met":
+                    raise RuntimeError("Trial CP requirement not verified")
             footer=message.embeds[0].footer.text or ""
             expected=f"Novus Sync - Trial Review | {evidence['episode_id']} | {evidence['pathway']}"
             if footer!=expected and not (footer=="Novus Sync - Raid Trial" and evidence["pathway"]=="raidtrial"):
@@ -361,7 +369,7 @@ class VouchesCog(commands.Cog):
         if not channel:return
         try:
             async for msg in channel.history(limit=150):
-                if msg.author.id!=self.bot.user.id or not msg.embeds or msg.embeds[0].title!="Trial Member Ready for Staff Review":continue
+                if msg.author.id!=self.bot.user.id or not msg.embeds or msg.embeds[0].title not in REVIEW_TITLES:continue
                 match=re.fullmatch(r"\*\*Trial Member:\*\* <@!?(\d+)>",msg.embeds[0].description or "")
                 if not match:continue
                 member=guild.get_member(int(match[1]))
@@ -396,7 +404,7 @@ class VouchesCog(commands.Cog):
             footer=f"Novus Sync - Trial Review | {eid} | {path}"
             found=None
             async for msg in channel.history(limit=200):
-                if msg.author.id==self.bot.user.id and msg.embeds and msg.embeds[0].title=="Trial Member Ready for Staff Review" and msg.embeds[0].footer.text==footer and msg.embeds[0].description==f"**Trial Member:** {member.mention}":
+                if msg.author.id==self.bot.user.id and msg.embeds and msg.embeds[0].title in REVIEW_TITLES and msg.embeds[0].footer.text==footer and msg.embeds[0].description==f"**Trial Member:** {member.mention}":
                     found=msg
                     break
             if not found:
@@ -407,16 +415,67 @@ class VouchesCog(commands.Cog):
                 if not graduation_ready(current) or current["episode_id"]!=eid or current["pathway"]!=path:return
                 embed=discord.Embed(title="Trial Member Ready for Staff Review",description=f"**Trial Member:** {live.mention}",color=discord.Color.green(),timestamp=datetime.datetime.now(datetime.timezone.utc))
                 embed.add_field(name="Trial Member Graduation",value=current["summary"],inline=False)
-                embed.add_field(name="Application Status",value="Mentor/proof review and staff approval pending" if path=="rpp" else "KC requirement met • Staff approval pending",inline=False)
+                cp_status=await add_trial_cp_notice(embed,self.bot,guild,live,eid)
+                set_notice_status(embed,cp_status)
                 embed.set_footer(text=footer)
-                embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
-                roles=" ".join(f"<@&{rid}>" for rid in STAFF_ROLE_IDS)
-                found=await channel.send(content=roles,embed=embed,view=ReviewTicketView(self),allowed_mentions=discord.AllowedMentions(everyone=False,users=False,roles=[discord.Object(id=rid) for rid in STAFF_ROLE_IDS]))
+                found=await channel.send(embed=embed,view=ReviewTicketView(self) if cp_status not in PENDING_STATES else None,allowed_mentions=discord.AllowedMentions.none())
             confirmed=await channel.fetch_message(found.id)
             if confirmed.author.id!=self.bot.user.id or not confirmed.embeds or confirmed.embeds[0].footer.text!=footer:raise RuntimeError("Trial review notification readback mismatch")
             with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn,conn:
                 conn.execute("INSERT OR IGNORE INTO trial_pathway_review_alerts VALUES (?,?,?)",(eid,path,found.id))
             logger.info("Trial pathway review notification confirmed episode=%s pathway=%s message=%s",eid,path,found.id)
+
+    async def refresh_completion_notice(self,guild,member,evidence):
+        """Edit the same owned staff notice; never repost on CP changes."""
+        if not notice_enabled() or not evidence or evidence.get("graduation") is not True:
+            return
+        eid,path=evidence.get("episode_id"),evidence.get("pathway")
+        if type(eid) is not int or path not in ("kc","rpp","raidtrial"):
+            return
+        async with self._notify_lock:
+            channel=self.staff_channel(guild)
+            if channel is None or guild.id!=GUILD_ID:
+                return
+            if any(channel.permissions_for(role).view_channel for role in guild.roles if role.id not in STAFF_IDS and not role.is_bot_managed() and not role.permissions.administrator):
+                return
+            for target,ow in channel.overwrites.items():
+                if ow.view_channel is True and not isinstance(target,discord.Role) and (not isinstance(target,discord.Member) or not (target.bot or is_staff(target))):
+                    return
+            footer=f"Novus Sync - Trial Review | {eid} | {path}"
+            def owned(msg):
+                return (msg.author.id==self.bot.user.id and msg.embeds
+                    and msg.embeds[0].title in REVIEW_TITLES and msg.embeds[0].footer.text==footer
+                    and msg.embeds[0].description==f"**Trial Member:** {member.mention}")
+            with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn:
+                recorded=conn.execute("SELECT message_id FROM trial_pathway_review_alerts WHERE episode_id=? AND pathway=?",(eid,path)).fetchone()
+            if recorded:
+                try:
+                    msg=await channel.fetch_message(recorded[0])
+                except discord.NotFound:
+                    return
+                if not owned(msg):
+                    return
+            else:
+                msg=None
+                async for candidate in channel.history(limit=200):
+                    if owned(candidate):
+                        msg=candidate
+                        break
+                if msg is None:
+                    return
+                with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn,conn:
+                    conn.execute("INSERT OR IGNORE INTO trial_pathway_review_alerts VALUES (?,?,?)",(eid,path,msg.id))
+            embed=msg.embeds[0].copy()
+            cp_status=await add_trial_cp_notice(embed,self.bot,guild,member,eid)
+            set_notice_status(embed,cp_status)
+            existing_link=any(getattr(b,"url",None) for r in msg.components for b in r.children)
+            # Existing review tickets remain accessible; never replace their link.
+            has_button=any(getattr(b,"custom_id",None)=="novus:raidtrial:application:v1" for r in msg.components for b in r.children)
+            kwargs={}
+            if not existing_link and has_button!=(cp_status=="met"):
+                kwargs["view"]=ReviewTicketView(self) if cp_status=="met" else None
+            if notice_content_key(embed)!=notice_content_key(msg.embeds[0]) or kwargs or msg.content:
+                await msg.edit(content=None,embed=embed,allowed_mentions=discord.AllowedMentions.none(),**kwargs)
 
     async def notify_new_vouch(
         self, guild: discord.Guild, trial: discord.Member,
@@ -473,19 +532,15 @@ class VouchesCog(commands.Cog):
                 timestamp=datetime.datetime.now(datetime.timezone.utc),
             )
             embed.add_field(name="Vouch Progress", value=f"{check()} **{len(rows)}/{REQUIRED_VOUCHES}** unique vouches", inline=False)
-            embed.add_field(name="Application Status", value="Vouch requirement met • Staff approval pending", inline=False)
+            cp_status=await add_trial_cp_notice(embed,self.bot,guild,trial,window[0])
+            set_notice_status(embed,cp_status)
             embed.set_footer(text=f"Novus Sync - Trial Review | {window[0]} | raidtrial")
-            embed.set_thumbnail(url=(guild.icon or self.bot.user.display_avatar).url)
             add_vouch_feedback(embed, rows, limit=3)
-            roles = " ".join(f"<@&{role_id}>" for role_id in STAFF_ROLE_IDS)
             try:
-                await channel.send(
-                    content=roles,
+                sent=await channel.send(
                     embed=embed,
-                    view=ReviewTicketView(self),
-                    allowed_mentions=discord.AllowedMentions(
-                        everyone=False, users=False, roles=True
-                    ),
+                    view=ReviewTicketView(self) if cp_status not in PENDING_STATES else None,
+                    allowed_mentions=discord.AllowedMentions.none(),
                 )
             except discord.HTTPException:
                 logger.exception(
@@ -494,6 +549,8 @@ class VouchesCog(commands.Cog):
                 )
                 return "send_failed"
 
+            with closing(sqlite3.connect(DB_FILE,timeout=15)) as conn,conn:
+                conn.execute("INSERT OR IGNORE INTO trial_pathway_review_alerts VALUES (?,?,?)",(window[0],"raidtrial",sent.id))
             mark_notified(guild.id, trial.id, window)
             return "notified"
 

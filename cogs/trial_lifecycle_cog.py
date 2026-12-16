@@ -290,6 +290,12 @@ class TrialLifecycleCog(commands.Cog):
             advice="Ask staff to review your options if you need more time."
         card=trial_notice_embed(kind,pathway,deadline,instruction,ready,
             logo=novus_icon_url(guild),marker=marker)
+        from trial_cp_notice import add_trial_cp_notice,notice_enabled,PENDING_STATES
+        if notice_enabled():
+            current=episode(member.id)
+            state=await add_trial_cp_notice(card,self.bot,guild,member,current["episode_id"] if current else None)
+            if state in PENDING_STATES:
+                advice="Complete the remaining verified Clan Points requirement before graduation; contact staff if you need more time."
         card.add_field(name="Recommendation",value=advice,inline=False)
         card.add_field(name="Need more time or a different pathway?",value="Use the button below to request an extension or discuss switching pathways with staff.",inline=False)
         return card
@@ -895,6 +901,8 @@ class TrialLifecycleCog(commands.Cog):
                     card=trial_notice_embed("midpoint",pathway,deadline,instruction,
                         logo=novus_icon_url(guild),
                         marker=f"{FOOTER} • midpoint {eid}")
+                    from trial_cp_notice import add_trial_cp_notice
+                    await add_trial_cp_notice(card,self.bot,guild,live,eid)
                     status=await self.dm(live,f"Novus Trial Midpoint {eid}",application=True,embed=card,
                         since=start)
             if status:

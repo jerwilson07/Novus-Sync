@@ -956,6 +956,12 @@ class TrialKCEligibilityCog(commands.Cog):
                     if any(k==RPP_REVIEW_KEY for k,_ in new):
                         title="Novus RPP | Ready for Staff Review"
                     embed=discord.Embed(title=title,description=f"{live.mention} • **{len(completed)}/{progress['ca_total']} required CAs**\n\n"+"\n".join(lines),color=discord.Color.green())
+                    if any(k==RPP_REVIEW_KEY for k,_ in new):
+                        from trial_cp_notice import add_trial_cp_notice,set_notice_status,PENDING_STATES
+                        cp_status=await add_trial_cp_notice(embed,self.bot,guild,live,eid,include_lifetime=False)
+                        set_notice_status(embed,cp_status,prefix="Novus RPP")
+                        if cp_status in PENDING_STATES:
+                            embed.description=embed.description.replace("All automated benchmarks met. Staff review is required.","All automated benchmarks met. Complete the remaining CP requirement.")
                     embed.set_footer(text=prefix+",".join(k for k,_ in new))
                     msg=await hub.send(content=live.mention,embed=embed,allowed_mentions=discord.AllowedMentions(users=[live],roles=False,everyone=False,replied_user=False))
                     with closing(db()) as conn,conn:
@@ -1085,12 +1091,44 @@ class TrialKCEligibilityCog(commands.Cog):
                 if member.bot or not is_trial(member):continue
                 try:
                     row=episode(member.id)
-                    if not row or await self.pathway(guild,member,row) not in ("kc","rpp"):continue
+                    if not row:continue
+                    pathway=await self.pathway(guild,member,row)
+                    from trial_cp_notice import notice_enabled
+                    if pathway not in ("kc","rpp") and not (notice_enabled() and pathway=="raidtrial"):continue
                     evidence=await app.graduation_evidence(guild,member)
-                    await vouches.notify_pathway_ready(guild,member,evidence)
+                    if pathway in ("kc","rpp"):
+                        await vouches.notify_pathway_ready(guild,member,evidence)
+                    if notice_enabled():
+                        await vouches.refresh_completion_notice(guild,member,evidence)
+                        if pathway=="rpp" and evidence and evidence.get("graduation") is True:
+                            await self.refresh_rpp_cp_notice(guild,channel,member,row["episode_id"])
                 except Exception:
                     logger.exception("Trial pathway completion review check failed member=%s",member.id)
         await self.revise_staff_schedule(guild)
+
+    async def refresh_rpp_cp_notice(self,guild,hub,member,eid):
+        from trial_cp_notice import add_trial_cp_notice,set_notice_status,PENDING_STATES,notice_content_key
+        with closing(db()) as conn:
+            row=conn.execute("SELECT message_id FROM trial_rpp_notices WHERE episode_id=? AND event_key=?",(eid,RPP_REVIEW_KEY)).fetchone()
+        if not row:
+            return
+        try:
+            message=await hub.fetch_message(row[0])
+        except discord.NotFound:
+            return
+        if message.author.id!=self.bot.user.id or not message.embeds:
+            return
+        old=message.embeds[0]
+        if old.title not in ("Novus RPP | Ready for Staff Review","Novus RPP | Pathway Requirements Met") or not (old.description or "").startswith(member.mention+" •"):
+            return
+        embed=old.copy()
+        state=await add_trial_cp_notice(embed,self.bot,guild,member,eid,include_lifetime=False)
+        set_notice_status(embed,state,prefix="Novus RPP")
+        pending="All automated benchmarks met. Complete the remaining CP requirement."
+        ready="All automated benchmarks met. Staff review is required."
+        embed.description=embed.description.replace(ready,pending) if state in PENDING_STATES else embed.description.replace(pending,ready)
+        if notice_content_key(embed)!=notice_content_key(old):
+            await message.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
 
     async def revise_staff_schedule(self,guild):
         """Update the verified November 26 staff recap once, without pinging."""

@@ -84,6 +84,16 @@ def initialize():
         conn.execute("CREATE TABLE IF NOT EXISTS application_kc_reports (channel_id INTEGER PRIMARY KEY, applicant_id INTEGER, rsn TEXT NOT NULL, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_private_eligibility (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, embed_json TEXT NOT NULL, PRIMARY KEY(channel_id,report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_gear_reviews (channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL, verified_at TEXT NOT NULL, PRIMARY KEY(channel_id, message_id))")
+        conn.execute("""CREATE TABLE IF NOT EXISTS application_approval_journal (
+            channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL,
+            applicant_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL,
+            pathway TEXT NOT NULL, trial_episode_id INTEGER, rsn TEXT NOT NULL,
+            created_at TEXT NOT NULL, PRIMARY KEY(channel_id,report_id))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS application_approval_authorizations (
+            channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL,
+            required_roles TEXT NOT NULL, forbidden_roles TEXT NOT NULL,
+            already_member INTEGER NOT NULL, authorized_at TEXT NOT NULL,
+            PRIMARY KEY(channel_id,report_id))""")
         conn.execute("CREATE TABLE IF NOT EXISTS application_final_approvals (channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL, pathway TEXT NOT NULL, approved_at TEXT NOT NULL, PRIMARY KEY(channel_id, message_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_trial_offers (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, applicant_id INTEGER NOT NULL, staff_id INTEGER NOT NULL, pathway TEXT NOT NULL, requested_at TEXT NOT NULL, episode_id INTEGER, notice_id INTEGER, PRIMARY KEY(channel_id,report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_trial_approval_notices (episode_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL)")
@@ -510,6 +520,48 @@ def final_approval(channel_id, message_id):
     with closing(db()) as conn:
         return conn.execute("SELECT reviewer_id, pathway FROM application_final_approvals WHERE channel_id=? AND message_id=?", (channel_id, message_id)).fetchone()
 
+def record_approval_intent(channel_id, report_id, applicant_id, reviewer_id, pathway, trial_episode_id, rsn,
+                          required_roles, forbidden_roles, already_member):
+    """Called only after the fresh identity, role, pathway and CP authorization checks."""
+    now=datetime.datetime.now(datetime.timezone.utc).isoformat()
+    required=json.dumps(sorted(required_roles))
+    forbidden=json.dumps(sorted(forbidden_roles))
+    with closing(db()) as conn, conn:
+        conn.execute("INSERT OR IGNORE INTO application_approval_journal VALUES (?,?,?,?,?,?,?,?)",
+                     (channel_id,report_id,applicant_id,reviewer_id,pathway,trial_episode_id,rsn,now))
+        saved=conn.execute("SELECT applicant_id,reviewer_id,pathway,trial_episode_id,rsn FROM application_approval_journal WHERE channel_id=? AND report_id=?",
+                           (channel_id,report_id)).fetchone()
+        if saved != (applicant_id,reviewer_id,pathway,trial_episode_id,rsn):
+            raise ValueError("Existing approval intent differs; staff reconciliation required.")
+        existing=conn.execute("SELECT required_roles,forbidden_roles,already_member FROM application_approval_authorizations WHERE channel_id=? AND report_id=?",
+                              (channel_id,report_id)).fetchone()
+        if existing and existing != (required,forbidden,int(already_member)):
+            raise ValueError("Existing authorized role transition differs; staff reconciliation required.")
+        conn.execute("INSERT OR IGNORE INTO application_approval_authorizations VALUES (?,?,?,?,?,?)",
+                     (channel_id,report_id,required,forbidden,int(already_member),now))
+
+
+def pending_authorized_approvals():
+    with closing(db()) as conn:
+        return conn.execute("""SELECT j.channel_id,j.report_id,j.applicant_id,j.reviewer_id,j.pathway,
+            j.trial_episode_id,j.rsn,a.required_roles,a.forbidden_roles,a.already_member,a.authorized_at
+            FROM application_approval_journal j JOIN application_approval_authorizations a
+            ON j.channel_id=a.channel_id AND j.report_id=a.report_id""").fetchall()
+
+
+def authorized_roles_confirmed(raw_required,raw_forbidden,role_ids,authorized_at,now):
+    """An old or incomplete authorization must never silently finalize a ticket."""
+    try:
+        required=set(json.loads(raw_required))
+        forbidden=set(json.loads(raw_forbidden))
+        elapsed=now-datetime.datetime.fromisoformat(authorized_at)
+        return (datetime.timedelta(0)<=elapsed<=datetime.timedelta(hours=24)
+                and bool(required) and bool(forbidden) and not required & forbidden
+                and required<=role_ids and not forbidden & role_ids)
+    except (TypeError,ValueError):
+        return False
+
+
 def save_final_approval(channel_id, message_id, reviewer_id, pathway, *, trial_episode_id=None, applicant_id=None):
     with closing(db()) as conn, conn:
         conn.execute("INSERT INTO application_final_approvals VALUES (?, ?, ?, ?, ?)", (channel_id, message_id, reviewer_id, pathway, datetime.datetime.now(datetime.timezone.utc).isoformat()))
@@ -517,6 +569,14 @@ def save_final_approval(channel_id, message_id, reviewer_id, pathway, *, trial_e
         if trial_episode_id is not None and applicant_id is not None:
             conn.execute("INSERT OR IGNORE INTO application_trial_graduations VALUES (?, ?, ?, ?, ?, ?)",
                          (trial_episode_id, applicant_id, channel_id, message_id, pathway, datetime.datetime.now(datetime.timezone.utc).isoformat()))
+        if trial_episode_id is not None and applicant_id is not None:
+            conn.execute("INSERT OR IGNORE INTO trial_graduation_hub_delivery (episode_id,applicant_id,approved_at) VALUES (?,?,?)",
+                         (trial_episode_id,applicant_id,datetime.datetime.now(datetime.timezone.utc).isoformat()))
+        # Clear the intent only in the same transaction as final approval and delivery.
+        conn.execute("DELETE FROM application_approval_authorizations WHERE channel_id=? AND report_id=?",
+                     (channel_id,message_id))
+        conn.execute("DELETE FROM application_approval_journal WHERE channel_id=? AND report_id=?",
+                     (channel_id,message_id))
 
 def pending_deliveries():
     with closing(db()) as conn:
@@ -550,19 +610,21 @@ WELCOME_TEXT = """## Welcome to Novus!
 See you on 346!"""
 
 
-def full_member_welcome(guild,applicant_id,*,test=False):
+def full_member_welcome(guild,applicant_id,*,test=False,rank="Squire"):
     prefix="**Staff test - welcome preview (no roles changed)**" if test else f"<@{applicant_id}>"
     return (f"{prefix}\n\n{check()} **Full Membership Granted**\n\n"
-            "**Rank:** Squire\n\n"+welcome_text(guild))
+            f"**Rank:** {rank}\n\n"+welcome_text(guild))
 
 
-def graduation_welcome(applicant_id,pathway):
+def graduation_welcome(applicant_id,pathway,*,rank="Squire"):
     completed="your Raid Trial" if pathway=="raidtrial" else "your trial membership requirements"
     message=("You've been approved for full Novus membership." if pathway=="manual_trial"
              else f"You've successfully completed {completed} and are now a full Novus member.")
+    # Do not claim Duellist or CP retention before the separate ranking launch
+    # transaction has actually verified those outcomes.
     return (f"## Congratulations, <@{applicant_id}>!\n\n"
             f"{message}\n\n"
-            "**Membership granted:** Squire\n\n"
+            f"**Membership granted:** {rank}\n\n"
             "Welcome officially to Novus. See you on 346!")
 
 def approval_welcome_embed(body, applicant_id, *, test=False):
@@ -581,8 +643,9 @@ def approval_welcome_embed(body, applicant_id, *, test=False):
         description = description.removesuffix("\n\nSee you on 346!").rstrip()
     else:
         description = description.replace("See you on 346!", "See you on `346`!")
-    description = description.replace("**Membership granted:** Squire", "**Rank:** Squire")
-    description = description.replace("**Rank:** Squire", f"**Rank:** {EMOJIS['squire']} Squire")
+    for rank in ("Squire", "Duellist"):
+        description = description.replace(f"**Membership granted:** {rank}", f"**Rank:** {rank}")
+        description = description.replace(f"**Rank:** {rank}", f"**Rank:** {EMOJIS[rank.lower()]} {rank}")
     if description.startswith("## Trial Membership Granted"):
         description = description.replace("\n\nTrack your progress", "\n\n### Next Steps\nTrack your progress", 1)
     return content, discord.Embed(description=description, color=CHAMPAGNE)
@@ -904,7 +967,12 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
     if not test and graduation_ready(trial):
         embed=discord.Embed(title=REPORT_TITLE,description=f"**Applicant:** <@{applicant_id}>\n**Current role:** Trial Member",color=discord.Color.green())
         embed.add_field(name="Trial Member Graduation",value=trial["summary"],inline=False)
-        embed.add_field(name="Application Status",value="▫️ Staff approval pending",inline=False)
+        from trial_cp_notice import PENDING_STATES,completion_status
+        state=trial.get("cp_state")
+        if trial.get("cp_display"):
+            embed.add_field(name="Clan Points",value=trial["cp_display"],inline=False)
+        embed.add_field(name="Application Status",value=completion_status(state) if state is not None else "▫️ Staff approval pending",inline=False)
+        embed.color=discord.Color(CHAMPAGNE)
         if logo_url:embed.set_thumbnail(url=logo_url)
         return active_trial_card(embed, trial)
     has_payload = bool(payload)
@@ -1776,6 +1844,12 @@ class ApplicationCog(commands.Cog):
             if trial is None:
                 return {"count":None,"legacy":True,"pathway":None,"graduation":False}
             trial["graduation"]=trial["graduation"] and private_graduation_channel(channel,member)
+            from trial_cp_notice import add_trial_cp_notice,notice_enabled
+            if trial["graduation"] and notice_enabled():
+                probe=discord.Embed()
+                trial["cp_state"]=await add_trial_cp_notice(probe,self.bot,channel.guild,member,trial.get("episode_id"))
+                if probe.fields:
+                    trial["cp_display"]=probe.fields[0].value
             return trial
         except Exception:
             logger.exception("Trial eligibility lookup failed applicant=%s",applicant_id)
@@ -3058,6 +3132,36 @@ class ApplicationCog(commands.Cog):
         await self.clean_submitted_ticket(channel,report_id)
         await self.ensure_trial_welcome(channel,report_id)
 
+    async def confirm_approval(self, interaction, *, report_id=None):
+        if not await self.native_production_approval_allowed(interaction.channel,interaction.user,report_id):
+            return await notice(interaction,False,"Native membership approval is not authorized for this ticket.",ephemeral=True)
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user):
+            await notice(interaction, False, "Only staff may approve applications.", ephemeral=True)
+            return
+        row = get_report(channel.id)
+        if not row or not interaction.message or row[2] != (report_id or interaction.message.id):
+            await notice(interaction, False, "This report is no longer active.", ephemeral=True)
+            return
+        trial=await self.trial_context(channel,row[0])
+        from trial_cp_notice import notice_enabled
+        if trial and notice_enabled() and trial.get("cp_state")!="met":
+            return await notice(interaction,False,"Verified trial-earned CP requirement is still pending.",ephemeral=True)
+        graduating=trial.get("approval_pathway") if graduation_ready(trial) else False
+        if not graduating and not form_submission(channel.id, row[2]):
+            await notice(interaction, False, "The applicant must complete the application form before approval.", ephemeral=True)
+            return
+        if final_approval(channel.id, row[2]) or (not graduating and not gear_reviewer(channel.id, row[2])):
+            await notice(interaction, False, "Application already approved or gear review still pending.", ephemeral=True)
+            return
+        if row[0] == interaction.user.id:
+            await notice(interaction, False, "Another staff member must approve your application.", ephemeral=True)
+            return
+        await notice(interaction, False, 
+            "Select the completed membership pathway to confirm final approval. Selecting a pathway grants Member access and posts the welcome message." + ("\n**Test ticket: no roles will change.**" if channel.id == TEST_CHANNEL else ""),
+            view=ApprovalChoice(self, interaction.user.id, row[2], interaction, graduation=graduating), ephemeral=True,
+        )
+
     async def approve_from_command(self, interaction, member):
         """Link a manual full-member /approve to the selected applicant's ticket.
         Do not claim a completed KC/CA/vouch pathway without evidence.
@@ -3108,32 +3212,47 @@ class ApplicationCog(commands.Cog):
             logger.info("Slash approval linked to application channel=%s report=%s member=%s already=%s",channel.id,row[2],member.id,already)
             return confirmed,already,logged,delivery
 
-    async def confirm_approval(self, interaction, *, report_id=None):
-        if not await self.native_production_approval_allowed(interaction.channel,interaction.user,report_id):
-            return await notice(interaction,False,"Native membership approval is not authorized for this ticket.",ephemeral=True)
-        channel = interaction.channel
-        if not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD or channel.category_id != CATEGORY or not is_staff(interaction.user):
-            await notice(interaction, False, "Only staff may approve applications.", ephemeral=True)
+    async def capture_recruitment_candidate(self,channel,report_id,applicant_id,reviewer_id):
+        """Optional observation only. Failure must never block membership approval."""
+        from ranking_recruitment import explicit_referrer,eligible_recruiter,record_candidate
+        if (channel.guild.id!=GUILD or channel.id==TEST_CHANNEL
+                or channel.permissions_for(channel.guild.default_role).view_channel):
             return
-        row = get_report(channel.id)
-        if not row or not interaction.message or row[2] != (report_id or interaction.message.id):
-            await notice(interaction, False, "This report is no longer active.", ephemeral=True)
+        submitted=form_submission(channel.id,report_id)
+        if not submitted or submitted[0]!=applicant_id:
             return
-        trial=await self.trial_context(channel,row[0])
-        graduating=trial.get("approval_pathway") if graduation_ready(trial) else False
-        if not graduating and not form_submission(channel.id, row[2]):
-            await notice(interaction, False, "The applicant must complete the application form before approval.", ephemeral=True)
+        message=await channel.fetch_message(submitted[1])
+        if message.author.id!=self.bot.user.id or message.webhook_id:
             return
-        if final_approval(channel.id, row[2]) or (not graduating and not gear_reviewer(channel.id, row[2])):
-            await notice(interaction, False, "Application already approved or gear review still pending.", ephemeral=True)
+        details=[e for e in message.embeds if e.title in DETAILS_TITLES]
+        if len(details)!=1:
             return
-        if row[0] == interaction.user.id:
-            await notice(interaction, False, "Another staff member must approve your application.", ephemeral=True)
+        fields=[f.value for f in details[0].fields if f.name=="How They Found Us"]
+        if len(fields)!=1:
             return
-        await notice(interaction, False, 
-            "Select the completed membership pathway to confirm final approval. Selecting a pathway grants Member access and posts the welcome message." + ("\n**Test ticket: no roles will change.**" if channel.id == TEST_CHANNEL else ""),
-            view=ApprovalChoice(self, interaction.user.id, row[2], interaction, graduation=graduating), ephemeral=True,
-        )
+        recruiter_id=explicit_referrer(fields[0])
+        if not recruiter_id or recruiter_id==applicant_id:
+            return
+        applicant,recruiter=await asyncio.gather(channel.guild.fetch_member(applicant_id),channel.guild.fetch_member(recruiter_id))
+        if not eligible_recruiter(applicant) or not eligible_recruiter(recruiter):
+            return
+        with closing(db()) as conn,conn:
+            approval=conn.execute("SELECT reviewer_id,approved_at FROM application_final_approvals WHERE channel_id=? AND message_id=?",(channel.id,report_id)).fetchone()
+            if not approval or approval[0]!=reviewer_id:
+                return
+            def primary(did):
+                rows=conn.execute("SELECT wom_id FROM links WHERE guild_id=? AND discord_id=?",(GUILD,did)).fetchall()
+                if len(rows)!=1 or type(rows[0][0]) is not int or rows[0][0]<=0:
+                    return None
+                wid=rows[0][0]
+                owners=conn.execute("SELECT discord_id FROM links WHERE guild_id=? AND wom_id=? UNION ALL SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?",(GUILD,wid,GUILD,wid)).fetchall()
+                return wid if owners==[(did,)] else None
+            aw,rw=primary(applicant_id),primary(recruiter_id)
+            if aw is None or rw is None:
+                return
+            record_candidate(conn,applicant_id=applicant_id,recruiter_id=recruiter_id,
+                channel_id=channel.id,report_id=report_id,response_id=submitted[1],reviewer_id=reviewer_id,
+                approved_at=approval[1],applicant_wom_id=aw,recruiter_wom_id=rw)
 
     async def complete_approval(self, interaction, message_id, pathway):
         if not await self.native_production_approval_allowed(interaction.channel,interaction.user,message_id):
@@ -3147,6 +3266,9 @@ class ApplicationCog(commands.Cog):
         async with lock:
             row = get_report(channel.id)
             trial=await self.trial_context(await self.bot.fetch_channel(channel.id),row[0],fresh=True) if row else None
+            from trial_cp_notice import notice_enabled
+            if trial and notice_enabled() and trial.get("cp_state")!="met":
+                return await notice(interaction,False,"Verified trial-earned CP requirement is still pending.",ephemeral=True)
             graduating=bool(graduation_ready(trial) and trial.get("approval_pathway")==pathway)
             if not row or row[2] != message_id or final_approval(channel.id, message_id) or (not graduating and (not form_submission(channel.id, message_id) or not gear_reviewer(channel.id, message_id))):
                 await notice(interaction, True, "Approval is no longer available. Check gear verification and application status.", ephemeral=True)
@@ -3212,9 +3334,21 @@ class ApplicationCog(commands.Cog):
                                 trial_episode_id = current[0] if current else None
                     if not await self.native_production_approval_allowed(channel,interaction.user,message_id):
                         raise ValueError("Native membership approval authorization changed.")
-                    member, already, logged = await verify.approve_member(channel.guild, interaction.user, member, pathway=PATHWAYS[pathway])
+                    def authorize_transition(episode, required, forbidden, already):
+                        if episode != trial_episode_id:
+                            raise ValueError("Trial episode changed during approval; refresh and retry.")
+                        record_approval_intent(channel.id,message_id,applicant_id,interaction.user.id,
+                                               pathway,episode,sanitize_rsn(rsn).casefold(),required,forbidden,already)
+                    member, already, logged = await verify.approve_member(
+                        channel.guild, interaction.user, member, pathway=PATHWAYS[pathway],
+                        pathway_verified=graduating, authorize_transition=authorize_transition)
                 save_final_approval(channel.id, message_id, interaction.user.id, pathway,
                                     trial_episode_id=trial_episode_id, applicant_id=applicant_id)
+                if not test and not already and os.getenv("CP_RECRUITMENT_OBSERVATION_ENABLED")=="true":
+                    try:
+                        await asyncio.wait_for(self.capture_recruitment_candidate(channel,message_id,applicant_id,interaction.user.id),timeout=8)
+                    except Exception:
+                        logger.warning("Recruitment claim capture unavailable; existing membership approval retained")
                 try:
                     await self.finish_approved_application(channel, message_id)
                     welcome_status = "Welcome message posted."
@@ -3345,7 +3479,15 @@ class ApplicationCog(commands.Cog):
             if candidate.author.id == self.bot.user.id and candidate.reference and candidate.reference.message_id == report_id and ("## Welcome to Novus!" in approval_welcome_body(candidate) or "## Full Membership Granted" in approval_welcome_body(candidate) or (graduating and (candidate.content.startswith(f"## Congratulations, <@{applicant_id}>!") or (candidate.content==f"<@{applicant_id}>" and "## Congratulations!" in approval_welcome_body(candidate))))):
                 mark_welcome_delivered(channel.id, report_id, candidate.id)
                 return
-        body=graduation_welcome(applicant_id,pathway) if graduating else full_member_welcome(channel.guild,applicant_id,test=test)
+        rank = "Squire"
+        if os.getenv("CP_MEMBERSHIP_APPROVAL_ENABLED") == "true":
+            if test:
+                rank = "Duellist"
+            else:
+                confirmed = await channel.guild.fetch_member(applicant_id)
+                if "duellist" in canonical_role_names(confirmed):
+                    rank = "Duellist"
+        body=graduation_welcome(applicant_id,pathway,rank=rank) if graduating else full_member_welcome(channel.guild,applicant_id,test=test,rank=rank)
         content, card = approval_welcome_embed(body, applicant_id, test=test)
         welcome = await channel.send(content, embed=card, reference=report.to_reference(fail_if_not_exists=False), mention_author=False, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
         mark_welcome_delivered(channel.id, report_id, welcome.id)
@@ -3652,6 +3794,45 @@ class ApplicationCog(commands.Cog):
             self.at_attin_welcome_done=True
             logger.info("At-Attin welcome verified channel=%s message=%s",cid,confirmed.id)
 
+    async def reconcile_authorized_approvals(self,guild):
+        if os.getenv("CP_MEMBERSHIP_APPROVAL_ENABLED")!="true":
+            return
+        for cid,rid,did,reviewer,pathway,episode,rsn,required,forbidden,already,stamp in pending_authorized_approvals():
+            if cid==TEST_CHANNEL or pathway not in ("standard","alternative","rpp","raidtrial"):
+                continue
+            try:
+                async with self.locks.setdefault(cid,asyncio.Lock()):
+                    row=get_report(cid)
+                    if not row or row[0]!=did or row[2]!=rid or sanitize_rsn(row[1]).casefold()!=rsn or final_approval(cid,rid):
+                        continue
+                    channel=await self.bot.fetch_channel(cid)
+                    if (not isinstance(channel,discord.TextChannel) or channel.guild.id!=guild.id
+                            or channel.category_id!=CATEGORY or channel.permissions_for(guild.default_role).view_channel):
+                        continue
+                    message=await channel.fetch_message(rid)
+                    if message.author.id!=self.bot.user.id or not message.embeds or message.embeds[0].title not in REPORT_TITLES:
+                        continue
+                    actor=await guild.fetch_member(reviewer)
+                    if actor.bot or reviewer==did or not is_staff(actor) or not await self.native_production_approval_allowed(channel,actor,rid):
+                        continue
+                    current_id,current_rsn=await self.resolve_applicant(channel,allow_auto_verify=False)
+                    if current_id!=did or not current_rsn or sanitize_rsn(current_rsn).casefold()!=rsn:
+                        continue
+                    member=await guild.fetch_member(did)
+                    if member.bot or not authorized_roles_confirmed(required,forbidden,{r.id for r in member.roles},stamp,
+                                                                      datetime.datetime.now(datetime.timezone.utc)):
+                        continue
+                    save_final_approval(cid,rid,reviewer,pathway,trial_episode_id=episode,applicant_id=did)
+                    logger.info("Recovered authorized membership approval channel=%s report=%s",cid,rid)
+                    if not already and os.getenv("CP_RECRUITMENT_OBSERVATION_ENABLED")=="true":
+                        try:
+                            await asyncio.wait_for(self.capture_recruitment_candidate(channel,rid,did,reviewer),timeout=8)
+                        except Exception:
+                            logger.warning("Recovered approval recruitment observation unavailable")
+                    # Final welcome delivery already has a durable retry queue.
+            except Exception:
+                logger.exception("Authorized approval reconciliation withheld channel=%s report=%s",cid,rid)
+
     @tasks.loop(minutes=5)
     async def recovery_loop(self):
         # Backfill the explicit existing review ticket before other recovery work.
@@ -3663,6 +3844,7 @@ class ApplicationCog(commands.Cog):
                 logger.exception("At-Attin welcome backfill failed")
             if not self.trial_grant_copy_checked:
                 await self.revise_trial_grant_copy(guild)
+            await self.reconcile_authorized_approvals(guild)
             await self.recover_corrected_applications(guild)
             # Migrate existing ticket cards in place before other recovery work.
             with closing(db()) as conn:
