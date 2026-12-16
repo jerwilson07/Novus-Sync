@@ -73,6 +73,8 @@ class ApplicationApprovalEmbedTests(unittest.TestCase):
         self.assertIn("200+ KC", text)
         self.assertIn("100+ KC", text)
         self.assertNotIn("total raid", text)
+        options = text.split("\n\n", 1)[1]
+        self.assertNotIn("\n\n•", options)
         self.assertEqual(APPLICATION_OPTIONS["standard"], "200+ KC")
 
     def test_final_staff_card_uses_saved_approval_and_no_actions(self):
@@ -111,13 +113,46 @@ class ApplicationBrandingTests(unittest.TestCase):
             with self.subTest(topic=topic):
                 channel = SimpleNamespace(topic=topic, guild=guild)
                 card = ApplicationCog.applicant_card(cog, channel, source, submitted=True)
-                self.assertEqual(card.thumbnail.url, guild.icon.url)
+                self.assertEqual(card.thumbnail.url, ARTWORK_URLS["icon"] if ApplicationCog.uses_native_ticket_marker(channel) else guild.icon.url)
                 self.assertEqual(len(card.description.splitlines()), 2)
                 self.assertNotIn("\n\n", card.description)
                 self.assertIn("Ready for review", card.description)
                 self.assertFalse(card.fields)
                 approved = ApplicationCog.applicant_card(cog, channel, source, approved=True)
                 self.assertIn("Application approved", approved.fields[0].value)
-                self.assertEqual(approved.thumbnail.url, guild.icon.url)
+                self.assertEqual(approved.thumbnail.url, ARTWORK_URLS["icon"] if ApplicationCog.uses_native_ticket_marker(channel) else guild.icon.url)
         self.assertEqual(novus_icon_url(SimpleNamespace(icon=None)), ARTWORK_URLS["icon"])
         self.assertEqual(novus_icon_url(None), ARTWORK_URLS["icon"])
+
+    def test_pending_native_card_uses_permanent_logo_and_new_title(self):
+        import discord
+        from cogs.application_cog import ApplicationCog, public_report
+        from novus_artwork import ARTWORK_URLS
+        cog = SimpleNamespace(uses_native_ticket_marker=ApplicationCog.uses_native_ticket_marker)
+        guild = SimpleNamespace(icon=SimpleNamespace(url="https://example.com/seasonal.png"), emojis=[])
+        channel = SimpleNamespace(topic="novus-native-ticket:application", guild=guild)
+        source = discord.Embed(description="**Applicant:** <@123>")
+        card = ApplicationCog.applicant_card(cog, channel, source)
+        self.assertEqual(card.title, "NOVUS | Membership Application")
+        self.assertEqual(card.thumbnail.url, ARTWORK_URLS["icon"])
+        self.assertTrue(card.image.url.endswith("/reqs.png"))
+        self.assertEqual(card.color.value, 0xD2AA7A)
+        self.assertIn("Complete Application", card.description)
+        self.assertTrue(public_report(card))
+        self.assertTrue(public_report(discord.Embed(title="✦ Novus Application")))
+
+    def test_only_exact_intro_with_live_archive_button_is_redundant(self):
+        import discord
+        from cogs.application_cog import redundant_native_application_intro
+        button = SimpleNamespace(custom_id="novus:ticket:v1:archive", disabled=False)
+        card = discord.Embed(title="NOVUS | 📝 Membership Application",
+                             description="Complete your application below for staff review.")
+        message = SimpleNamespace(author=SimpleNamespace(id=123), webhook_id=None,
+                                  attachments=[], embeds=[card], components=[SimpleNamespace(children=[button])])
+        self.assertTrue(redundant_native_application_intro(message, 123))
+        self.assertFalse(redundant_native_application_intro(message, 456))
+        button.disabled = True
+        self.assertFalse(redundant_native_application_intro(message, 123))
+        button.disabled = False
+        card.add_field(name="Evidence", value="Keep", inline=False)
+        self.assertFalse(redundant_native_application_intro(message, 123))

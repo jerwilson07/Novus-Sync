@@ -25,7 +25,7 @@ from native_ticket_policy import native_ticket_marker, CYAN, MEMBERSHIP_COMPLETE
 from novus_emojis import EMOJIS
 from novus_brand_palette import CHAMPAGNE
 from trial_ticket_topic import trial_ticket_identity
-from novus_artwork import novus_icon_url
+from novus_artwork import ARTWORK_URLS, novus_icon_url
 from novus_channels import TRANSCRIPT_CHANNEL, WELCOME_CHANNELS, AREA51_CHANNEL
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
@@ -44,9 +44,10 @@ TRIAL_REFERENCE = (
     ("Phosani's Nightmare", "phosanis_nightmare"),
 )
 REPORT_TITLE = "✦ Novus Applicant Eligibility"
-PUBLIC_REPORT_TITLE = "✦ Novus Application"
+PUBLIC_REPORT_TITLE = "NOVUS | Membership Application"
+LEGACY_PUBLIC_REPORT_TITLE = "✦ Novus Application"
 PUBLIC_REPORT_FOOTER = "Novus Sync - Application Status"
-REPORT_TITLES = (REPORT_TITLE, "Novus Applicant Eligibility", PUBLIC_REPORT_TITLE)
+REPORT_TITLES = (REPORT_TITLE, "Novus Applicant Eligibility", PUBLIC_REPORT_TITLE, LEGACY_PUBLIC_REPORT_TITLE)
 DETAILS_TITLE = "✦ Novus Application Details"
 DETAILS_TITLES = (DETAILS_TITLE, "Novus Application Details")
 
@@ -221,7 +222,7 @@ def public_status_key(embed):
 
 
 def public_report(embed):
-    return embed.title == PUBLIC_REPORT_TITLE or (embed.footer.text or "") == PUBLIC_REPORT_FOOTER
+    return embed.title in (PUBLIC_REPORT_TITLE, LEGACY_PUBLIC_REPORT_TITLE) or (embed.footer.text or "") == PUBLIC_REPORT_FOOTER
 
 def store_private_eligibility(channel_id, report_id, embed):
     if public_report(embed):
@@ -239,7 +240,9 @@ def private_eligibility(message):
     return message.embeds[0].copy()
 
 def application_membership_requirements(guild):
-    return format_membership_requirements(guild).replace("200+ total raid KC", "200+ KC").replace("100+ total raid KC", "100+ KC") + "\n\u200b"
+    copy = format_membership_requirements(guild).replace("200+ total raid KC", "200+ KC").replace("100+ total raid KC", "100+ KC")
+    intro, separator, options = copy.partition("\n\n")
+    return intro + separator + options.replace("\n\n", "\n") + "\n\u200b"
 
 
 def applicant_status_embed(eligibility, *, submitted=False, approved=False):
@@ -263,6 +266,22 @@ def applicant_status_embed(eligibility, *, submitted=False, approved=False):
     if eligibility.thumbnail.url and text != APPLICATION_PENDING_TEXT:
         e.set_thumbnail(url=eligibility.thumbnail.url)
     return e
+
+def redundant_native_application_intro(message, bot_id):
+    """Match only the original bot-authored application introduction and archive control."""
+    if message.author.id != bot_id or message.webhook_id or message.attachments or len(message.embeds) != 1:
+        return False
+    embed = message.embeds[0]
+    controls = [item for row in message.components for item in row.children]
+    return (
+        embed.title in ("NOVUS | 📝 Membership Application", "NOVUS | 📋 Membership Application")
+        and embed.description == "Complete your application below for staff review."
+        and not embed.fields and not embed.image.url and not embed.thumbnail.url
+        and len(controls) == 1
+        and controls[0].custom_id == "novus:ticket:v1:archive"
+        and not controls[0].disabled
+    )
+
 
 def is_trial_grant_notice(content, applicant_id):
     lines=content.splitlines()
@@ -1370,8 +1389,9 @@ class ApplicationCog(commands.Cog):
 
     def applicant_card(self,channel,eligibility,*,submitted=False,approved=False):
         card=applicant_status_embed(eligibility,submitted=submitted,approved=approved)
-        card.set_thumbnail(url=novus_icon_url(getattr(channel, "guild", None)))
-        if self.uses_native_ticket_marker(channel):
+        native = self.uses_native_ticket_marker(channel)
+        card.set_thumbnail(url=ARTWORK_URLS["icon"] if native else novus_icon_url(getattr(channel, "guild", None)))
+        if native:
             card.color=discord.Color(CHAMPAGNE)
         if submitted or approved:
             # Keep the meaningful approved/trial state, but remove the redundant
@@ -1398,6 +1418,33 @@ class ApplicationCog(commands.Cog):
         if parsed.scheme=="https" and parsed.hostname and not parsed.username and not parsed.password:
             card.set_image(url=image)
         return card
+
+    async def consolidate_native_application_intro(self,channel,report_id,applicant_id):
+        """Keep the archive action; remove only the redundant intro embed after report delivery."""
+        if not self.uses_native_ticket_marker(channel):
+            return
+        owner = await self.native_application_owner(channel)
+        row = get_report(channel.id)
+        if not owner or owner.id != applicant_id or not row or row[0] != applicant_id or row[2] != report_id:
+            return
+        report = await channel.fetch_message(report_id)
+        if report.author.id != self.bot.user.id or report.webhook_id or not report.embeds or not public_report(report.embeds[0]):
+            return
+        matches = [m async for m in channel.history(limit=30,oldest_first=True)
+                   if m.id != report_id and redundant_native_application_intro(m,self.bot.user.id)]
+        if len(matches) != 1:
+            return
+        intro = await channel.fetch_message(matches[0].id)
+        if not redundant_native_application_intro(intro,self.bot.user.id) or get_report(channel.id) != row:
+            return
+        # Editing only embeds retains the persistent staff-only archive action,
+        # any existing content, and the original message ID.
+        await intro.edit(embeds=[],allowed_mentions=discord.AllowedMentions.none())
+        fresh = await channel.fetch_message(intro.id)
+        controls = [item for r in fresh.components for item in r.children]
+        if fresh.embeds or len(controls) != 1 or controls[0].custom_id != "novus:ticket:v1:archive" or controls[0].disabled:
+            raise RuntimeError("Native application intro consolidation readback mismatch")
+        logger.info("Native application intro consolidated channel=%s report=%s",channel.id,report_id)
 
     async def native_production_approval_allowed(self,channel,actor,report_id=None):
         # Non-native tickets continue through the existing legacy checks.
@@ -2240,6 +2287,7 @@ class ApplicationCog(commands.Cog):
             store_private_eligibility(channel.id,message.id,eligibility)
             save_report(channel.id, applicant_id, rsn, message.id)
             await self.remove_verification_prompt(channel)
+            await self.consolidate_native_application_intro(channel,message.id,applicant_id)
             logger.info("Application KC report published channel=%s message=%s rsn=%s total=%s", channel.id, message.id, rsn, sum(payload["values"].get(k) or 0 for _,k in RAIDS) if payload and any(payload["values"].get(k) is not None for _,k in RAIDS) else "unavailable")
 
     async def preview_approval_embeds(self):
@@ -3606,6 +3654,7 @@ class ApplicationCog(commands.Cog):
                                         card.set_thumbnail(url=novus_icon_url(channel.guild))
                             if [e.to_dict() for e in cards]!=[e.to_dict() for e in report.embeds]:
                                 await self.edit_preserving_gear(report,cards)
+                            await self.consolidate_native_application_intro(channel,rid,did)
                             if final_approval(cid,rid) and (cid,rid) not in self.welcome_layout_checked:
                                 await self.refresh_full_welcome_layout(channel,rid,did)
                             continue
@@ -3619,6 +3668,7 @@ class ApplicationCog(commands.Cog):
                             self.add_native_delete_control(view)
                         # Preserve every existing attachment and submitted details card.
                         await self.edit_preserving_gear(report,[self.applicant_card(channel,full,submitted=submitted,approved=approved),*report.embeds[1:]],view=view)
+                        await self.consolidate_native_application_intro(channel,rid,did)
                         logger.info("Application eligibility made staff-private channel=%s report=%s",cid,rid)
                 except discord.NotFound:
                     continue
