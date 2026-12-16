@@ -4,6 +4,8 @@ from contextlib import closing
 import logging
 import io
 import json
+import re
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import sqlite3
@@ -225,8 +227,99 @@ def review_thread_title(kind, name, case_id):
     return bounded_thread_title("",name,f" | {kind} | {date}")
 
 
-def legacy_display_title(original):
-    return bounded_thread_title("",original," | Legacy")
+def parse_report_date(value):
+    value=str(value).strip().strip("*_\x60").strip()
+    # Discord timestamp markup represents an absolute UTC time.
+    match=re.match(r"^<t:(\d{1,12})(?::[tTdDfFR])?>",value)
+    if match:
+        try:
+            return datetime.fromtimestamp(int(match[1]),timezone.utc).date().isoformat()
+        except (ValueError,OverflowError,OSError):
+            return None
+    # Accept full dates only. Ambiguous numeric month/day pairs are not guessed.
+    patterns=[
+        (r"^\d{4}-\d{2}-\d{2}(?!\d)",("%Y-%m-%d",)),
+        (r"^\d{4}/\d{1,2}/\d{1,2}(?!\d)",("%Y/%m/%d",)),
+        (r"^\d{1,2}[/-]\d{1,2}[/-]\d{4}(?!\d)",()),
+        (r"^\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}(?!\d)",("%d %B %Y","%d %b %Y")),
+        (r"^[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}(?!\d)",("%B %d %Y","%b %d %Y")),
+    ]
+    for pattern,formats in patterns:
+        match=re.match(pattern,value)
+        if not match:
+            continue
+        raw=match[0]
+        if not formats:
+            a,b,y=map(int,re.split(r"[/-]",raw))
+            if a==b or b>12:
+                month,day=a,b
+            elif a>12:
+                day,month=a,b
+            else:
+                return None
+            try:
+                return datetime(y,month,day).date().isoformat()
+            except ValueError:
+                return None
+        raw=raw.replace(",","")
+        for fmt in formats:
+            try:
+                return datetime.strptime(raw,fmt).date().isoformat()
+            except ValueError:
+                continue
+    return None
+
+
+def extract_legacy_date(record,source_id):
+    # Prefer explicitly labelled incident/offence dates, then report/submission dates.
+    # Never select dates from unrelated narrative or evidence links.
+    candidates={0:set(),1:set(),2:set()}
+    def add(label,value):
+        normalized=" ".join(re.sub(r"[^a-z0-9 ]","",label.casefold()).split())
+        if normalized in {"incident date","date of incident","offence date","offense date",
+                          "date of offence","date of offense","date of violation","violation date",
+                          "date of occurrence","date of event","when did it happen",
+                          "incident date and time","date and time of incident"}:
+            rank=0
+        elif normalized in {"date of report","report date","date submitted","date reported",
+                            "submission date","date of warning","date of strike","warning date","strike date",
+                            "date issued","issued on","reported on"}:
+            rank=1
+        elif normalized in {"date","date and time","date time"}:
+            rank=2
+        else:
+            return
+        parsed=parse_report_date(value)
+        if parsed:
+            candidates[rank].add(parsed)
+    def scan(text):
+        lines=str(text or "").splitlines()
+        for i,line in enumerate(lines):
+            line=line.strip().lstrip("#> ").replace("**","").replace("__","")
+            if ":" in line:
+                label,value=line.split(":",1)
+                add(label,value.strip() or (lines[i+1].strip() if i+1<len(lines) else ""))
+            elif i+1<len(lines):
+                add(line,lines[i+1].strip())
+    scan(record.get("content"))
+    for embed in record.get("embeds",[]):
+        scan(embed.get("description"))
+        for field in embed.get("fields",[]):
+            add(str(field.get("name","")),field.get("value",""))
+    for rank in (0,1,2):
+        if len(candidates[rank])==1:
+            return next(iter(candidates[rank]))
+        if len(candidates[rank])>1:
+            break
+    return (parse_report_date(record.get("created_at",""))
+            or discord.utils.snowflake_time(source_id).date().isoformat())
+
+
+def legacy_display_title(original,date):
+    original=" ".join(str(original).split())
+    if original.endswith(" | "+date):
+        return bounded_thread_title("",original)
+    return bounded_thread_title("",original,f" | {date}")
 
 
 def legacy_thread_name(source_id):
@@ -406,24 +499,35 @@ async def safe_archive_rename(chat,thread_id,title):
 async def refresh_archive_titles(store,chat):
     await sanitize_review_alerts(store,chat)
     for row in store.completed_migrations():
-        key=f"archive_title_v2:{row['target_id']}"
+        key=f"archive_title_v3:{row['target_id']}"
         if store.legacy_status(key):
             continue
         target=await chat.guild.fetch_channel(row["target_id"])
         if not isinstance(target,discord.Thread) or not target.is_private() or target.parent_id!=chat.id:
             continue
         original=None
-        async for msg in target.history(limit=10,oldest_first=True):
-            if msg.author.id!=chat.guild.me.id or not msg.content.startswith("NOVUS | Legacy Member Review"):
+        record=None
+        async for msg in target.history(limit=None,oldest_first=True):
+            if msg.author.id!=chat.guild.me.id:
                 continue
-            for line in msg.content.splitlines():
-                if line.startswith("**Original post:** "):
-                    original=line.removeprefix("**Original post:** ").strip()
-                    break
-            if original:
+            if msg.content.startswith("NOVUS | Legacy Member Review"):
+                for line in msg.content.splitlines():
+                    if line.startswith("**Original post:** "):
+                        original=line.removeprefix("**Original post:** ").strip()
+                        break
+            if msg.content.startswith(legacy_marker(row["source_id"],1)+"\n"):
+                for attachment in msg.attachments:
+                    if attachment.filename==f"original-{row['source_id']}.json":
+                        record=json.loads(await attachment.read())
+                        if record.get("message_id")!=row["source_id"]:
+                            raise ValueError("Unexpected original report identity")
+                        break
+            if original and record is not None:
                 break
-        if original and await safe_archive_rename(chat,target.id,legacy_display_title(original)):
-            store.legacy_status(key,"1")
+        if original and record is not None:
+            date=extract_legacy_date(record,row["source_id"])
+            if await safe_archive_rename(chat,target.id,legacy_display_title(original,date)):
+                store.legacy_status(key,"1")
     migrated={row["target_id"] for row in store.completed_migrations()}
     for row in store.archive_rows():
         if row["thread_id"] in migrated:

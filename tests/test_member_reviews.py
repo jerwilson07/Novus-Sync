@@ -124,7 +124,23 @@ class ArchiveTitleTests(unittest.TestCase):
         from cogs.member_reviews_cog import review_thread_title, legacy_display_title
         case=discord.utils.time_snowflake(datetime(2026,12,16,tzinfo=timezone.utc))
         self.assertEqual(review_thread_title("Strike","Vecs",case),"Vecs | Strike | 2026-12-16")
-        self.assertEqual(legacy_display_title("Original member report"),"Original member report | Legacy")
+        self.assertEqual(legacy_display_title("Original member report","2026-12-16"),"Original member report | 2026-12-16")
         long=review_thread_title("Warning","😀"*100,case)
         self.assertLessEqual(len(long.encode("utf-16-le"))//2,100)
         self.assertTrue(long.endswith(" | Warning | 2026-12-16"))
+
+
+    def test_legacy_extracts_report_date_without_guessing(self):
+        from cogs.member_reviews_cog import extract_legacy_date, parse_report_date, legacy_display_title
+        record={"created_at":"2026-12-16T12:00:00+00:00",
+                "content":"**Date of incident:** 2026-11-23\nReport date: 2026-12-01",
+                "embeds":[]}
+        self.assertEqual(extract_legacy_date(record,1),"2026-11-23")
+        record["content"]="Incident date: 11/12/2026"
+        self.assertEqual(extract_legacy_date(record,1),"2026-12-16")
+        record["embeds"]=[{"fields":[{"name":"Date of incident","value":"November 25, 2026"}]}]
+        self.assertEqual(extract_legacy_date(record,1),"2026-11-25")
+        self.assertEqual(parse_report_date("25/11/2026"),"2026-11-25")
+        self.assertEqual(parse_report_date("11/25/2026"),"2026-11-25")
+        self.assertIsNone(parse_report_date("2026-02-30"))
+        self.assertEqual(legacy_display_title("Vecs | Warning","2026-11-25"),"Vecs | Warning | 2026-11-25")
