@@ -22,6 +22,8 @@ from common import (
 )
 from rsn_spelling import resolve as resolve_rsn_spelling, save_chat_spelling
 from novus_roles import ROLE_IDS as CANONICAL_ROLE_IDS, TENURE_IDS
+from novus_brand_palette import CHAMPAGNE
+from novus_emojis import EMOJIS
 from departure_guard import roster_index
 from clan_chat_spelling import (CHANNEL_ID as CLAN_CHAT_CHANNEL_ID, WEBHOOK_NAME,
                                 extract_senders, linked_roster_names, trusted_message)
@@ -48,8 +50,12 @@ def report_member_label(guild, member_id):
 def promotion_rank_label(guild, rank):
     name = str(rank).strip()
     key = name.casefold()
-    emoji = next((e for e in guild.emojis if e.name.casefold() == key and e.available), None)
-    label = name.upper() if key in {"ca", "gm"} else name.title()
+    ca_tier = {"master ca": "master", "grandmaster ca": "grandmaster"}.get(key)
+    emoji_key = ca_tier or key
+    emoji = next((e for e in guild.emojis if e.name.casefold() == emoji_key and e.available), None)
+    if ca_tier:
+        emoji = emoji or EMOJIS[ca_tier]
+    label = f"{ca_tier.title()} CA" if ca_tier else name.upper() if key in {"ca", "gm"} else name.title()
     return f"{emoji} {label}" if emoji else label
 
 
@@ -204,6 +210,8 @@ def canonical_daily_audit_embed(embed):
                 break
         value = field.value.removesuffix(_DAILY_FIELD_SPACER).removesuffix(_DAILY_LEGACY_SPACER)
         value = _DAILY_PROFILE_LINK.sub(lambda match: f"<@{match.group(1)}>", value)
+        if name.startswith(AUTO_TENURE_HEADING):
+            value = "\n".join("- " + line[len(check()) + 1:] if line.startswith(check() + " ") else line for line in value.splitlines())
         result.set_field_at(index, name=name, value=value, inline=field.inline)
     return result
 
@@ -220,6 +228,8 @@ def daily_audit_display_embed(embed, guild, day):
     # Explicit labels remain legible even when Discord's mobile mention cache
     # is cold. The profile URL retains the member ID without generating pings.
     result = mobile_staff_promotion_embed(canonical_daily_audit_embed(embed), guild)
+    result.title = "NOVUS | Daily Audit (Incomplete)" if (result.title or "").endswith("(Incomplete)") else "NOVUS | Daily Audit"
+    result.colour = discord.Colour(CHAMPAGNE)
     result.set_footer(text=daily_audit_date_label(day))
     get_member = getattr(guild, "get_member", None)
 
@@ -241,10 +251,27 @@ def daily_audit_display_embed(embed, guild, day):
                 break
         value = field.value
         if field.name.startswith(("Account Link and Name Updates", "In-Game Promotions Due Today",
-                                  "Overdue In-Game Promotions", "Upcoming In-Game Promotions")):
+                                  "Overdue In-Game Promotions", "Upcoming In-Game Promotions", "Users Removed (")):
             value = plain_daily_rsn_labels(value)
+        if field.name.startswith(AUTO_TENURE_HEADING):
+            value = "\n".join(check() + " " + line[2:] if _AUTO_TENURE_ROW.fullmatch(line) else line for line in value.splitlines())
+        if field.name.startswith(("In-Game Promotions Due Today", "Overdue In-Game Promotions", "Upcoming In-Game Promotions")):
+            def normalize_ca(line):
+                before, sep, ranks = line.partition(": ")
+                if not sep:
+                    return line
+                ranks = re.sub(r"(?i)(?:<a?:[A-Za-z0-9_]+:\d+>\s*)?\b(grandmaster|master) ca\b",
+                               lambda m: promotion_rank_label(guild, m.group(1) + " CA"), ranks)
+                return before + sep + ranks
+            value = "\n".join(normalize_ca(line) for line in value.splitlines())
+        if field.name.startswith("Upcoming In-Game Promotions"):
+            def compact_date(match):
+                date_label = match.group(1) + (", " + match.group(2) if match.group(2) != day[:4] else "")
+                remaining = match.group(3)
+                return " on " + date_label + " (" + ("Tomorrow" if remaining == "1d" else remaining) + ")"
+            value = re.sub(r" on ([A-Za-z]+ \d{1,2}), (\d{4}) \((Today|\d+d)\)(?=\n|$)", compact_date, value)
         value = re.sub(r"<@!?(\d+)>", profile_label, value)
-        spacer = _DAILY_FIELD_SPACER if index < len(result.fields) - 1 else ""
+        spacer = ""
         if len(value + spacer) <= 1024 and len(result) - len(field.name) - len(field.value) + len(name) + len(value + spacer) <= 6000:
             result.set_field_at(index, name=name, value=value + spacer, inline=field.inline)
         elif len(value) <= 1024 and len(result) - len(field.name) - len(field.value) + len(name) + len(value) <= 6000:
@@ -285,7 +312,7 @@ def is_daily_audit_embed(embed, day, *, complete=False):
     """Recognize both the historical and new layouts for recovery/readback."""
     title = embed.title or ""
     footer = embed.footer.text or ""
-    if title == "Daily Audit" or (not complete and title == "Daily Audit (Incomplete)"):
+    if title in ("Daily Audit", "NOVUS | Daily Audit") or (not complete and title in ("Daily Audit (Incomplete)", "NOVUS | Daily Audit (Incomplete)")):
         return footer in (day, daily_audit_date_label(day))
     legacy_title = title.startswith("Sync Complete") or (not complete and title.startswith("Sync Incomplete"))
     return legacy_title and f"Daily audit • {day}" in (embed.description or "") and footer in ("Novus Sync", "Novus Sync - Staff Sync")
@@ -6056,6 +6083,7 @@ class TasksCog(commands.Cog):
             )
         )
         removed_users_count = 0
+        removed_user_names = []
 
         if autolink_result:
             for member, rsn in autolink_result.get(
@@ -6124,6 +6152,7 @@ class TasksCog(commands.Cog):
 
                 clear_staff_role_removal_candidates(c, guild.id, discord_id)
                 removed_users_count += 1
+                removed_user_names.append(inline_audit_name(stored_rsn or f"Discord ID {discord_id}"))
                 continue
 
             if not has_novus_member_role(
@@ -6598,7 +6627,7 @@ class TasksCog(commands.Cog):
                         break
                     visible.append(row)
                 if len(visible) < len(rows):
-                    visible.append(f"… {len(rows)-len(visible)} more; use `/promotions`.")
+                    visible.append(f"… {len(rows)-len(visible)} more upcoming promotions.")
                 embed.add_field(name=f"Upcoming In-Game Promotions ({len(rows)})",
                                 value="\n".join(visible), inline=False)
 
@@ -6682,12 +6711,8 @@ class TasksCog(commands.Cog):
 
             if removed_users_count:
                 embed.add_field(
-                    name="Users Removed",
-                    value=(
-                        f"**{removed_users_count}** linked "
-                        + ("user is" if removed_users_count == 1 else "users are")
-                        + " no longer in the Discord server."
-                    ),
+                    name=f"Users Removed ({removed_users_count})",
+                    value="\n".join(f"- {name}" for name in removed_user_names)[:1024],
                     inline=False
                 )
 
@@ -6759,7 +6784,7 @@ class TasksCog(commands.Cog):
                         prefixes = ("Account Link and Name Updates (", "Inactive Members Cleaned (",
                                     "Inactive Trials Cleaned (", "Automatic Discord Tenure Promotions (",
                                     "Discord Tenure Roles Adjusted After Reset (", "Duplicate Tenure Roles Cleaned (",
-                                    "Staff Role Updates (", "Automatic Discord CA Promotions (")
+                                    "Staff Role Updates (", "Automatic Discord CA Promotions (", "Users Removed (")
                         for field in canonical_daily_audit_embed(existing.embeds[0]).fields:
                             prefix = next((p for p in prefixes if field.name.startswith(p)), None)
                             if not prefix:
@@ -7298,7 +7323,7 @@ class TasksCog(commands.Cog):
         """Edit the verified existing report only; never rerun roles or repost."""
         if guild.id != NOVUS_GUILD_ID or not message_id:
             return
-        key = f"daily_audit_mobile_layout_v4:{guild.id}:{day}"
+        key = f"daily_audit_mobile_layout_v5:{guild.id}:{day}"
         with closing(sqlite3.connect("wom_multi.db")) as conn:
             if self._one_time_delivery_sent(conn.cursor(), key):
                 return
