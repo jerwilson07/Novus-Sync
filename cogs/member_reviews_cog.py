@@ -1903,6 +1903,54 @@ class MemberReviews(commands.Cog):
         for message_id in sorted(payload.message_ids):
             await self.on_raw_message_delete(SimpleNamespace(guild_id=payload.guild_id,channel_id=payload.channel_id,message_id=message_id,cached_message=cached.get(message_id)))
 
+    async def moderation_audit_destination(self,guild):
+        council=await guild.fetch_channel(1532825723511767246)
+        if not isinstance(council,discord.TextChannel) or council.permissions_for(guild.default_role).view_channel:
+            log.warning("Native audit destination validation blocked")
+            return
+        if any(council.permissions_for(m).view_channel and not m.bot and not m.guild_permissions.administrator and not any(r.name.casefold() in ("council","founder") for r in m.roles) for m in guild.members):
+            log.warning("Native audit Council viewer validation blocked")
+            return
+        async with self.lock:
+            candidates=[t for t in await guild.active_threads() if t.parent_id==council.id and t.name=="Audit Logs" and not t.is_private()]
+            async for t in council.archived_threads(limit=None):
+                if t.name=="Audit Logs":
+                    candidates.append(t)
+            if len(candidates)>1:
+                log.warning("Native audit blocked: multiple Council Audit Logs threads")
+                return
+            destination=candidates[0] if candidates else await council.create_thread(name="Audit Logs",type=discord.ChannelType.public_thread,auto_archive_duration=1440,reason="Native Council audit logging")
+            log.info("Native audit destination resolved: %s",destination.id)
+        return destination
+
+    @commands.Cog.listener()
+    async def on_audit_log_entry_create(self,entry):
+        if entry.guild.id!=GUILD_ID or entry.user is None or entry.user.bot:
+            return
+        action=entry.action.name
+        labels={"ban":"Member banned","unban":"Member unbanned","kick":"Member kicked","role_create":"Role created","role_update":"Role updated","role_delete":"Role deleted","channel_create":"Channel created","channel_update":"Channel updated","channel_delete":"Channel deleted","overwrite_create":"Channel permissions created","overwrite_update":"Channel permissions updated","overwrite_delete":"Channel permissions removed","guild_update":"Server updated"}
+        if action not in labels:
+            return
+        try:
+            destination=await self.moderation_audit_destination(entry.guild)
+            if destination is None:
+                return
+            target=entry.target
+            target_id=getattr(target,"id",None)
+            target_label=getattr(target,"mention",None) or str(target)
+            colour=discord.Colour.red() if action in {"ban","kick"} or action.endswith("delete") else discord.Colour.green() if action=="unban" or action.endswith("create") else discord.Colour.orange()
+            embed=discord.Embed(description=f"**{labels[action]}: {target_label}**\nBy {entry.user.mention}",colour=colour,timestamp=entry.created_at)
+            if entry.reason:
+                embed.add_field(name="Reason",value=entry.reason[:1024],inline=False)
+            embed.set_author(name=str(entry.user),icon_url=entry.user.display_avatar.url)
+            embed.set_footer(text=f"Target ID: {target_id or 'Unknown'} | Audit ID: {entry.id}")
+            if destination.archived:
+                await destination.edit(archived=False)
+            await destination.send(embed=embed,allowed_mentions=NONE)
+            log.info("Native moderation audit delivered action=%s",action)
+        except Exception:
+            log.exception("Native moderation audit delivery failed")
+
     @app_commands.command(name="warn",description="Record a member warning in a private moderator archive.")
     @app_commands.guild_only()
     @app_commands.describe(member="Member being warned")
