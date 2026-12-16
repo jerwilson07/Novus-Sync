@@ -83,6 +83,8 @@ def upcoming_promotion_label(entry, *, clickable=False):
     day = entry["eligible_at"].date()
     date_label = f"{day.strftime('%B')} {day.day}, {day.year}"
     remaining = entry["days_until"]
+    if clickable:
+        return f"{promotion_entry_label(entry, clickable=True)} {'today' if remaining == 0 else f'in {remaining}d'}"
     return f"{promotion_entry_label(entry, clickable=clickable)} on {date_label} ({'Today' if remaining == 0 else f'{remaining}d'})"
 
 
@@ -292,10 +294,10 @@ def daily_audit_display_embed(embed, guild, day):
             value = "\n".join(link_legacy_account_row(normalize_ca(line)) for line in value.splitlines())
         if field.name.startswith("Upcoming In-Game Promotions"):
             def compact_date(match):
-                date_label = match.group(1) + (", " + match.group(2) if match.group(2) != day[:4] else "")
-                remaining = match.group(3)
-                return " on " + date_label + " (" + ("Tomorrow" if remaining == "1d" else remaining) + ")"
-            value = re.sub(r" on ([A-Za-z]+ \d{1,2}), (\d{4}) \((Today|\d+d)\)(?=\n|$)", compact_date, value)
+                remaining = match.group(1).lower()
+                return " today" if remaining == "today" else " in " + ("1d" if remaining == "tomorrow" else remaining)
+            # Normalize both original date strings and the previous compact layout.
+            value = re.sub(r" on [A-Za-z]+ \d{1,2}(?:, \d{4})? \((Today|Tomorrow|\d+d)\)(?=\n|$)", compact_date, value, flags=re.I)
         value = re.sub(r"<@!?(\d+)>", profile_label, value)
         spacer = ""
         if len(value + spacer) <= 1024 and len(result) - len(field.name) - len(field.value) + len(name) + len(value + spacer) <= 6000:
@@ -7349,7 +7351,7 @@ class TasksCog(commands.Cog):
         """Edit the verified existing report only; never rerun roles or repost."""
         if guild.id != NOVUS_GUILD_ID or not message_id:
             return
-        key = f"daily_audit_mobile_layout_v6:{guild.id}:{day}"
+        key = f"daily_audit_mobile_layout_v7:{guild.id}:{day}"
         with closing(sqlite3.connect("wom_multi.db")) as conn:
             if self._one_time_delivery_sent(conn.cursor(), key):
                 return
