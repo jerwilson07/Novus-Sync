@@ -2074,6 +2074,24 @@ class MemberReviews(commands.Cog):
                         log.info("Mod Chat Audit Logs test destination ready: %s",audit.id)
                     except (ValueError,discord.HTTPException):
                         log.exception("Mod Chat Audit Logs test setup blocked")
+                if not getattr(self,"_osrs_updates_thread_ready",False):
+                    try:
+                        parent=await guild.fetch_channel(1532825723511767246)
+                        if not isinstance(parent,discord.TextChannel) or parent.permissions_for(guild.default_role).view_channel:
+                            raise ValueError("OSRS Updates parent is not restricted")
+                        if any(parent.permissions_for(m).view_channel and not m.bot and not m.guild_permissions.administrator and not any(r.name.casefold() in ("council","founder") for r in m.roles) for m in guild.members):
+                            raise ValueError("OSRS Updates parent has unexpected viewers")
+                        candidates=[t for t in await guild.active_threads() if t.parent_id==parent.id and t.name=="OSRS Updates" and not t.is_private()]
+                        async for t in parent.archived_threads(limit=None):
+                            if t.name=="OSRS Updates":
+                                candidates.append(t)
+                        if len(candidates)>1:
+                            raise ValueError("Multiple OSRS Updates threads")
+                        thread=candidates[0] if candidates else await parent.create_thread(name="OSRS Updates",type=discord.ChannelType.public_thread,auto_archive_duration=1440,reason="Separate OSRS updates destination")
+                        self._osrs_updates_thread_ready=True
+                        log.info("Council OSRS Updates destination ready: %s",thread.id)
+                    except (ValueError,discord.HTTPException):
+                        log.exception("Council OSRS Updates setup blocked")
                 chat=await archive_destination(guild)
                 if not chat:
                     return
