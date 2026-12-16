@@ -688,7 +688,10 @@ class VerifyCog(commands.Cog):
         if member.bot:
             raise ValueError("You cannot approve a bot.")
         full = unique_role(guild, "Member")
-        squire = unique_role(guild, "Squire")
+        # Separate launch switch; legacy approvals remain unchanged until activation.
+        import os
+        ranking_enabled = os.getenv("CP_MEMBERSHIP_APPROVAL_ENABLED") == "true"
+        entry_rank = unique_role(guild, "Duellist" if ranking_enabled else "Squire")
         trial = unique_role(guild, "Trial Member")
         verified = unique_role(guild, "Verified")
         friend = guild.get_role(CLAN_FRIEND_ROLE_ID)
@@ -708,11 +711,21 @@ class VerifyCog(commands.Cog):
                         if len(saved)==1:graduation_episode=saved[0][0]
                 except sqlite3.Error:
                     logger.exception("Trial graduation episode lookup failed member=%s",member.id)
+            if ranking_enabled and was_trial:
+                from trial_cp_projection_client import projection_provider
+                provider = projection_provider()
+                if graduation_episode is None or provider is None:
+                    raise ValueError("Trial CP verification unavailable.")
+                projection = await provider(member.id, graduation_episode)
+                if projection["trial_points"] < projection["required_trial_points"]:
+                    raise ValueError("Trial member has not earned 300 eligible CP.")
+                if not pathway:
+                    raise ValueError("Verified trial pathway completion is required.")
             add = []
             if not already:
                 add.append(full)
             if not any(r.id in TENURE_IDS for r in member.roles):
-                add.append(squire)
+                add.append(entry_rank)
             if add:
                 await member.add_roles(*add, reason=f"Novus approval by {actor.id}")
             remove = [r for r in (friend, trial) if r in member.roles]
