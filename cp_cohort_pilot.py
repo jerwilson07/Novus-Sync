@@ -125,6 +125,67 @@ def vecs_profile_document(env,guild,group,primary,rows,stamp):
             "rank_evidence":[{"discord_id":did,"current_rank":row["rank"],"completed_months":row["completed_months"],
                               "effective_tenure_date":row["effective_tenure_date"],"held_skill_ranks":skills}]}
 
+# Scope the provider response to CP-relevant positive evidence only.
+ACHIEVEMENT_PATH="/contributions/vecs-achievement-preview"
+CP_LOG_NAMES=frozenset((
+    "infernal cape","dizana's quiver","dizana's quiver (uncharged)",
+    "cursed phalanx","masori crafting kit","menaphite ornament kit",
+    "ancient remnant","remnant of akkha","remnant of ba-ba","remnant of kephri","remnant of zebak",
+    "ancient blood ornament kit","purifying sigil",
+    "twisted ancestral colour kit","twisted ancestral kit","metamorphic dust",
+    "holy ornament kit","sanguine ornament kit","sanguine dust"))
+CP_TASK_NAMES=frozenset(("vardorvis sleeper","duke sucellus sleeper","leviathan sleeper",
+                         "whispered","the vi jad challenge"))
+def cp_evidence(summary,collection,tasks):
+    from cogs.runeprofile_cog import parse_tasks
+    if not isinstance(summary,dict) or str(summary.get("username","")).casefold()!="vecs":
+        raise ValueError("RuneProfile identity mismatch")
+    updated=dt.datetime.fromisoformat(summary["updatedAt"].replace("Z","+00:00"))
+    if updated.tzinfo is None or updated>dt.datetime.now(dt.timezone.utc)+dt.timedelta(minutes=2):
+        raise ValueError("Invalid provider update time")
+    if not isinstance(collection,dict) or not isinstance(collection.get("tabs"),list) or not collection["tabs"]:
+        raise ValueError("Missing collection log")
+    found={}
+    all_ids=set()
+    for tab in collection["tabs"]:
+        for page in tab["pages"]:
+            for item in page["items"]:
+                ident,name,qty=item["id"],item["name"],item["quantity"]
+                if type(ident) is not int or ident<=0 or not isinstance(name,str) or type(qty) is not int or qty<0:
+                    raise ValueError("Invalid collection item")
+                if qty:
+                    all_ids.add(ident)
+                    name=name.casefold().replace("’","'")
+                    if name in CP_LOG_NAMES:
+                        if ident in found and found[ident]!=name:
+                            raise ValueError("Conflicting item identity")
+                        found[ident]=name
+    expected=collection.get("obtained")
+    if type(expected) is not int or expected<=0 or expected!=len(all_ids) or expected!=summary.get("collectionLog",{}).get("obtained"):
+        raise ValueError("Unverified collection coverage")
+    result=parse_tasks(tasks)
+    if result is None:
+        raise ValueError("Unverified CA evidence")
+    tier,points=result
+    completed=sorted({t["name"].casefold() for t in tasks["data"] if isinstance(t,dict)
+        and t.get("completed") is True and t.get("exempt") is False and isinstance(t.get("name"),str)
+        and t["name"].casefold() in CP_TASK_NAMES})
+    return {"username":"Vecs","updated_at":updated.isoformat(),"collection_obtained":expected,
+            "items":[{"id":i,"name":n} for i,n in sorted(found.items())],
+            "ca_tier":tier,"ca_points":points,"completed_tasks":completed}
+
+async def vecs_achievement_document(bot):
+    cog=bot.get_cog("RuneProfileCog")
+    if cog is None:
+        raise ValueError("RuneProfile unavailable")
+    results=[]
+    for suffix in ("","/collection-log","/combat-achievements/tasks"):
+        data,status=await cog.audit_request("Vecs",suffix)
+        if status!=200:
+            raise ValueError("RuneProfile evidence unavailable")
+        results.append(data)
+    return cp_evidence(*results)
+
 def attach_cohort(bot,app,env):
     if env.get("CP_COHORT_PILOT_ENABLED")!="true":
         return
@@ -162,8 +223,11 @@ def attach_cohort(bot,app,env):
                 rows,missing=build_rows(guild,group,primary,alts,stamp,tasks,path)
                 if len(rows)>1000 or not 0<=int(time.time())-stamp<=30:
                     raise ValueError("Cohort out of bounds")
-                if request.path==PROFILE_PATH:
+                if request.path in (PROFILE_PATH,ACHIEVEMENT_PATH):
                     document=vecs_profile_document(env,guild,group,primary,rows,stamp)
+                    if request.path==ACHIEVEMENT_PATH:
+                        evidence=await asyncio.wait_for(vecs_achievement_document(bot),timeout=45)
+                        return web.json_response({"nonce":nonce,"discord_id":document["active_discord_ids"][0],"evidence":evidence},headers=headers)
                     return web.json_response({"nonce":nonce,"snapshot":document},headers=headers)
                 return web.json_response({"schema_version":1,"nonce":nonce,"generated_at":stamp,
                     "rows":rows,"unresolved_primary":missing},headers=headers)
@@ -172,3 +236,4 @@ def attach_cohort(bot,app,env):
     app.router.add_get(PATH,serve,allow_head=False)
     if env.get("CP_VECS_PROFILE_PILOT_ENABLED")=="true":
         app.router.add_get(PROFILE_PATH,serve,allow_head=False)
+        app.router.add_get(ACHIEVEMENT_PATH,serve,allow_head=False)
