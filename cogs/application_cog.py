@@ -3165,7 +3165,7 @@ class ApplicationCog(commands.Cog):
                                 trial_episode_id = current[0] if current else None
                     if not await self.native_production_approval_allowed(channel,interaction.user,message_id):
                         raise ValueError("Native membership approval authorization changed.")
-                    member, already, logged = await verify.approve_member(channel.guild, interaction.user, member, pathway=PATHWAYS[pathway])
+                    member, already, logged = await verify.approve_member(channel.guild, interaction.user, member, pathway=PATHWAYS[pathway], pathway_verified=graduating)
                 save_final_approval(channel.id, message_id, interaction.user.id, pathway,
                                     trial_episode_id=trial_episode_id, applicant_id=applicant_id)
                 if not test and not already and os.getenv("CP_RECRUITMENT_OBSERVATION_ENABLED")=="true":
