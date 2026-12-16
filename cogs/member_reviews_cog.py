@@ -2053,27 +2053,6 @@ class MemberReviews(commands.Cog):
                         log.info("Council Audit Logs destination ready: %s",audit.id)
                     except (ValueError,discord.HTTPException):
                         log.exception("Council Audit Logs setup blocked")
-                if not getattr(self,"_mod_audit_test_ready",False):
-                    try:
-                        mod=await guild.fetch_channel(MOD_CHAT_ID)
-                        if not isinstance(mod,discord.TextChannel) or mod.permissions_for(guild.default_role).view_channel:
-                            raise ValueError("Mod Chat is not restricted")
-                        allowed={"council","founder","moderator","mod","trial moderator","trial mod"}
-                        if any(mod.permissions_for(m).view_channel and not m.bot and not m.guild_permissions.administrator and not any(r.name.casefold() in allowed for r in m.roles) for m in guild.members):
-                            raise ValueError("Mod Chat has unexpected human viewers")
-                        candidates=[t for t in await guild.active_threads() if t.parent_id==mod.id and t.name=="Audit Logs" and not t.is_private()]
-                        async for t in mod.archived_threads(limit=None):
-                            if t.name=="Audit Logs":
-                                candidates.append(t)
-                        if len(candidates)>1:
-                            raise ValueError("Multiple Mod Chat audit threads")
-                        audit=candidates[0] if candidates else await mod.create_thread(name="Audit Logs",type=discord.ChannelType.public_thread,auto_archive_duration=1440,reason="Empty MEE6 destination compatibility test")
-                        if audit.archived:
-                            audit=await audit.edit(archived=False)
-                        self._mod_audit_test_ready=True
-                        log.info("Mod Chat Audit Logs test destination ready: %s",audit.id)
-                    except (ValueError,discord.HTTPException):
-                        log.exception("Mod Chat Audit Logs test setup blocked")
                 if not getattr(self,"_osrs_updates_thread_ready",False):
                     try:
                         parent=await guild.fetch_channel(1532825723511767246)
