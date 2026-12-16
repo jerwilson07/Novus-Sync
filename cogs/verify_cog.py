@@ -688,13 +688,26 @@ class VerifyCog(commands.Cog):
             add = []
             if not already:
                 add.append(full)
-            if not any(r.id in TENURE_IDS for r in member.roles):
+            existing_tenure = {r.id for r in member.roles} & TENURE_IDS
+            upgrade_squire = ranking_enabled and not already and existing_tenure == {ROLE_IDS["squire"]}
+            if not existing_tenure or upgrade_squire:
                 add.append(entry_rank)
             if add:
                 await member.add_roles(*add, reason=f"Novus approval by {actor.id}")
             remove = [r for r in (friend, trial) if r in member.roles]
+            if upgrade_squire:
+                remove.extend(r for r in member.roles if r.id == ROLE_IDS["squire"])
             if remove:
                 await member.remove_roles(*remove, reason=f"Novus approval by {actor.id}")
+            if ranking_enabled:
+                confirmed = await guild.fetch_member(member.id)
+                confirmed_ids = {r.id for r in confirmed.roles}
+                if (full.id not in confirmed_ids or trial.id in confirmed_ids
+                        or friend.id in confirmed_ids or verified.id not in confirmed_ids
+                        or (entry_rank in add and entry_rank.id not in confirmed_ids)
+                        or (upgrade_squire and ROLE_IDS["squire"] in confirmed_ids)):
+                    raise ValueError("Membership role transition could not be confirmed. Staff review required.")
+                member = confirmed
             if graduation_episode is not None:
                 try:
                     confirmed=await guild.fetch_member(member.id)
