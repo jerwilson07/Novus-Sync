@@ -25,3 +25,18 @@ class VecsProfileTests(unittest.TestCase):
         did,guild,row,group=self.fixture()
         with self.assertRaises(ValueError):
             vecs_profile_document({"DINK_PILOT_USER_ID":str(did),"DINK_PILOT_RSN":"Other"},guild,group,[(did,"Vecs",42)],[row],1800000000)
+
+    def test_council_personal_profile_scoped_to_primary(self):
+        from cp_cohort_pilot import council_member,personal_profile_document
+        did,guild,row,group=self.fixture()
+        member=guild.get_member(did)
+        self.assertFalse(council_member(guild,did))
+        member.roles.append(NS(id=ROLE_IDS["council"]))
+        self.assertTrue(council_member(guild,did))
+        self.assertFalse(council_member(guild,did+1))
+        result=personal_profile_document(guild,group,[(did,"Other",43)],[row],1800000000,did)
+        self.assertEqual(result["roster"],[{"wom_id":43,"rsn":"other"}])
+        self.assertEqual(result["active_discord_ids"],[did])
+        member.roles.append(NS(id=ROLE_IDS["clan friend"]))
+        with self.assertRaises(ValueError):
+            personal_profile_document(guild,group,[(did,"Other",43)],[row],1800000000,did)
