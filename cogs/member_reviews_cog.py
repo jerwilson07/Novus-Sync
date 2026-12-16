@@ -1635,8 +1635,21 @@ async def audit_legacy_cutover(store,chat):
                 raise ValueError("Legacy audit consolidation cycle")
             seen.add(target_id)
             target_id=store.consolidated(target_id)["target_id"]
+        if store.legacy_status(f"blank_template:{target_id}"):
+            originals=[m async for m in source.history(limit=None)]
+            if (source.name.strip().casefold()!="template" or len(originals)!=1
+                    or originals[0].attachments or originals[0].embeds
+                    or subject_values(legacy_record(originals[0]))
+                    or "please post the reason" not in originals[0].content.casefold()
+                    or "subject of the report" not in originals[0].content.casefold()):
+                raise ValueError(f"Legacy audit template exclusion unsafe: {source_id}")
+            log.info("Legacy cutover audit excluded verified blank template: %s",source_id)
+            continue
         if target_id not in actual:
-            target=await chat.guild.fetch_channel(target_id)
+            try:
+                target=await chat.guild.fetch_channel(target_id)
+            except discord.NotFound as exc:
+                raise ValueError(f"Legacy audit missing destination: source {source_id}, target {target_id}") from exc
             await verify_legacy_target(chat,target)
             actual[target_id]=Counter()
             metadata[target_id]={}
