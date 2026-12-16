@@ -1840,6 +1840,29 @@ class MemberReviews(commands.Cog):
     async def cog_unload(self):
         self.retry_alerts.cancel()
 
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self,payload):
+        if payload.guild_id!=GUILD_ID:
+            return
+        guild=self.bot.get_guild(GUILD_ID)
+        if guild is None:
+            return
+        ignored={1532825723511767246,MOD_CHAT_ID,1554662796979863592,1534250518107390067}
+        try:
+            channel=guild.get_channel_or_thread(payload.channel_id) or await guild.fetch_channel(payload.channel_id)
+            parent=getattr(channel,"parent",None)
+            if channel.id in ignored or getattr(channel,"parent_id",None) in ignored:
+                return
+            if any(getattr(c,"name","").casefold() in {"event-planning","event planning","audit logs","osrs updates"} for c in (channel,parent)):
+                return
+            message=payload.cached_message
+            if message is not None and message.author.bot:
+                return
+            # Shadow validation only: never duplicate the live MEE6 feed.
+            log.info("Native audit shadow delete: cached=%s attachments=%s",message is not None,len(message.attachments) if message else 0)
+        except discord.HTTPException:
+            log.warning("Native audit shadow could not resolve deleted message channel")
+
     @app_commands.command(name="warn",description="Record a member warning in a private moderator archive.")
     @app_commands.guild_only()
     @app_commands.describe(member="Member being warned")
