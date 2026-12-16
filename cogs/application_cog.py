@@ -83,6 +83,11 @@ def initialize():
         conn.execute("CREATE TABLE IF NOT EXISTS application_kc_reports (channel_id INTEGER PRIMARY KEY, applicant_id INTEGER, rsn TEXT NOT NULL, message_id INTEGER NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS application_private_eligibility (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, embed_json TEXT NOT NULL, PRIMARY KEY(channel_id,report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_gear_reviews (channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL, verified_at TEXT NOT NULL, PRIMARY KEY(channel_id, message_id))")
+        conn.execute("""CREATE TABLE IF NOT EXISTS application_approval_journal (
+            channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL,
+            applicant_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL,
+            pathway TEXT NOT NULL, trial_episode_id INTEGER, rsn TEXT NOT NULL,
+            created_at TEXT NOT NULL, PRIMARY KEY(channel_id,report_id))""")
         conn.execute("CREATE TABLE IF NOT EXISTS application_final_approvals (channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, reviewer_id INTEGER NOT NULL, pathway TEXT NOT NULL, approved_at TEXT NOT NULL, PRIMARY KEY(channel_id, message_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_trial_offers (channel_id INTEGER NOT NULL, report_id INTEGER NOT NULL, applicant_id INTEGER NOT NULL, staff_id INTEGER NOT NULL, pathway TEXT NOT NULL, requested_at TEXT NOT NULL, episode_id INTEGER, notice_id INTEGER, PRIMARY KEY(channel_id,report_id))")
         conn.execute("CREATE TABLE IF NOT EXISTS application_trial_approval_notices (episode_id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL)")
@@ -490,6 +495,17 @@ def trial_offer(channel_id,report_id):
 def final_approval(channel_id, message_id):
     with closing(db()) as conn:
         return conn.execute("SELECT reviewer_id, pathway FROM application_final_approvals WHERE channel_id=? AND message_id=?", (channel_id, message_id)).fetchone()
+
+def record_approval_intent(channel_id, report_id, applicant_id, reviewer_id, pathway, trial_episode_id, rsn):
+    """Persist the validated ticket identity before attempting Discord mutations."""
+    with closing(db()) as conn, conn:
+        conn.execute("INSERT OR IGNORE INTO application_approval_journal VALUES (?,?,?,?,?,?,?,?)",
+                     (channel_id,report_id,applicant_id,reviewer_id,pathway,trial_episode_id,rsn,
+                      datetime.datetime.now(datetime.timezone.utc).isoformat()))
+        saved=conn.execute("SELECT applicant_id,pathway,trial_episode_id,rsn FROM application_approval_journal WHERE channel_id=? AND report_id=?",
+                           (channel_id,report_id)).fetchone()
+        if saved != (applicant_id,pathway,trial_episode_id,rsn):
+            raise ValueError("Existing approval intent differs; staff reconciliation required.")
 
 def save_final_approval(channel_id, message_id, reviewer_id, pathway, *, trial_episode_id=None, applicant_id=None):
     with closing(db()) as conn, conn:
@@ -3116,6 +3132,9 @@ class ApplicationCog(commands.Cog):
                                 trial_episode_id = current[0] if current else None
                     if not await self.native_production_approval_allowed(channel,interaction.user,message_id):
                         raise ValueError("Native membership approval authorization changed.")
+                    if os.getenv("CP_MEMBERSHIP_APPROVAL_ENABLED")=="true":
+                        record_approval_intent(channel.id,message_id,applicant_id,interaction.user.id,
+                                               pathway,trial_episode_id,sanitize_rsn(rsn).casefold())
                     member, already, logged = await verify.approve_member(channel.guild, interaction.user, member, pathway=PATHWAYS[pathway], pathway_verified=graduating)
                 save_final_approval(channel.id, message_id, interaction.user.id, pathway,
                                     trial_episode_id=trial_episode_id, applicant_id=applicant_id)
