@@ -2170,8 +2170,11 @@ class NativeTicketCog(commands.Cog):
         except Exception:
             await interaction.followup.send("You do not have permission to perform this participant action in this ticket.",ephemeral=True)
             return
+        subject=add and record.kind=="report" and await asyncio.to_thread(self.store.is_staff_report,record.number)
+        prompt=("Choose a report subject. Added members can read previous messages; the archived report will also appear in their private Conduct Record."
+                if subject else "Choose a member. Added members can read previous messages." if add else "Choose a participant to remove.")
         await interaction.followup.send(
-            "Choose a member. Added members can read previous messages." if add else "Choose a participant to remove.",
+            prompt,
             view=ParticipantSelect(self,interaction.user.id,interaction.channel_id,add),ephemeral=True)
 
     async def change_participant(self,interaction,member_id,add):
@@ -2452,6 +2455,15 @@ class NativeTicketCog(commands.Cog):
         except Exception:
             # Archive/deletion succeeded; a failed cosmetic cleanup must not undo it.
             logger.exception("Native transcript compaction withheld number=%s",record.number)
+        if record.kind=="report":
+            try:
+                review=self.bot.get_cog("MemberReviews")
+                if review is not None:
+                    await review.sync_report_transcripts(guild,number=record.number)
+            except Exception:
+                # The source transcript is durable; the private conduct link
+                # is independently retried by MemberReviews.
+                logger.exception("Report transcript conduct association pending number=%s",record.number)
 
 
     async def reopen_ticket(self,interaction):
@@ -2483,7 +2495,7 @@ class NativeTicketCog(commands.Cog):
                 if owner in existing.overwrites and existing.permissions_for(owner).view_channel:
                     raise ValueError("Existing ticket requires review")
             overwrites=ticket_overwrites(guild,owner,original.kind)
-            record,created=await asyncio.to_thread(self.store.reserve_reopen,original.number,receipt.id)
+            record,created=await asyncio.to_thread(self.store.reserve_reopen,original.number,receipt.id,staff_report=original.kind=="report" and is_staff(owner))
             if not created:
                 raise ValueError("Ticket already reopened or pending")
             channel=await guild.create_text_channel(channel_name(record.number,await asyncio.to_thread(ticket_owner_name,owner),record.kind),
@@ -2539,7 +2551,7 @@ class NativeTicketCog(commands.Cog):
                 if existing.permissions_for(owner).view_channel and owner in existing.overwrites:
                     await interaction.followup.send("An existing ticket needs to be reviewed first.",ephemeral=True)
                     return
-            record,created=await asyncio.to_thread(self.store.reserve,kind,owner.id,public=public)
+            record,created=await asyncio.to_thread(self.store.reserve,kind,owner.id,public=public,staff_report=kind=="report" and is_staff(owner))
             if not created:
                 await interaction.followup.send("A request already exists or is pending reconciliation.",ephemeral=True)
                 return
@@ -2595,4 +2607,5 @@ async def setup(bot):
     store=TicketStore(path)
     panel_ids=store.pilot_panels(channel_id)
     await bot.add_cog(NativeTicketCog(bot,owner,panel_ids,store,channel_id))
+
 
