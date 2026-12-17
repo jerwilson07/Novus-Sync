@@ -21,10 +21,13 @@ class AttachmentUnavailable(ValueError):
 
 def original_image_identity(message, attachment):
     """Only consider the untransformed Discord CDN resource for a still image."""
-    mime=getattr(attachment,"content_type",None)
+    mime=(getattr(attachment,"content_type",None) or "").split(";",1)[0].strip().lower()
     width,height=getattr(attachment,"width",None),getattr(attachment,"height",None)
-    formats={"image/png":"PNG","image/jpeg":"JPEG","image/webp":"WEBP"}
-    if (mime not in formats or not isinstance(width,int) or not isinstance(height,int)
+    formats={"image/png":"PNG","image/jpeg":"JPEG","image/webp":"WEBP","image/gif":"GIF"}
+    suffix=getattr(attachment,"filename","").lower().rsplit(".",1)[-1]
+    if (mime not in formats and (mime not in ("","application/octet-stream") or suffix not in ("png","jpg","jpeg","webp","gif"))):
+        return None
+    if (width is not None or height is not None) and (not isinstance(width,int) or not isinstance(height,int)
             or width<=0 or height<=0 or width*height>16000000):
         return None
     try:
@@ -38,31 +41,46 @@ def original_image_identity(message, attachment):
             return None
     except (AttributeError,ValueError):
         return None
-    return (url.path,formats[mime],width,height)
+    return (url.path,formats.get(mime),width,height)
 
 
-def complete_still_image(data, identity):
-    """Reject resized, animated, malformed or partially downloaded image data."""
-    _,fmt,width,height=identity
+def inspect_still_image(data):
+    """Require fully decodable, bounded original CDN image bytes."""
     if len(data)>MAX_SOURCE_BYTES:
-        return False
-    if fmt=="PNG" and not data.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82"):
-        return False
-    if fmt=="JPEG" and not data.endswith(b"\xff\xd9"):
-        return False
-    if fmt=="WEBP" and (len(data)<12 or data[:4]!=b"RIFF" or data[8:12]!=b"WEBP"
-                       or int.from_bytes(data[4:8],"little")+8!=len(data)):
-        return False
+        return None
     try:
         with Image.open(io.BytesIO(data)) as image:
-            if image.format!=fmt or image.size!=(width,height) or getattr(image,"n_frames",1)!=1:
-                return False
+            fmt=image.format
+            width,height=image.size
+            if fmt not in ("PNG","JPEG","WEBP","GIF") or width*height>16000000 or getattr(image,"n_frames",1)!=1:
+                return None
+            # PNG can carry bytes after its final IEND chunk. Pillow verifies
+            # chunk integrity; require the complete IEND marker as well.
+            if fmt=="PNG" and b"\x00\x00\x00\x00IEND\xaeB\x60\x82" not in data:
+                return None
+            if fmt=="JPEG" and not data.endswith(b"\xff\xd9"):
+                return None
+            if fmt=="GIF" and not data.endswith(b";"):
+                return None
+            if fmt=="WEBP" and (len(data)<12 or data[:4]!=b"RIFF" or data[8:12]!=b"WEBP"
+                               or int.from_bytes(data[4:8],"little")+8!=len(data)):
+                return None
             image.verify()
         with Image.open(io.BytesIO(data)) as image:
             image.load()
-        return True
+        return (fmt,width,height)
     except (OSError,ValueError,SyntaxError,Image.DecompressionBombError):
+        return None
+
+
+def complete_still_image(data, identity):
+    inspected=inspect_still_image(data)
+    if inspected is None:
         return False
+    _,_,width,height=identity
+    # Discord can change encoding and report stale MIME metadata. Never use
+    # a smaller image than the reported dimensions; require the original URL.
+    return width is None or (inspected[1]==width and inspected[2]==height)
 
 
 async def read_verified_attachment(message,attachment):
@@ -81,9 +99,20 @@ async def read_verified_attachment(message,attachment):
                 return data
             log.warning("Archive attachment size mismatch message=%s attachment=%s expected=%s received=%s attempt=%s",
                         message.id,attachment.id,attachment.size,len(data),attempt+1)
+            inspected=await asyncio.to_thread(inspect_still_image,data) if len(data)>attachment.size else None
+            if attempt==0:
+                parsed=urlsplit(str(getattr(attachment,"url","")))
+                expected_prefix=f"/attachments/{getattr(getattr(message,'channel',None),'id',None)}/{attachment.id}/"
+                log.info("Archive image diagnostics message=%s attachment=%s mime=%r reported_dimensions=%sx%s original_host=%s path_matches=%s signed_only=%s complete_image=%s identity_valid=%s",
+                         message.id,attachment.id,str(getattr(attachment,"content_type",None))[:64],
+                         getattr(attachment,"width",None),getattr(attachment,"height",None),
+                         parsed.netloc=="cdn.discordapp.com",parsed.path.startswith(expected_prefix),
+                         all(k in {"ex","is","hm"} for k,_ in parse_qsl(parsed.query,keep_blank_values=True)),
+                         inspected,identity is not None)
             if (len(data)>attachment.size and identity is not None
                     and original_image_identity(message,current)==identity
-                    and await asyncio.to_thread(complete_still_image,data,identity)):
+                    and inspected is not None
+                    and (identity[2] is None or inspected[1:]==identity[2:])):
                 checksum=digest(data)
                 if refreshed and candidate==checksum:
                     log.info("Archive verified full-resolution CDN image despite stale size message=%s attachment=%s expected=%s received=%s",
@@ -171,6 +200,14 @@ async def archive_bytes(record, messages, snapshot, byte_limit):
                     item["discord_reported_size"]=a.size
                     item["size"]=len(data)
                     item["verification"]="verified_full_resolution_cdn_image"
+                    inspected=await asyncio.to_thread(inspect_still_image,data)
+                    if inspected is None:
+                        raise AttachmentUnavailable("CDN image failed archive readback")
+                    actual_type={"PNG":"image/png","JPEG":"image/jpeg","WEBP":"image/webp","GIF":"image/gif"}[inspected[0]]
+                    if item.get("content_type")!=actual_type:
+                        item["discord_reported_content_type"]=item.get("content_type")
+                        item["content_type"]=actual_type
+                    item["archive_dimensions"]=list(inspected[1:])
         z.writestr("transcript.json",json.dumps(manifest,ensure_ascii=False,indent=2))
         lines=[f"Novus ticket #{record.number} | {record.kind} | owner {record.owner_id}"]
         for m in snapshot:
