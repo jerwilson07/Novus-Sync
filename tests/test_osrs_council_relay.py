@@ -143,40 +143,34 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(call["allowed_mentions"].everyone)
         self.assertFalse(call["allowed_mentions"].roles)
 
-    async def test_run_scan_validates_existing_destination_and_routes(self):
+    async def test_run_scan_never_reads_deleted_council_thread(self):
         from unittest.mock import Mock
         guild=Mock()
         guild.me=NS(id=10)
         receiver=Mock(spec=discord.TextChannel)
-        receiver.id=relay.FEED
-        guild.get_channel.side_effect=lambda cid: receiver if cid==relay.FEED else None
-        dest=Mock(spec=discord.Thread)
-        dest.id=relay.DEST
-        dest.parent_id=relay.COUNCIL_PARENT
-        dest.name="OSRS Updates"
-        dest.is_private.return_value=False
-        dest.locked=False
-        dest.permissions_for.return_value=NS(view_channel=True,send_messages_in_threads=True,
-                                            read_message_history=True,embed_links=True,attach_files=True)
-        guild.fetch_channel=AsyncMock(return_value=dest)
-        reviews=NS(council_log_destination=AsyncMock(return_value=dest))
-        self.cog.bot=NS(get_guild=lambda _:guild,get_cog=lambda _:reviews,
-                        intents=NS(message_content=True))
+        receiver.id=relay.TRANSCRIPT_RECEIVER
+        public=Mock(spec=discord.TextChannel)
+        public.id=relay.LEGACY_DEST
+        receiver.permissions_for.return_value=NS(view_channel=True,read_message_history=True,manage_messages=True)
+        public.permissions_for.return_value=NS(view_channel=True,send_messages=True,read_message_history=True,
+            embed_links=True,attach_files=True,create_public_threads=True,send_messages_in_threads=True)
+        guild.get_channel.side_effect=lambda cid: {relay.TRANSCRIPT_RECEIVER:receiver,relay.LEGACY_DEST:public}.get(cid)
+        guild.fetch_channel=AsyncMock(side_effect=AssertionError("Council is gone"))
+        self.cog.bot=NS(get_guild=lambda _:guild,intents=NS(message_content=True))
         self.cog.last_preflight=None
         self.cog.subscriptions=AsyncMock(return_value=relay.SOURCES)
         self.cog.enqueue_council_feed=AsyncMock()
-        self.cog.deliver_council_pending=AsyncMock()
+        self.cog.deliver_direct_pending=AsyncMock()
+        self.cog.cleanup_transcript_receiver=AsyncMock()
+        self.cog.verify_existing_public_changelog=AsyncMock()
         await self.cog.run_scan()
-        guild.fetch_channel.assert_awaited_once_with(relay.DEST)
-        reviews.council_log_destination.assert_awaited_once_with(guild,"OSRS Updates",create_if_missing=False)
-        self.cog.deliver_council_pending.assert_awaited_once()
-        self.assertIs(self.cog.deliver_council_pending.await_args.args[1],dest)
-        self.cog.subscriptions.return_value={relay.NEWS}
+        guild.fetch_channel.assert_not_awaited()
+        self.cog.enqueue_council_feed.assert_awaited_once_with(receiver)
+        self.cog.deliver_direct_pending.assert_awaited_once_with(receiver,public)
+        self.cog.cleanup_transcript_receiver.assert_awaited_once_with(receiver,public)
+        public.id=999
         await self.cog.run_scan()
-        self.assertEqual(self.cog.deliver_council_pending.await_count,2)
-        dest.parent_id=999
-        await self.cog.run_scan()
-        self.assertEqual(self.cog.deliver_council_pending.await_count,2)
+        self.cog.deliver_direct_pending.assert_awaited_once_with(receiver,public)
 
     async def test_migration_preserves_existing_sqlite_queue(self):
         self.cog.db.execute("DROP TABLE council_relay_pending")
@@ -200,72 +194,122 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.post_id(str(new.reference.message_id)),777)
         self.assertEqual(self.queued(),[])
 
-    async def test_transcripts_cleanup_only_verified_intake_after_copy(self):
+    def direct_public(self):
+        public=NS(id=relay.LEGACY_DEST)
+        public.fetch_message=AsyncMock(side_effect=lambda id: NS(id=id,author=NS(id=55),channel=public,attachments=[]))
+        self.cog.bot=NS(user=NS(id=55))
+        self.cog.send_source=AsyncMock(return_value=[NS(id=888),NS(id=889)])
+        return public
+
+    async def test_transcripts_cleanup_only_verified_public_after_copy(self):
         m=message(relay.NEWS,self.when,1)
         unrelated=message(relay.NEWS,self.when+dt.timedelta(seconds=1),2,guild=999)
         f=self.feed(m,unrelated,receiver_id=relay.TRANSCRIPT_RECEIVER)
-        self.cog.bot=NS(user=NS(id=55))
-        self.dest.fetch_message=AsyncMock(return_value=NS(id=777,author=NS(id=55),channel=self.dest))
+        public=self.direct_public()
         await self.cog.enqueue_council_feed(f)
-        await self.cog.cleanup_transcript_receiver(f,self.dest)
+        await self.cog.cleanup_transcript_receiver(f,public)
         m.delete.assert_not_called()
-        await self.cog.deliver_council_pending(f,self.dest,self.now)
-        await self.cog.cleanup_transcript_receiver(f,self.dest)
+        await self.cog.deliver_direct_pending(f,public,self.now)
+        m.delete.assert_not_called()
+        self.cog.send_source.assert_awaited_once()
+        self.assertIs(self.cog.send_source.await_args.args[0],public)
+        await self.cog.cleanup_transcript_receiver(f,public)
         m.delete.assert_awaited_once()
         unrelated.delete.assert_not_called()
         self.assertEqual(self.cog.db.execute("SELECT * FROM council_receiver_cleanup").fetchall(),[])
-        await self.cog.cleanup_transcript_receiver(f,self.dest)
+        await self.cog.cleanup_transcript_receiver(f,public)
         m.delete.assert_awaited_once()
 
     async def test_transcripts_cleanup_rejects_changed_provenance(self):
-        m=message(relay.CHANGE,self.when,1)
-        f=self.feed(m,receiver_id=relay.TRANSCRIPT_RECEIVER)
-        self.cog.bot=NS(user=NS(id=55))
-        self.dest.fetch_message=AsyncMock(return_value=NS(id=777,author=NS(id=55),channel=self.dest))
-        await self.cog.enqueue_council_feed(f)
-        await self.cog.deliver_council_pending(f,self.dest,self.now)
-        m.flags.is_crossposted=False
-        with self.assertLogs(relay.log,level="WARNING"):
-            await self.cog.cleanup_transcript_receiver(f,self.dest)
-        m.delete.assert_not_called()
-
-    async def test_transcripts_cleanup_requires_complete_bot_authored_intake(self):
         m=message(relay.NEWS,self.when,1)
         f=self.feed(m,receiver_id=relay.TRANSCRIPT_RECEIVER)
-        self.cog.bot=NS(user=NS(id=55))
-        self.dest.fetch_message=AsyncMock(return_value=NS(id=777,author=NS(id=999),channel=self.dest))
+        public=self.direct_public()
         await self.cog.enqueue_council_feed(f)
-        await self.cog.deliver_council_pending(f,self.dest,self.now)
+        await self.cog.deliver_direct_pending(f,public,self.now)
+        m.flags.is_crossposted=False
         with self.assertLogs(relay.log,level="WARNING"):
-            await self.cog.cleanup_transcript_receiver(f,self.dest)
+            await self.cog.cleanup_transcript_receiver(f,public)
         m.delete.assert_not_called()
 
-    async def test_transcripts_receiver_works_without_loggedmsgs(self):
+    async def test_transcripts_cleanup_requires_complete_bot_authored_public_parts(self):
+        m=message(relay.NEWS,self.when,1)
+        f=self.feed(m,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        public=self.direct_public()
+        public.fetch_message.side_effect=lambda id: NS(id=id,author=NS(id=999 if id==889 else 55),channel=public,attachments=[])
+        await self.cog.enqueue_council_feed(f)
+        await self.cog.deliver_direct_pending(f,public,self.now)
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.cleanup_transcript_receiver(f,public)
+        m.delete.assert_not_called()
+
+    async def test_direct_failure_retains_original_and_reservation(self):
+        m=message(relay.NEWS,self.when,1)
+        f=self.feed(m,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        public=self.direct_public()
+        self.cog.send_source.side_effect=RuntimeError("send interrupted")
+        await self.cog.enqueue_council_feed(f)
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.deliver_direct_pending(f,public,self.now)
+            await self.cog.deliver_direct_pending(f,public,self.now)
+        await self.cog.cleanup_transcript_receiver(f,public)
+        m.delete.assert_not_called()
+        self.cog.send_source.assert_awaited_once()
+        self.assertEqual(self.cog.post_id(str(m.reference.message_id)),-1)
+
+    async def test_direct_cleanup_requires_public_attachment_copy(self):
+        m=message(relay.NEWS,self.when,1)
+        m.attachments=[NS(filename="image.png",size=40)]
+        f=self.feed(m,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        public=self.direct_public()
+        await self.cog.enqueue_council_feed(f)
+        await self.cog.deliver_direct_pending(f,public,self.now)
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.cleanup_transcript_receiver(f,public)
+        m.delete.assert_not_called()
+
+    async def test_direct_changelog_cleanup_requires_correct_public_thread_button(self):
         from unittest.mock import Mock
-        guild=Mock()
-        guild.me=NS(id=10)
-        receiver=Mock(spec=discord.TextChannel)
-        receiver.id=relay.TRANSCRIPT_RECEIVER
-        guild.get_channel.side_effect=lambda cid: receiver if cid==relay.TRANSCRIPT_RECEIVER else None
-        dest=Mock(spec=discord.Thread)
-        dest.id=relay.DEST
-        dest.parent_id=relay.COUNCIL_PARENT
-        dest.is_private.return_value=False
-        dest.locked=False
-        dest.permissions_for.return_value=NS(view_channel=True,send_messages_in_threads=True,
-                                            read_message_history=True,embed_links=True,attach_files=True)
-        guild.fetch_channel=AsyncMock(return_value=dest)
-        reviews=NS(council_log_destination=AsyncMock(return_value=dest))
-        self.cog.bot=NS(get_guild=lambda _:guild,get_cog=lambda _:reviews,intents=NS(message_content=True))
-        self.cog.last_preflight=None
-        self.cog.subscriptions=AsyncMock(return_value=relay.SOURCES)
-        self.cog.enqueue_council_feed=AsyncMock()
-        self.cog.deliver_council_pending=AsyncMock()
-        self.cog.cleanup_transcript_receiver=AsyncMock()
-        await self.cog.run_scan()
-        self.cog.enqueue_council_feed.assert_awaited_once_with(receiver)
-        self.cog.cleanup_transcript_receiver.assert_awaited_once_with(receiver,dest)
-        self.assertIs(self.cog.deliver_council_pending.await_args.args[0],receiver)
+        m=message(relay.CHANGE,self.when,1)
+        f=self.feed(m,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        public=self.direct_public()
+        name=relay.changelog_title(self.when.astimezone(relay.NY).date())
+        thread=Mock(spec=discord.Thread)
+        thread.id=999
+        thread.parent_id=relay.LEGACY_DEST
+        thread.name=name
+        thread.is_private.return_value=False
+        thread.fetch_message=AsyncMock(side_effect=lambda id: NS(id=id,author=NS(id=55),channel=thread,attachments=[]))
+        parent=NS(id=8888,channel=public,author=NS(id=55),content=name,components=[])
+        public.fetch_message.side_effect=lambda id: parent
+        self.cog.get_public_changelog_parent=AsyncMock(return_value=parent)
+        self.cog.changelog_thread=AsyncMock(return_value=thread)
+        self.cog.link_changelog=AsyncMock()
+        self.cog.bot.fetch_channel=AsyncMock(return_value=thread)
+        await self.cog.enqueue_council_feed(f)
+        await self.cog.deliver_direct_pending(f,public,self.now)
+        self.cog.changelog_thread.assert_awaited_once_with(public,parent,name)
+        self.cog.link_changelog.assert_awaited_once_with(parent,thread)
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.cleanup_transcript_receiver(f,public)
+        m.delete.assert_not_called()
+        parent.components=[NS(children=[NS(url=f"https://discord.com/channels/{relay.GUILD}/{thread.id}")])]
+        await self.cog.cleanup_transcript_receiver(f,public)
+        m.delete.assert_awaited_once()
+
+    async def test_same_day_changelog_reuses_existing_daily_card(self):
+        public=self.direct_public()
+        day=self.when.astimezone(relay.NY).date()
+        name=relay.changelog_title(day)
+        parent=NS(id=888,author=NS(id=55),content=name,embeds=[],attachments=[],created_at=self.when)
+        async def history(**kwargs):
+            yield parent
+        public.history=history
+        public.send=AsyncMock()
+        public.fetch_message.side_effect=lambda id: parent
+        first=await self.cog.get_public_changelog_parent(public,day)
+        second=await self.cog.get_public_changelog_parent(public,day)
+        self.assertEqual(first.id,second.id)
+        public.send.assert_not_called()
 
 
 class PublicRelayTests(unittest.IsolatedAsyncioTestCase):
