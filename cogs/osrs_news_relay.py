@@ -330,7 +330,7 @@ class OSRSNewsRelay(commands.Cog):
         # Pin the actual existing Council thread. Never create replacement channels.
         dest = await guild.fetch_channel(DEST)
         if (not isinstance(dest, discord.Thread) or dest.parent_id != COUNCIL_PARENT or
-                dest.name != "OSRS Updates" or dest.is_private() or dest.locked):
+                dest.is_private() or dest.locked):
             log.warning("OSRS Council relay: unexpected or locked destination; not sending")
             return
         reviews = self.bot.get_cog("MemberReviews")
