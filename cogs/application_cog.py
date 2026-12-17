@@ -26,7 +26,7 @@ from novus_emojis import EMOJIS
 from novus_brand_palette import CHAMPAGNE
 from trial_ticket_topic import trial_ticket_identity
 from novus_artwork import novus_icon_url
-from novus_channels import TRANSCRIPT_CHANNEL, WELCOME_CHANNELS, AREA51_CHANNEL
+from novus_channels import TRANSCRIPT_CHANNEL, WELCOME_CHANNELS, AREA51_CHANNEL, COX_GUIDE_CHANNEL
 from novus_roles import ROLE_IDS, canonical_role_names, GUILD_ID, APPLICATION_CATEGORY_ID, STAFF_IDS, MOD_CHAT_ID, TRIAL_HUB_ID
 from common import WOM_API_KEY, sanitize_rsn
 from rpp_progress import RPP_KC, rpp_progress, rpp_complete
@@ -603,7 +603,7 @@ WELCOME_TEXT = """## Welcome to Novus!
 
 **{pb1}PB Leaderboard:** View records and submit PBs in {pb_leaderboard}.
 
-**Raid Guides:** {tob_guide} • {toa_guide} • {tfa_guide}
+**Raid Guides:** {cox_guide} • {tob_guide} • {toa_guide} • {tfa_guide}
 
 -# PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.
 
@@ -641,6 +641,7 @@ def approval_welcome_embed(body, applicant_id, *, test=False):
     if description.startswith("## Full Membership Granted"):
         description = re.sub(r"\n{3,}(?=### Getting Started)", "\n\n", description)
         description = description.removesuffix("\n\nSee you on 346!").rstrip()
+        description = description.replace("## Full Membership Granted", "## NOVUS | Membership Granted", 1)
     else:
         description = description.replace("See you on 346!", "See you on `346`!")
     for rank in ("Squire", "Duellist"):
@@ -663,6 +664,25 @@ def approval_welcome_body(message):
         e.description or "" for e in getattr(message, "embeds", ()))
 
 
+def is_full_welcome_delivery(message, applicant_id, report_id, *, graduating=False, test=False):
+    reference=getattr(message,"reference",None)
+    if reference and reference.message_id!=report_id:
+        return False
+    content=message.content
+    body=approval_welcome_body(message)
+    if test:
+        identity=content.startswith("**Staff test - welcome preview (no roles changed)**")
+    else:
+        identity=content==f"<@{applicant_id}>" or content.startswith(f"<@{applicant_id}>\n")
+        if graduating:
+            identity=identity or content.startswith(f"## Congratulations, <@{applicant_id}>!")
+    if not identity:
+        return False
+    if graduating:
+        return "## Congratulations!" in body or content.startswith(f"## Congratulations, <@{applicant_id}>!")
+    return any(marker in body for marker in ("## NOVUS | Membership Granted","## Full Membership Granted","## Welcome to Novus!")) and not is_trial_grant_notice(body,applicant_id)
+
+
 def is_recorded_graduation(channel_id,report_id,applicant_id,pathway):
     if not applicant_id:return False
     with closing(db()) as conn:
@@ -674,7 +694,7 @@ def welcome_text(guild,*,trial=False):
         "create-lfg", "join-novus",
         "support-hub", "pb-leaderboard", "tob-guide", "toa-guide", "tfa-guide",
     )
-    tokens = {}
+    tokens = {"cox_guide": f"<#{COX_GUIDE_CHANNEL}>"}
     channel_ids = WELCOME_CHANNELS
     for name in channel_names:
         tokens[name.replace("-", "_")] = f"<#{channel_ids[name]}>"
@@ -693,6 +713,11 @@ def welcome_text(guild,*,trial=False):
 
 def is_staff(member):
     return any(role.id in STAFF for role in getattr(member, "roles", ()))
+
+def normalize_referral(value):
+    value=value.strip()
+    return {"reddit":"Reddit","discord":"Discord","youtube":"YouTube","twitch":"Twitch","google":"Google","in-game":"In-game","friend":"Friend"}.get(value.casefold(),value)
+
 
 def primary_name(nickname):
     value = re.split(r"[|/]", nickname or "")[0].strip()
@@ -1255,7 +1280,7 @@ class ApplicationView(LoggedView):
     async def complete_application(self, interaction, button):
         await self.cog.open_application_form(interaction)
 
-    @discord.ui.button(label="Revise Application", style=discord.ButtonStyle.secondary, custom_id="novus:application:resubmit:v1", row=3)
+    @discord.ui.button(label="Revise Application", style=discord.ButtonStyle.secondary, custom_id="novus:application:resubmit:v1", row=0)
     async def resubmit(self, interaction, button):
         await self.cog.open_resubmit_form(interaction)
 
@@ -1485,7 +1510,7 @@ class ApplicationCog(commands.Cog):
                     f=card.fields[i]
                     if f.name=="Application Status" and f.value=="Thanks! Your application is ready for staff review.":
                         card.remove_field(i)
-                        card.description="\n".join(filter(None, [(card.description or "").rstrip(), f"{check()} **Ready for review**"]))
+                        card.description="\n\n".join(filter(None, [(card.description or "").rstrip(), f"{check()} **Ready for review**"]))
             return card
         if not self.uses_native_ticket_marker(channel):
             return card
@@ -1516,7 +1541,9 @@ class ApplicationCog(commands.Cog):
         view = ApplicationView(self,rsn,verified=form and review,submitted=resubmit,
                                approved=review and not form and not resubmit,
                                separate_prompt=not form)
-        if application_button_layout(rows) != application_button_layout(view.to_components()):
+        actual=[item for row in application_button_layout(rows) for item in row]
+        desired=[item for row in application_button_layout(view.to_components()) for item in row]
+        if sorted(actual,key=lambda item: str(item[0])) != sorted(desired,key=lambda item: str(item[0])):
             return None
         return view.enable_native_archive()
 
@@ -1547,7 +1574,7 @@ class ApplicationCog(commands.Cog):
             if view is None:
                 logger.warning("Native application archive move withheld: unexpected controls channel=%s",channel.id)
                 return
-            await report.edit(view=view,allowed_mentions=discord.AllowedMentions.none())
+            await self.edit_preserving_gear(report,report.embeds,view=view)
         fresh = await channel.fetch_message(report_id)
         if fresh.author.id != self.bot.user.id or not fresh.embeds or not public_report(fresh.embeds[0]) or len(archive_buttons(fresh)) != 1 or get_report(channel.id) != row:
             raise RuntimeError("Native application archive move readback mismatch")
@@ -2132,8 +2159,15 @@ class ApplicationCog(commands.Cog):
         cards=[card.copy() for card in cards]
         files=[]
         try:
-            if message.attachments:
+            if getattr(message,"attachments",None):
                 files=await self.fresh_gear_uploads(cards,message.attachments)
+                kwargs["attachments"]=files
+            elif len(cards)>1 and cards[1].title in DETAILS_TITLES and any(c.image.url for c in cards[1:]):
+                # Some Discord readbacks omit the attachment list for embedded files.
+                # Re-upload the verified CDN originals instead of relying on stale URLs.
+                files=await self.download_gear_files(message.guild,cards[1:])
+                for card,file in zip((c for c in cards[1:] if c.image.url),files):
+                    card.set_image(url=f"attachment://{file.filename}")
                 kwargs["attachments"]=files
             return await message.edit(embeds=cards,allowed_mentions=discord.AllowedMentions.none(),**kwargs)
         finally:
@@ -2147,9 +2181,6 @@ class ApplicationCog(commands.Cog):
         report=await channel.fetch_message(report_id)
         if report.author.id!=self.bot.user.id or len(report.embeds)<2 or report.embeds[0].title not in REPORT_TITLES:
             return
-        offer=trial_offer(channel.id,report_id)
-        approved=bool(final_approval(channel.id,report_id))
-        resolved=approved or bool(offer and offer[4] is not None)
         cards=[e.copy() for e in report.embeds]
         changed=False
         for card in cards:
@@ -2172,7 +2203,7 @@ class ApplicationCog(commands.Cog):
                     await self.confirm_combined_application(channel,report_id,expected)
                     logger.info("Application gear embedding verified channel=%s report=%s",channel.id,report_id)
             else:
-                await report.edit(**kwargs,allowed_mentions=discord.AllowedMentions.none())
+                await self.edit_preserving_gear(report,cards,**kwargs)
         self.gear_display_reconciled.add(key)
         prompt_id=get_form_prompt(channel.id)
         if prompt_id and prompt_id!=report_id:
@@ -2184,21 +2215,6 @@ class ApplicationCog(commands.Cog):
                 if prompt:await prompt.delete()
                 with closing(db()) as conn,conn:
                     conn.execute("DELETE FROM application_form_prompts WHERE channel_id=? AND message_id=?",(channel.id,prompt_id))
-        if not resolved:return
-        role_names=("moderator","trial moderator","council") if self.uses_native_ticket_marker(channel) else ("moderator","trial moderator")
-        roles=[channel.guild.get_role(ROLE_IDS[n]) for n in role_names]
-        if all(roles):
-            exact=legacy_application_staff_notice_texts(roles) | {application_staff_notice_text(roles)}
-            with closing(db()) as conn:
-                notice_row=conn.execute("SELECT message_id FROM application_staff_notices WHERE channel_id=? AND report_id=?",(channel.id,report_id)).fetchone()
-            if notice_row:
-                try:
-                    old=await channel.fetch_message(notice_row[0])
-                    if old.author.id==self.bot.user.id and old.content in exact and not old.embeds and not old.attachments and not old.components:
-                        await old.delete()
-                except discord.NotFound:pass
-        logger.info("Submitted application cleanup reconciled channel=%s report=%s",channel.id,report_id)
-
     async def update_form_prompt(self, channel, content):
         prompt_id = get_form_prompt(channel.id)
         if prompt_id:
@@ -2660,7 +2676,7 @@ class ApplicationCog(commands.Cog):
                 updates = {}
                 if account_type: updates["Account Type"] = account_type
                 if pathway: updates["Membership Pathway"] = APPLICATION_OPTIONS[pathway]
-                if referral: updates["How They Found Us"] = discord.utils.escape_markdown(referral)
+                if referral: updates["How They Found Us"] = discord.utils.escape_markdown(normalize_referral(referral))
                 if details: updates["Additional Information"] = discord.utils.escape_markdown(details)
                 if any(not (updates.get(k) or values.get(k)) for k in ("Account Type", "Membership Pathway", "How They Found Us")):
                     return await notice(interaction, True, "Complete any missing required answers.", ephemeral=True)
@@ -2782,7 +2798,7 @@ class ApplicationCog(commands.Cog):
         if not self.form_allowed(channel, interaction.user, report_id):
             await notice(interaction, False, "This form is no longer available to you.", ephemeral=True)
             return
-        referral = referral.strip()
+        referral = normalize_referral(referral)
         details = details.strip()
         if account_type not in ("Main", "Ironman") or pathway not in APPLICATION_OPTIONS or not referral or not 1 <= len(attachments) <= 4:
             await notice(interaction, False, "Please complete all required fields and include gear screenshots. Reopen the form to try again.", ephemeral=True)
@@ -3474,9 +3490,9 @@ class ApplicationCog(commands.Cog):
         if get_form_prompt(channel.id):
             await self.remove_completed_form_prompt(channel,report_id)
         graduating=not test and is_recorded_graduation(channel.id,report_id,applicant_id,pathway)
-        # Reply reference identifies the welcome even if a restart interrupted the database write.
+        # Recover either old reply-based or new standalone welcomes before posting.
         async for candidate in channel.history(limit=150, after=report):
-            if candidate.author.id == self.bot.user.id and candidate.reference and candidate.reference.message_id == report_id and ("## Welcome to Novus!" in approval_welcome_body(candidate) or "## Full Membership Granted" in approval_welcome_body(candidate) or (graduating and (candidate.content.startswith(f"## Congratulations, <@{applicant_id}>!") or (candidate.content==f"<@{applicant_id}>" and "## Congratulations!" in approval_welcome_body(candidate))))):
+            if candidate.author.id == self.bot.user.id and is_full_welcome_delivery(candidate,applicant_id,report_id,graduating=graduating,test=test):
                 mark_welcome_delivered(channel.id, report_id, candidate.id)
                 return
         rank = "Squire"
@@ -3489,7 +3505,7 @@ class ApplicationCog(commands.Cog):
                     rank = "Duellist"
         body=graduation_welcome(applicant_id,pathway,rank=rank) if graduating else full_member_welcome(channel.guild,applicant_id,test=test,rank=rank)
         content, card = approval_welcome_embed(body, applicant_id, test=test)
-        welcome = await channel.send(content, embed=card, reference=report.to_reference(fail_if_not_exists=False), mention_author=False, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
+        welcome = await channel.send(content, embed=card, allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=applicant_id)] if applicant_id and not test else False, roles=False, everyone=False))
         mark_welcome_delivered(channel.id, report_id, welcome.id)
         logger.info("Application welcome delivered channel=%s report=%s welcome=%s", channel.id, report_id, welcome.id)
 
@@ -3502,15 +3518,18 @@ class ApplicationCog(commands.Cog):
         except discord.NotFound:
             self.welcome_layout_checked.add((channel.id, report_id))
             return
-        if (message.author.id == self.bot.user.id and message.reference
-                and message.reference.message_id == report_id
+        if (message.author.id == self.bot.user.id
+                and (not message.reference or message.reference.message_id == report_id)
                 and message.content == f"<@{applicant_id}>"
                 and len(message.embeds) == 1):
             card = message.embeds[0].copy()
             original = card.description or ""
-            if original.startswith("## Full Membership Granted") and "### Getting Started" in original:
+            if original.startswith(("## Full Membership Granted","## NOVUS | Membership Granted")) and "### Getting Started" in original:
                 revised = re.sub(r"\n{3,}(?=### Getting Started)", "\n\n", original)
                 revised = revised.removesuffix("\n\nSee you on `346`!").rstrip()
+                revised = revised.replace("## Full Membership Granted", "## NOVUS | Membership Granted", 1)
+                if f"<#{COX_GUIDE_CHANNEL}>" not in revised:
+                    revised = revised.replace("**Raid Guides:** ", f"**Raid Guides:** <#{COX_GUIDE_CHANNEL}> • ", 1)
                 if revised != original:
                     card.description = revised
                     await message.edit(embed=card, allowed_mentions=discord.AllowedMentions.none())
@@ -3557,14 +3576,18 @@ class ApplicationCog(commands.Cog):
         if not native_review_ticket(channel):return
         report=await channel.fetch_message(report_id)
         if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:return
-        if any(getattr(c,"custom_id",None)=="novus:application:archive-delete:v1" for r in report.components for c in r.children):return
+        archive_id="novus:ticket:v1:archive" if self.uses_native_ticket_marker(channel) else "novus:application:archive-delete:v1"
+        if any(getattr(c,"custom_id",None)==archive_id for r in report.components for c in r.children):return
         row=get_report(channel.id)
         if not row or row[2]!=report_id:return
         approved=bool(final_approval(channel.id,report_id))
         trial=await self.trial_context(channel,row[0]) if not approved else None
         compact=any(f.name=="Trial Member Graduation" and any(x in f.value for x in ("**Raid Trial completed**","**KC requirement met**","**RPP benchmarks met**")) for f in private_eligibility(report).fields)
         view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel.id,report_id)),approved=approved,submitted=bool(form_submission(channel.id,report_id)),separate_prompt=bool(get_form_prompt(channel.id)),trial=bool(trial),graduation=(trial["approval_pathway"] if graduation_ready(trial) else (compact if approved else False)))
-        self.add_native_delete_control(view)
+        if self.uses_native_ticket_marker(channel):
+            view.enable_native_archive()
+        else:
+            self.add_native_delete_control(view)
         await self.edit_preserving_gear(report,report.embeds,view=view)
         logger.info("Native ticket delete control attached channel=%s report=%s",channel.id,report_id)
 
@@ -3777,7 +3800,7 @@ class ApplicationCog(commands.Cog):
                 async for candidate in channel.history(limit=None,after=report):
                     if candidate.author.id!=self.bot.user.id or is_trial_grant_notice(approval_welcome_body(candidate),row[0]):
                         continue
-                    if (candidate.content.startswith(f"<@{row[0]}>") and ("## Welcome to Novus!" in approval_welcome_body(candidate) or "## Full Membership Granted" in approval_welcome_body(candidate) or "## Congratulations!" in approval_welcome_body(candidate))) or candidate.content.startswith(f"## Congratulations, <@{row[0]}>!"):
+                    if (candidate.content.startswith(f"<@{row[0]}>") and ("## Welcome to Novus!" in approval_welcome_body(candidate) or "## Full Membership Granted" in approval_welcome_body(candidate) or "## NOVUS | Membership Granted" in approval_welcome_body(candidate) or "## Congratulations!" in approval_welcome_body(candidate))) or candidate.content.startswith(f"## Congratulations, <@{row[0]}>!"):
                         sent=candidate
                         break
             content, card = approval_welcome_embed(desired,row[0])
@@ -3785,7 +3808,7 @@ class ApplicationCog(commands.Cog):
                 if not approval_welcome_matches(sent,content,card):
                     sent=await sent.edit(content=content,embed=card,allowed_mentions=discord.AllowedMentions.none())
             else:
-                sent=await channel.send(content,embed=card,reference=report.to_reference(fail_if_not_exists=False),mention_author=False,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
+                sent=await channel.send(content,embed=card,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
             confirmed=await channel.fetch_message(sent.id)
             if confirmed.author.id!=self.bot.user.id or not approval_welcome_matches(confirmed,content,card):
                 raise RuntimeError("At-Attin welcome readback mismatch")
@@ -3886,14 +3909,21 @@ class ApplicationCog(commands.Cog):
                             else:
                                 # Keep legacy cards and evidence intact; only restyle the neutral review line and thumbnails.
                                 cards[0].set_thumbnail(url=novus_icon_url(channel.guild))
+                                cards[0].description=re.sub(r"(?<!\n)\n(?=[^\n]*\*\*Ready for review\*\*$)", "\n\n", cards[0].description or "") or None
                                 for i in reversed(range(len(cards[0].fields))):
                                     field=cards[0].fields[i]
                                     if field.name=="Application Status" and field.value=="Thanks! Your application is ready for staff review.":
                                         cards[0].remove_field(i)
-                                        cards[0].description="\n".join(filter(None, [(cards[0].description or "").rstrip(), f"{check()} **Ready for review**"]))
+                                        cards[0].description="\n\n".join(filter(None, [(cards[0].description or "").rstrip(), f"{check()} **Ready for review**"]))
                                 for card in cards[1:2]:
                                     if card.thumbnail.url:
                                         card.set_thumbnail(url=novus_icon_url(channel.guild))
+                            for detail in cards[1:]:
+                                for i,field in enumerate(detail.fields):
+                                    if field.name=="How They Found Us":
+                                        value=normalize_referral(field.value)
+                                        if value!=field.value:
+                                            detail.set_field_at(i,name=field.name,value=value,inline=field.inline)
                             if [e.to_dict() for e in cards]!=[e.to_dict() for e in report.embeds]:
                                 await self.edit_preserving_gear(report,cards)
                                 if self.uses_native_ticket_marker(channel) and current.thumbnail.url:
@@ -4046,7 +4076,7 @@ class ApplicationCog(commands.Cog):
                                 logger.info("Active trial staff card updated channel=%s report=%s pathway=%s",channel_id,report_id,trial["pathway"])
                 except Exception:
                     logger.exception("Application trial delivery retry failed channel=%s",channel_id)
-        # Retry undelivered staff notices independently of layout migration.
+        # Clean up recorded redundant pings independently of layout migration.
         for channel_id, report_id in submitted_reports:
             channel=guild.get_channel(channel_id)
             if isinstance(channel,discord.TextChannel) and channel.category_id==CATEGORY:
@@ -4081,7 +4111,7 @@ class ApplicationCog(commands.Cog):
                     trial=not approved and bool(await self.trial_context(channel,row[0]))
                     desired_view=ApplicationView(self,row[1],verified=bool(gear_reviewer(channel_id,report_id)),approved=approved,submitted=True,separate_prompt=bool(get_form_prompt(channel_id)),trial=trial,native_archive=self.uses_native_ticket_marker(channel))
                     if application_button_layout([action_row.to_dict() for action_row in current.components])!=application_button_layout(desired_view.to_components()):
-                        await current.edit(view=desired_view,allowed_mentions=discord.AllowedMentions.none())
+                        await self.edit_preserving_gear(current,current.embeds,view=desired_view)
                         logger.info("Application controls revised channel=%s report=%s approved=%s",channel_id,report_id,approved)
                     self.layout_reconciled.add((channel_id,report_id))
             except Exception:
@@ -4174,99 +4204,56 @@ class ApplicationCog(commands.Cog):
                 logger.exception("Application ticket recovery failed channel=%s", channel.id)
 
     async def notify_application_staff(self,channel,report_id):
+        """Remove only previously recorded, bot-authored application staff pings."""
+        row=get_report(channel.id)
+        if not row or row[2]!=report_id or not row[0]:
+            return
         if self.uses_native_ticket_marker(channel):
             adapter=self.bot.get_cog("NativeTicketCog")
             owner=await adapter.production_ticket_owner(channel,"application") if adapter else None
-            row=get_report(channel.id)
-            if not owner or not row or row[0]!=owner.id or row[2]!=report_id:
+            if not owner or row[0]!=owner.id:
                 return
-        """One notice per new application, after gear evidence and submission are saved."""
         try:
-            if channel.id==TEST_CHANNEL or final_approval(channel.id,report_id) or trial_offer(channel.id,report_id):
-                return
-            row=get_report(channel.id)
-            if not row or row[2]!=report_id or not row[0]:
-                return
             with closing(db()) as conn:
-                enabled=conn.execute("SELECT value FROM bot_stats WHERE key=?",("application_staff_notices_enabled_at",)).fetchone()
-                submission=conn.execute("SELECT submitted_at FROM application_form_submissions WHERE channel_id=? AND report_id=?",(channel.id,report_id)).fetchone()
                 sent=conn.execute("SELECT message_id FROM application_staff_notices WHERE channel_id=? AND report_id=?",(channel.id,report_id)).fetchone()
-            if not submission or not enabled:
+            if not sent:
                 return
-            submitted_at=datetime.datetime.fromisoformat(submission[0])
-            # Staff explicitly requested a notice for this already-submitted, still-open ticket.
-            requested_backfill=(channel.id,report_id)==(1577004224448036864,1577004263383769214)
-            if submitted_at<datetime.datetime.fromisoformat(enabled[0]) and not requested_backfill:
+            checked=getattr(self,"staff_notice_layout_reconciled",None)
+            if checked is None:
+                checked=self.staff_notice_layout_reconciled=set()
+            if sent[0] in checked:
                 return
-            report=await channel.fetch_message(report_id)
-            if report.author.id!=self.bot.user.id or len(report.embeds)<2 or report.embeds[1].title not in DETAILS_TITLES or not report.embeds[1].image.url:
+            roles=[channel.guild.get_role(ROLE_IDS[name]) for name in ("moderator","trial moderator","council")]
+            exact=set()
+            for group in (roles[:2],roles):
+                if all(group):
+                    exact.update(legacy_application_staff_notice_texts(group))
+                    exact.add(application_staff_notice_text(group))
+            if not exact:
                 return
-            role_names=("moderator","trial moderator","council") if self.uses_native_ticket_marker(channel) else ("moderator","trial moderator")
-            roles=[channel.guild.get_role(ROLE_IDS[name]) for name in role_names]
-            if not channel.guild.me or any(role is None for role in roles):
-                logger.warning("Application staff notice deferred: role mapping unavailable")
-                return
-            def can_notify(target):
-                perms=target.permissions_for(channel.guild.me)
-                return perms.send_messages and perms.read_message_history and all(target.permissions_for(role).view_channel and (role.mentionable or perms.mention_everyone) for role in roles)
             destinations=[channel]
             fallback=channel.guild.get_channel(MOD_CHAT_ID)
             if isinstance(fallback,discord.TextChannel) and fallback.id!=channel.id:
                 destinations.append(fallback)
-            local_text=application_staff_notice_text(roles)
-            fallback_text=f"{local_text}\n{report.jump_url}"
-            legacy=legacy_application_staff_notice_texts(roles)
-            # Existing notices are edited in place, never reposted or re-pinged.
-            if sent:
-                migrated=getattr(self,"staff_notice_layout_reconciled",None)
-                if migrated is None:
-                    migrated=self.staff_notice_layout_reconciled=set()
-                if sent[0] in migrated:
-                    return
-                for dest in destinations:
-                    try:
-                        existing=await dest.fetch_message(sent[0])
-                    except discord.NotFound:
-                        continue
-                    except discord.Forbidden:
-                        continue
-                    expected=local_text if dest.id==channel.id else fallback_text
-                    old=legacy if dest.id==channel.id else {f"{t}\n{report.jump_url}" for t in legacy}
-                    if (existing.author.id==self.bot.user.id and not existing.embeds
-                            and not existing.attachments and not existing.components
-                            and existing.content in old):
-                        await existing.edit(content=expected,allowed_mentions=discord.AllowedMentions.none())
-                        logger.info("Application staff notice layout updated channel=%s notice=%s",channel.id,existing.id)
-                    migrated.add(sent[0])
-                    return
+            report=await channel.fetch_message(report_id)
+            if report.author.id!=self.bot.user.id or not report.embeds or report.embeds[0].title not in REPORT_TITLES:
                 return
-            message=None
             for dest in destinations:
-                if not dest.permissions_for(channel.guild.me).read_message_history:
+                try:
+                    existing=await dest.fetch_message(sent[0])
+                except discord.NotFound:
                     continue
-                expected=local_text if dest.id==channel.id else fallback_text
-                old=legacy if dest.id==channel.id else {f"{t}\n{report.jump_url}" for t in legacy}
-                async for candidate in dest.history(limit=None,after=submitted_at):
-                    if candidate.author.id==self.bot.user.id and candidate.content in (old | {expected}):
-                        message=candidate
-                        if candidate.content in old and not candidate.embeds and not candidate.attachments and not candidate.components:
-                            await candidate.edit(content=expected,allowed_mentions=discord.AllowedMentions.none())
-                        break
-                if message:
-                    break
-            if message is None:
-                dest=next((d for d in destinations if can_notify(d)),None)
-                if not dest:
-                    logger.warning("Application staff notice deferred: cannot ping both staff roles channel=%s",channel.id)
-                    return
-                if final_approval(channel.id,report_id) or trial_offer(channel.id,report_id):
-                    return
-                message=await dest.send(local_text if dest.id==channel.id else fallback_text,allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False,replied_user=False))
-            with closing(db()) as conn,conn:
-                conn.execute("INSERT OR IGNORE INTO application_staff_notices VALUES (?,?,?)",(channel.id,report_id,message.id))
-            logger.info("Application staff notice confirmed channel=%s report=%s notice=%s destination=%s",channel.id,report_id,message.id,message.channel.id)
+                expected=exact if dest.id==channel.id else {f"{t}\n{report.jump_url}" for t in exact}
+                if (existing.author.id==self.bot.user.id and not existing.webhook_id
+                        and existing.content in expected and not existing.embeds
+                        and not existing.attachments and not existing.components and not existing.pinned):
+                    await existing.delete()
+                    logger.info("Redundant application staff notice removed channel=%s notice=%s",channel.id,existing.id)
+                checked.add(sent[0])
+                return
+            checked.add(sent[0])
         except Exception:
-            logger.exception("Application staff notice pending retry channel=%s report=%s",channel.id,report_id)
+            logger.exception("Application staff notice cleanup pending retry channel=%s report=%s",channel.id,report_id)
 
     async def remind_incomplete_application(self,channel,report,applicant_id):
         """One private-ticket nudge after 24 hours of inactivity; never remind a submitted applicant."""
