@@ -162,6 +162,7 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         self.cog.enqueue_council_feed=AsyncMock()
         self.cog.deliver_direct_pending=AsyncMock()
         self.cog.cleanup_transcript_receiver=AsyncMock()
+        self.cog.position_direct_changelogs=AsyncMock()
         self.cog.verify_existing_public_changelog=AsyncMock()
         await self.cog.run_scan()
         guild.fetch_channel.assert_not_awaited()
@@ -310,6 +311,76 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         second=await self.cog.get_public_changelog_parent(public,day)
         self.assertEqual(first.id,second.id)
         public.send.assert_not_called()
+
+
+    async def test_direct_batch_news_before_same_day_changelog(self):
+        earlier=message(relay.CHANGE,self.when,1)
+        later=message(relay.NEWS,self.when+dt.timedelta(seconds=30),2)
+        f=self.feed(earlier,later,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        public=self.direct_public()
+        parent=NS(id=9900)
+        thread=NS(id=9901)
+        self.cog.get_public_changelog_parent=AsyncMock(return_value=parent)
+        self.cog.changelog_thread=AsyncMock(return_value=thread)
+        self.cog.link_changelog=AsyncMock()
+        self.cog.send_source.side_effect=[[NS(id=8800)],[NS(id=9902)]]
+        await self.cog.enqueue_council_feed(f)
+        await self.cog.deliver_direct_pending(f,public,self.now)
+        self.assertEqual([c.args[1]["source"] for c in self.cog.send_source.await_args_list],
+                         [relay.NEWS,relay.CHANGE])
+        self.assertIs(self.cog.send_source.await_args_list[0].args[0],public)
+        self.assertIs(self.cog.send_source.await_args_list[1].args[0],thread)
+
+    async def test_late_news_moves_only_changelog_link_and_updates_receipts(self):
+        from unittest.mock import Mock
+        public=self.direct_public()
+        day=self.when.astimezone(relay.NY).date()
+        title=relay.changelog_title(day)
+        url=f"https://discord.com/channels/{relay.GUILD}/999"
+        def card(mid):
+            return NS(id=mid,channel=public,author=NS(id=55),content=title,embeds=[],attachments=[],
+                      components=[NS(children=[NS(url=url)])],delete=AsyncMock())
+        old=card(100)
+        new=card(300)
+        thread=Mock(spec=discord.Thread)
+        thread.id=999
+        thread.parent_id=relay.LEGACY_DEST
+        thread.name=title
+        thread.is_private.return_value=False
+        self.cog.bot.fetch_channel=AsyncMock(return_value=thread)
+        public.send=AsyncMock(return_value=new)
+        public.fetch_message.side_effect=lambda id:{100:old,300:new}[id]
+        self.cog.setting(f"public_changelog_parent_v1:{day.isoformat()}","100")
+        self.cog.setting("standalone_changelog:100","999")
+        self.cog.db.execute("INSERT INTO direct_public_receipts VALUES (?,?,?,?,?)",
+                            ("change",100,999,relay.CHANGE,self.when.isoformat()))
+        self.cog.db.execute("INSERT INTO direct_public_receipts VALUES (?,?,?,?,?)",
+                            ("news",200,None,relay.NEWS,self.when.isoformat()))
+        self.cog.db.execute("INSERT INTO direct_public_parts VALUES (?,?,?)",("news",0,200))
+        self.cog.db.execute("INSERT INTO relayed VALUES (?,?)",("change",100))
+        await self.cog.position_direct_changelogs(public)
+        public.send.assert_awaited_once()
+        old.delete.assert_awaited_once()
+        self.assertEqual(public.send.await_args.kwargs["view"].children[0].url,url)
+        self.assertEqual(self.cog.get_setting(f"public_changelog_parent_v1:{day.isoformat()}"),"300")
+        self.assertEqual(self.cog.get_setting("standalone_changelog:300"),"999")
+        self.assertEqual(self.cog.post_id("change"),300)
+        self.assertEqual(self.cog.db.execute("SELECT parent_id FROM direct_public_receipts WHERE source_key='change'").fetchone()[0],300)
+        await self.cog.position_direct_changelogs(public)
+        public.send.assert_awaited_once()
+        old.delete.assert_awaited_once()
+
+    async def test_changelog_already_below_news_does_not_move(self):
+        public=self.direct_public()
+        day=self.when.astimezone(relay.NY).date()
+        self.cog.setting(f"public_changelog_parent_v1:{day.isoformat()}","300")
+        self.cog.db.execute("INSERT INTO direct_public_receipts VALUES (?,?,?,?,?)",
+                            ("news",200,None,relay.NEWS,self.when.isoformat()))
+        self.cog.db.execute("INSERT INTO direct_public_parts VALUES (?,?,?)",("news",0,200))
+        public.send=AsyncMock()
+        await self.cog.position_direct_changelogs(public)
+        public.send.assert_not_called()
+        public.fetch_message.assert_not_called()
 
 
 class PublicRelayTests(unittest.IsolatedAsyncioTestCase):

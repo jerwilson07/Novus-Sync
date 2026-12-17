@@ -268,6 +268,9 @@ class OSRSNewsRelay(commands.Cog):
         self.db.execute("""CREATE TABLE IF NOT EXISTS direct_public_receipts (
             source_key TEXT PRIMARY KEY, parent_id INTEGER NOT NULL, thread_id INTEGER,
             source_channel INTEGER NOT NULL, published_at TEXT NOT NULL)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS direct_changelog_moves (
+            old_parent_id INTEGER PRIMARY KEY, new_parent_id INTEGER, thread_id INTEGER NOT NULL,
+            day TEXT NOT NULL)""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS direct_public_parts (
             source_key TEXT NOT NULL, part_index INTEGER NOT NULL, message_id INTEGER NOT NULL,
             PRIMARY KEY(source_key,part_index))""")
@@ -449,6 +452,106 @@ class OSRSNewsRelay(commands.Cog):
                 except Exception:
                     log.exception("OSRS direct relay: delivery uncertain source=%s; original retained",key)
                     return
+
+    @staticmethod
+    def matches_daily_changelog(message, bot_id, title, url):
+        links=[getattr(b,"url",None) for row in message.components for b in getattr(row,"children",())]
+        return (message.channel.id == LEGACY_DEST and message.author.id == bot_id
+                and message.content.strip() == title and not message.embeds
+                and not message.attachments and links == [url])
+
+    async def finish_direct_changelog_moves(self, public):
+        """Remove only the obsolete bot-created link after verifying its replacement."""
+        rows=self.db.execute("SELECT old_parent_id,new_parent_id,thread_id,day FROM direct_changelog_moves WHERE new_parent_id IS NOT NULL").fetchall()
+        for old_id,new_id,thread_id,day_text in rows:
+            title=changelog_title(dt.date.fromisoformat(day_text))
+            url=f"https://discord.com/channels/{GUILD}/{thread_id}"
+            try:
+                new=await public.fetch_message(new_id)
+                if not self.matches_daily_changelog(new,self.bot.user.id,title,url):
+                    continue
+                try:
+                    old=await public.fetch_message(old_id)
+                except discord.NotFound:
+                    old=None
+                if old is not None:
+                    if not self.matches_daily_changelog(old,self.bot.user.id,title,url):
+                        continue
+                    await old.delete()
+            except discord.HTTPException:
+                log.warning("OSRS changelog order: old link cleanup pending parent=%s",old_id)
+                continue
+            with self.db:
+                self.db.execute("DELETE FROM direct_changelog_moves WHERE old_parent_id=?",(old_id,))
+            log.info("OSRS changelog order: replaced link=%s with=%s thread=%s",old_id,new_id,thread_id)
+
+    async def position_direct_changelogs(self, public):
+        """Keep all same-day Game News above its one daily changelog card."""
+        if public.id != LEGACY_DEST:
+            raise ValueError("OSRS changelog order: wrong destination")
+        await self.finish_direct_changelog_moves(public)
+        news_by_day={}
+        for published,latest in self.db.execute("""SELECT r.published_at, MAX(p.message_id)
+            FROM direct_public_receipts r JOIN direct_public_parts p ON p.source_key=r.source_key
+            WHERE r.source_channel=? GROUP BY r.source_key""",(NEWS,)):
+            day=dt.datetime.fromisoformat(published).astimezone(NY).date()
+            news_by_day[day]=max(latest,news_by_day.get(day,0))
+        for day,last_news in sorted(news_by_day.items()):
+            day_key=f"public_changelog_parent_v1:{day.isoformat()}"
+            saved=self.get_setting(day_key)
+            if not saved or int(saved)>last_news:
+                continue
+            old_id=int(saved)
+            thread_id=self.get_setting(f"standalone_changelog:{old_id}")
+            if not thread_id or not thread_id.isdigit():
+                continue
+            thread_id=int(thread_id)
+            title=changelog_title(day)
+            url=f"https://discord.com/channels/{GUILD}/{thread_id}"
+            try:
+                old=await public.fetch_message(old_id)
+                thread=await self.bot.fetch_channel(thread_id)
+            except discord.NotFound:
+                continue
+            if (not self.matches_daily_changelog(old,self.bot.user.id,title,url)
+                    or not isinstance(thread,discord.Thread) or thread.id!=thread_id
+                    or thread.parent_id!=LEGACY_DEST or thread.is_private() or thread.name!=title):
+                log.warning("OSRS changelog order: unverified daily link parent=%s",old_id)
+                continue
+            prior=self.db.execute("SELECT old_parent_id FROM direct_changelog_moves WHERE old_parent_id=?",(old_id,)).fetchone()
+            if prior:
+                # A previous ambiguous send must not cause another card.
+                candidates=[m async for m in public.history(limit=200)
+                            if m.id>last_news and self.matches_daily_changelog(m,self.bot.user.id,title,url)]
+                if len(candidates)!=1:
+                    log.warning("OSRS changelog order: unresolved move parent=%s",old_id)
+                    continue
+                new=candidates[0]
+            else:
+                with self.db:
+                    self.db.execute("INSERT INTO direct_changelog_moves VALUES (?,NULL,?,?)",
+                                    (old_id,thread_id,day.isoformat()))
+                view=discord.ui.View(timeout=None)
+                view.add_item(discord.ui.Button(label="View Changelog",style=discord.ButtonStyle.link,url=url))
+                try:
+                    new=await public.send(title,view=view,allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException:
+                    log.warning("OSRS changelog order: ambiguous send; keeping original link=%s",old_id)
+                    continue
+            new=await public.fetch_message(new.id)
+            if new.id<=last_news or not self.matches_daily_changelog(new,self.bot.user.id,title,url):
+                log.warning("OSRS changelog order: replacement not verified parent=%s",old_id)
+                continue
+            with self.db:
+                self.db.execute("UPDATE direct_changelog_moves SET new_parent_id=? WHERE old_parent_id=?",(new.id,old_id))
+                self.db.execute("INSERT OR REPLACE INTO relay_settings VALUES (?,?)",(day_key,str(new.id)))
+                self.db.execute("INSERT OR REPLACE INTO relay_settings VALUES (?,?)",(f"standalone_changelog:{new.id}",str(thread_id)))
+                self.db.execute("""UPDATE relayed SET post_id=? WHERE source_key IN
+                    (SELECT source_key FROM direct_public_receipts WHERE parent_id=? AND source_channel=?)
+                    AND post_id=?""",(new.id,old_id,CHANGE,old_id))
+                self.db.execute("UPDATE direct_public_receipts SET parent_id=? WHERE parent_id=? AND source_channel=?",
+                                (new.id,old_id,CHANGE))
+            await self.finish_direct_changelog_moves(public)
 
     async def cleanup_transcript_receiver(self, receiver, public):
         """Delete only authenticated originals after the complete public delivery is verified."""
@@ -638,6 +741,10 @@ class OSRSNewsRelay(commands.Cog):
             return
         await self.enqueue_council_feed(receiver)
         await self.deliver_direct_pending(receiver,public)
+        try:
+            await self.position_direct_changelogs(public)
+        except discord.HTTPException:
+            log.exception("OSRS changelog order: retry on next scan")
         await self.cleanup_transcript_receiver(receiver,public)
         # No dependence on the removed Council thread. Prior incomplete legacy
         # deliveries are deliberately retained for manual reconciliation.
