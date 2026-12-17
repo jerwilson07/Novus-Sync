@@ -241,6 +241,14 @@ def attach_cohort(bot,app,env):
         nonce=request.headers.get("X-Novus-Probe-Nonce","")
         if request.query or not re.fullmatch(r"[0-9a-f]{32}",nonce):
             return web.Response(status=400,headers=headers)
+        council_did=None
+        if request.path==COUNCIL_PATH:
+            raw=request.headers.get("X-Novus-Council-User","")
+            guild=bot.get_guild(GUILD_ID)
+            if (not re.fullmatch(r"[0-9]{17,20}",raw) or guild is None
+                    or not council_member(guild,int(raw))):
+                return web.Response(status=404,headers=headers)
+            council_did=int(raw)
         now=time.monotonic()
         attempts[:]=[t for t in attempts if now-t<60]
         if not bot.is_ready() or lock.locked() or len(attempts)>=4:
@@ -257,10 +265,9 @@ def attach_cohort(bot,app,env):
                 if len(rows)>1000 or not 0<=int(time.time())-stamp<=30:
                     raise ValueError("Cohort out of bounds")
                 if request.path==COUNCIL_PATH:
-                    raw=request.headers.get("X-Novus-Council-User","")
-                    if not re.fullmatch(r"[0-9]{17,20}",raw) or not council_member(guild,int(raw)):
+                    did=council_did
+                    if not council_member(guild,did):
                         return web.Response(status=404,headers=headers)
-                    did=int(raw)
                     document=personal_profile_document(guild,group,primary,rows,stamp,did)
                     name=document["roster"][0]["rsn"]
                     evidence=None
@@ -268,8 +275,14 @@ def attach_cohort(bot,app,env):
                         evidence=await asyncio.wait_for(vecs_achievement_document(bot,name),timeout=15)
                     except Exception:
                         pass
-                    if not council_member(guild,did) or did not in eligibility(guild) or read_links(path,GUILD_ID)!=(primary,alts):
+                    current_rank=document["rank_evidence"][0]["current_rank"]
+                    if (not council_member(guild,did)
+                            or eligibility(guild).get(did)!=("member",current_rank)
+                            or read_links(path,GUILD_ID)!=(primary,alts)):
                         return web.Response(status=404,headers=headers)
+                    if (not 0<=int(time.time())-stamp<=30
+                            or personal_profile_document(guild,group,primary,rows,stamp,did)!=document):
+                        return web.Response(status=503,headers=headers)
                     return web.json_response({"nonce":nonce,"snapshot":document,"evidence":evidence},headers=headers)
                 if request.path in (PROFILE_PATH,ACHIEVEMENT_PATH):
                     document=vecs_profile_document(env,guild,group,primary,rows,stamp)
@@ -294,3 +307,4 @@ def attach_cohort(bot,app,env):
 
     if env.get("CP_COUNCIL_RANK_PILOT_ENABLED")=="true":
         app.router.add_get(COUNCIL_PATH,serve,allow_head=False)
+
