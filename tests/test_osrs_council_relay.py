@@ -31,12 +31,16 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.cog.db.close()
 
-    def feed(self,*messages):
+    def feed(self,*messages,receiver_id=relay.FEED):
         async def history(**kwargs):
             for m in messages:
                 if m.id>kwargs["after"].id:
                     yield m
-        return NS(history=history,fetch_message=AsyncMock(side_effect=lambda id: next(m for m in messages if m.id==id)))
+        receiver=NS(id=receiver_id,history=history,fetch_message=AsyncMock(side_effect=lambda id: next(m for m in messages if m.id==id)))
+        for m in messages:
+            m.channel=receiver
+            m.delete=AsyncMock()
+        return receiver
 
     def queued(self):
         return self.cog.db.execute("SELECT source_key FROM council_relay_pending").fetchall()
@@ -143,7 +147,9 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import Mock
         guild=Mock()
         guild.me=NS(id=10)
-        guild.get_channel.return_value=Mock(spec=discord.TextChannel)
+        receiver=Mock(spec=discord.TextChannel)
+        receiver.id=relay.FEED
+        guild.get_channel.side_effect=lambda cid: receiver if cid==relay.FEED else None
         dest=Mock(spec=discord.Thread)
         dest.id=relay.DEST
         dest.parent_id=relay.COUNCIL_PARENT
@@ -167,10 +173,100 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.cog.deliver_council_pending.await_args.args[1],dest)
         self.cog.subscriptions.return_value={relay.NEWS}
         await self.cog.run_scan()
-        self.cog.deliver_council_pending.assert_awaited_once()
+        self.assertEqual(self.cog.deliver_council_pending.await_count,2)
         dest.parent_id=999
         await self.cog.run_scan()
-        self.cog.deliver_council_pending.assert_awaited_once()
+        self.assertEqual(self.cog.deliver_council_pending.await_count,2)
+
+    async def test_migration_preserves_existing_sqlite_queue(self):
+        self.cog.db.execute("DROP TABLE council_relay_pending")
+        self.cog.db.execute("CREATE TABLE council_relay_pending (source_key TEXT PRIMARY KEY, feed_message_id INTEGER NOT NULL, source_channel INTEGER NOT NULL, published_at TEXT NOT NULL)")
+        self.cog.db.execute("INSERT INTO council_relay_pending VALUES (?,?,?,?)",("key",123,relay.NEWS,self.when.isoformat()))
+        self.cog.initialize_council_queue()
+        self.assertEqual(self.cog.db.execute("SELECT source_key,feed_channel_id FROM council_relay_pending").fetchone(),("key",relay.FEED))
+
+    async def test_duplicate_received_during_migration_prefers_transcripts(self):
+        old=message(relay.NEWS,self.when,1)
+        new=message(relay.NEWS,self.when,2)
+        old_feed=self.feed(old)
+        new_feed=self.feed(new,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        await self.cog.enqueue_council_feed(old_feed)
+        await self.cog.enqueue_council_feed(new_feed)
+        self.assertEqual(self.cog.db.execute("SELECT feed_message_id,feed_channel_id FROM council_relay_pending").fetchone(),(new.id,relay.TRANSCRIPT_RECEIVER))
+        await self.cog.deliver_council_pending(old_feed,self.dest,self.now)
+        self.cog.send_intake.assert_not_called()
+        await self.cog.deliver_council_pending(new_feed,self.dest,self.now)
+        self.cog.send_intake.assert_awaited_once()
+        self.assertEqual(self.cog.post_id(str(new.reference.message_id)),777)
+        self.assertEqual(self.queued(),[])
+
+    async def test_transcripts_cleanup_only_verified_intake_after_copy(self):
+        m=message(relay.NEWS,self.when,1)
+        unrelated=message(relay.NEWS,self.when+dt.timedelta(seconds=1),2,guild=999)
+        f=self.feed(m,unrelated,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        self.cog.bot=NS(user=NS(id=55))
+        self.dest.fetch_message=AsyncMock(return_value=NS(id=777,author=NS(id=55),channel=self.dest))
+        await self.cog.enqueue_council_feed(f)
+        await self.cog.cleanup_transcript_receiver(f,self.dest)
+        m.delete.assert_not_called()
+        await self.cog.deliver_council_pending(f,self.dest,self.now)
+        await self.cog.cleanup_transcript_receiver(f,self.dest)
+        m.delete.assert_awaited_once()
+        unrelated.delete.assert_not_called()
+        self.assertEqual(self.cog.db.execute("SELECT * FROM council_receiver_cleanup").fetchall(),[])
+        await self.cog.cleanup_transcript_receiver(f,self.dest)
+        m.delete.assert_awaited_once()
+
+    async def test_transcripts_cleanup_rejects_changed_provenance(self):
+        m=message(relay.CHANGE,self.when,1)
+        f=self.feed(m,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        self.cog.bot=NS(user=NS(id=55))
+        self.dest.fetch_message=AsyncMock(return_value=NS(id=777,author=NS(id=55),channel=self.dest))
+        await self.cog.enqueue_council_feed(f)
+        await self.cog.deliver_council_pending(f,self.dest,self.now)
+        m.flags.is_crossposted=False
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.cleanup_transcript_receiver(f,self.dest)
+        m.delete.assert_not_called()
+
+    async def test_transcripts_cleanup_requires_complete_bot_authored_intake(self):
+        m=message(relay.NEWS,self.when,1)
+        f=self.feed(m,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        self.cog.bot=NS(user=NS(id=55))
+        self.dest.fetch_message=AsyncMock(return_value=NS(id=777,author=NS(id=999),channel=self.dest))
+        await self.cog.enqueue_council_feed(f)
+        await self.cog.deliver_council_pending(f,self.dest,self.now)
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.cleanup_transcript_receiver(f,self.dest)
+        m.delete.assert_not_called()
+
+    async def test_transcripts_receiver_works_without_loggedmsgs(self):
+        from unittest.mock import Mock
+        guild=Mock()
+        guild.me=NS(id=10)
+        receiver=Mock(spec=discord.TextChannel)
+        receiver.id=relay.TRANSCRIPT_RECEIVER
+        guild.get_channel.side_effect=lambda cid: receiver if cid==relay.TRANSCRIPT_RECEIVER else None
+        dest=Mock(spec=discord.Thread)
+        dest.id=relay.DEST
+        dest.parent_id=relay.COUNCIL_PARENT
+        dest.is_private.return_value=False
+        dest.locked=False
+        dest.permissions_for.return_value=NS(view_channel=True,send_messages_in_threads=True,
+                                            read_message_history=True,embed_links=True,attach_files=True)
+        guild.fetch_channel=AsyncMock(return_value=dest)
+        reviews=NS(council_log_destination=AsyncMock(return_value=dest))
+        self.cog.bot=NS(get_guild=lambda _:guild,get_cog=lambda _:reviews,intents=NS(message_content=True))
+        self.cog.last_preflight=None
+        self.cog.subscriptions=AsyncMock(return_value=relay.SOURCES)
+        self.cog.enqueue_council_feed=AsyncMock()
+        self.cog.deliver_council_pending=AsyncMock()
+        self.cog.cleanup_transcript_receiver=AsyncMock()
+        await self.cog.run_scan()
+        self.cog.enqueue_council_feed.assert_awaited_once_with(receiver)
+        self.cog.cleanup_transcript_receiver.assert_awaited_once_with(receiver,dest)
+        self.assertIs(self.cog.deliver_council_pending.await_args.args[0],receiver)
+
 
 class PublicRelayTests(unittest.IsolatedAsyncioTestCase):
     tearDown = CouncilRelayTests.tearDown
