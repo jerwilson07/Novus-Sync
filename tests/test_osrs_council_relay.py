@@ -26,6 +26,7 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         self.now=self.when+dt.timedelta(hours=1)
         self.dest=NS(id=relay.DEST,archived=False)
         self.cog.send_source=AsyncMock(return_value=NS(id=777))
+        self.cog.send_intake=AsyncMock(return_value=[NS(id=777)])
 
     def tearDown(self):
         self.cog.db.close()
@@ -57,50 +58,55 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         f=self.feed(m)
         await self.cog.enqueue_council_feed(f)
         await self.cog.deliver_council_pending(f,self.dest,self.now)
-        self.cog.send_source.assert_awaited_once()
-        self.assertIs(self.cog.send_source.await_args.args[0],self.dest)
+        self.cog.send_intake.assert_awaited_once()
+        self.assertIs(self.cog.send_intake.await_args.args[0],self.dest)
         self.assertEqual(self.cog.post_id(str(m.reference.message_id)),777)
         self.assertEqual(self.queued(),[])
         await self.cog.deliver_council_pending(f,self.dest,self.now)
-        self.cog.send_source.assert_awaited_once()
+        self.cog.send_intake.assert_awaited_once()
 
-    async def test_hold_and_prior_delivery_protects_against_replay(self):
+    async def test_intake_is_immediate_even_during_public_hold(self):
         m=message(relay.NEWS,self.when)
         f=self.feed(m)
         await self.cog.enqueue_council_feed(f)
         await self.cog.deliver_council_pending(f,self.dest,self.when+dt.timedelta(minutes=1))
-        self.cog.send_source.assert_not_called()
-        self.cog.db.execute("INSERT INTO relayed VALUES (?,?)",(str(m.reference.message_id),123))
-        await self.cog.deliver_council_pending(f,self.dest,self.now)
-        self.cog.send_source.assert_not_called()
+        self.cog.send_intake.assert_awaited_once()
         self.assertEqual(self.queued(),[])
 
-    async def test_changelog_direct_no_nested_thread_and_one_heading(self):
+    async def test_prior_delivery_protects_against_replay(self):
+        m=message(relay.NEWS,self.when)
+        f=self.feed(m)
+        await self.cog.enqueue_council_feed(f)
+        self.cog.db.execute("INSERT INTO relayed VALUES (?,?)",(str(m.reference.message_id),123))
+        await self.cog.deliver_council_pending(f,self.dest,self.now)
+        self.cog.send_intake.assert_not_called()
+        self.assertEqual(self.queued(),[])
+
+    async def test_changelog_intakes_original_sections_in_same_thread(self):
         a=message(relay.CHANGE,self.when)
         b=message(relay.CHANGE,self.when+dt.timedelta(seconds=1))
         f=self.feed(a,b)
         await self.cog.enqueue_council_feed(f)
         await self.cog.deliver_council_pending(f,self.dest,self.now)
-        self.assertEqual(self.cog.send_source.await_count,2)
-        x,y=self.cog.send_source.await_args_list
+        self.assertEqual(self.cog.send_intake.await_count,2)
+        x,y=self.cog.send_intake.await_args_list
         self.assertIs(x.args[0],self.dest)
         self.assertIs(y.args[0],self.dest)
-        self.assertTrue(x.kwargs["changelog"] and y.kwargs["changelog"])
-        self.assertEqual(x.kwargs["heading"],relay.changelog_title(self.when.astimezone(relay.NY).date()))
-        self.assertIsNone(y.kwargs["heading"])
+        self.assertEqual(x.args[1]["source"],relay.CHANGE)
+        self.assertEqual(y.args[1]["source"],relay.CHANGE)
 
     async def test_uncertain_send_keeps_reservation_and_does_not_retry(self):
         m=message(relay.NEWS,self.when)
         f=self.feed(m)
         await self.cog.enqueue_council_feed(f)
-        self.cog.send_source.side_effect=RuntimeError("interrupted delivery")
+        self.cog.send_intake.side_effect=RuntimeError("interrupted delivery")
         with self.assertLogs(relay.log,level="WARNING"):
             await self.cog.deliver_council_pending(f,self.dest,self.now)
         self.assertEqual(self.cog.post_id(str(m.reference.message_id)),-1)
         self.assertEqual(len(self.queued()),1)
         with self.assertLogs(relay.log,level="WARNING"):
             await self.cog.deliver_council_pending(f,self.dest,self.now)
-        self.cog.send_source.assert_awaited_once()
+        self.cog.send_intake.assert_awaited_once()
 
     async def test_provenance_changed_before_delivery_retains_queue(self):
         m=message(relay.NEWS,self.when)
@@ -109,7 +115,7 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         m.reference.guild_id=1
         with self.assertLogs(relay.log,level="WARNING"):
             await self.cog.deliver_council_pending(f,self.dest,self.now)
-        self.cog.send_source.assert_not_called()
+        self.cog.send_intake.assert_not_called()
         self.assertEqual(len(self.queued()),1)
 
     async def test_real_source_renderer_posts_full_changelog_with_heading_silently(self):
@@ -120,6 +126,18 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         call=self.dest.send.await_args.kwargs
         self.assertEqual(call["embeds"][0].description,"# Changelog | December 17th\n\nOfficial details\nFull content")
         self.assertFalse(call["allowed_mentions"].everyone)
+
+    async def test_real_intake_preserves_raw_text_and_silences_mentions(self):
+        self.dest.send=AsyncMock(return_value=NS(id=777))
+        m=message(relay.NEWS,self.when,body="@Game News\nOfficial details")
+        item=relay.record(m)
+        self.cog.send_source=relay.OSRSNewsRelay.send_source.__get__(self.cog)
+        parts=await relay.OSRSNewsRelay.send_intake(self.cog,self.dest,item)
+        self.assertEqual([x.id for x in parts],[777])
+        call=self.dest.send.await_args.kwargs
+        self.assertEqual(call["content"],"@Game News\nOfficial details")
+        self.assertFalse(call["allowed_mentions"].everyone)
+        self.assertFalse(call["allowed_mentions"].roles)
 
     async def test_run_scan_validates_existing_destination_and_routes(self):
         from unittest.mock import Mock
@@ -161,7 +179,8 @@ class PublicRelayTests(unittest.IsolatedAsyncioTestCase):
         CouncilRelayTests.setUp(self)
         self.public=NS(id=relay.LEGACY_DEST, send=AsyncMock(return_value=NS(id=888)),
                        fetch_message=AsyncMock(return_value=NS(id=888,author=NS(id=55))))
-        self.dest.fetch_message=AsyncMock(return_value=NS(id=777,author=NS(id=55)))
+        self.dest.fetch_message=AsyncMock(return_value=NS(id=777,author=NS(id=55),channel=self.dest,
+            content="@Game News\nCouncil-only update",components=[],embeds=[],attachments=[]))
         self.cog.bot=NS(user=NS(id=55))
         self.cog.changelog_thread=AsyncMock(return_value=NS(id=999))
         self.cog.link_changelog=AsyncMock()
@@ -177,30 +196,57 @@ class PublicRelayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_public_news_only_after_verified_council_delivery(self):
         f,m=await self.make_council_delivery()
-        await self.cog.deliver_public_pending(f,self.dest,self.public)
+        await self.cog.deliver_public_pending(self.dest,self.public,self.now)
         self.cog.send_source.assert_awaited_once()
         self.assertIs(self.cog.send_source.await_args.args[0],self.public)
         self.dest.fetch_message.assert_awaited_once_with(777)
-        await self.cog.deliver_public_pending(f,self.dest,self.public)
+        self.assertEqual(self.cog.send_source.await_args.args[1]["body"],"Council-only update")
+        self.assertEqual(f.fetch_message.await_count,1)  # intake only; no feed reread
+        await self.cog.deliver_public_pending(self.dest,self.public,self.now)
         self.cog.send_source.assert_awaited_once()
+
+    async def test_public_hold_is_after_intake(self):
+        f,m=await self.make_council_delivery()
+        await self.cog.deliver_public_pending(self.dest,self.public,self.when+dt.timedelta(minutes=1))
+        self.cog.send_source.assert_not_called()
+        self.dest.fetch_message.assert_not_called()
+
+    async def test_missing_intake_parts_never_falls_back_to_feed(self):
+        f,m=await self.make_council_delivery()
+        self.cog.db.execute("DELETE FROM council_intake_parts")
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.deliver_public_pending(self.dest,self.public,self.now)
+        self.cog.send_source.assert_not_called()
+        self.assertEqual(f.fetch_message.await_count,1)
+
+    async def test_public_reconstructs_all_intake_parts(self):
+        f,m=await self.make_council_delivery()
+        key=str(m.reference.message_id)
+        self.cog.db.execute("INSERT INTO council_intake_parts VALUES (?,?,?)",(key,1,778))
+        first=self.dest.fetch_message.return_value
+        second=NS(id=778,author=NS(id=55),channel=self.dest,content="\nNext section",
+                  components=[],embeds=[],attachments=[])
+        self.dest.fetch_message.side_effect=[first,second]
+        await self.cog.deliver_public_pending(self.dest,self.public,self.now)
+        self.assertEqual(self.cog.send_source.await_args.args[1]["body"],"Council-only update\nNext section")
 
     async def test_no_public_delivery_of_unpublished_council_news(self):
         m=message(relay.NEWS,self.when)
         f=self.feed(m)
         await self.cog.enqueue_council_feed(f)
-        await self.cog.deliver_public_pending(f,self.dest,self.public)
+        await self.cog.deliver_public_pending(self.dest,self.public,self.now)
         self.cog.send_source.assert_not_called()
 
     async def test_public_delivery_rejects_non_bot_council_message(self):
         f,m=await self.make_council_delivery()
         self.dest.fetch_message.return_value.author.id=123
         with self.assertLogs(relay.log,level="WARNING"):
-            await self.cog.deliver_public_pending(f,self.dest,self.public)
+            await self.cog.deliver_public_pending(self.dest,self.public,self.now)
         self.cog.send_source.assert_not_called()
 
     async def test_public_changelog_keeps_existing_thread_layout(self):
         f,m=await self.make_council_delivery(relay.CHANGE)
-        await self.cog.deliver_public_pending(f,self.dest,self.public)
+        await self.cog.deliver_public_pending(self.dest,self.public,self.now)
         self.public.send.assert_awaited_once()
         self.assertEqual(self.public.send.await_args.args[0],relay.changelog_title(self.when.astimezone(relay.NY).date()))
         self.cog.changelog_thread.assert_awaited_once()
@@ -211,8 +257,8 @@ class PublicRelayTests(unittest.IsolatedAsyncioTestCase):
         f,m=await self.make_council_delivery()
         self.cog.send_source.side_effect=RuntimeError("interrupted send")
         with self.assertLogs(relay.log,level="WARNING"):
-            await self.cog.deliver_public_pending(f,self.dest,self.public)
-            await self.cog.deliver_public_pending(f,self.dest,self.public)
+            await self.cog.deliver_public_pending(self.dest,self.public,self.now)
+            await self.cog.deliver_public_pending(self.dest,self.public,self.now)
         self.cog.send_source.assert_awaited_once()
         self.assertEqual(self.cog.db.execute("SELECT post_id FROM public_relay_pending").fetchone()[0],-1)
 
@@ -220,5 +266,5 @@ class PublicRelayTests(unittest.IsolatedAsyncioTestCase):
         f,m=await self.make_council_delivery()
         self.public.id=1
         with self.assertRaises(ValueError):
-            await self.cog.deliver_public_pending(f,self.dest,self.public)
+            await self.cog.deliver_public_pending(self.dest,self.public,self.now)
         self.cog.send_source.assert_not_called()
