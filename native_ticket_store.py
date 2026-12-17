@@ -40,6 +40,13 @@ class TicketStore:
                 state TEXT NOT NULL CHECK(state IN ('adding','active','removing')),
                 PRIMARY KEY(number,member_id)
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_staff_reports_v1 (
+                number INTEGER PRIMARY KEY
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_report_subjects_v1 (
+                number INTEGER NOT NULL, member_id INTEGER NOT NULL,
+                PRIMARY KEY(number,member_id)
+            )""")
             db.execute("""CREATE TABLE IF NOT EXISTS native_ticket_reopens_v1 (
                 previous_number INTEGER PRIMARY KEY,
                 new_number INTEGER UNIQUE NOT NULL
@@ -161,10 +168,12 @@ class TicketStore:
             row = db.execute("SELECT competition_id FROM native_ticket_competition_v1 WHERE number=?", (number,)).fetchone()
             return row[0] if row else None
 
-    def reserve(self, kind, owner_id, *, public=False):
+    def reserve(self, kind, owner_id, *, public=False, staff_report=False):
         """Return (record, created). Uncertain creates block duplicate attempts."""
         if kind == "winnings":
             raise ValueError("Use competition-specific reservation")
+        if staff_report and kind!="report":
+            raise ValueError("Only a report can have staff report provenance")
         ticket_topic(kind, owner_id)
         with self.transaction() as db:
             row = db.execute("""SELECT number,kind,owner_id,channel_id,state,transcript_id
@@ -175,6 +184,8 @@ class TicketStore:
             cur = db.execute("INSERT INTO native_tickets_v1(kind,owner_id,state) VALUES (?,?,'creating')", (kind,owner_id))
             if public:
                 db.execute("INSERT INTO native_ticket_public_origin_v1 VALUES (?)",(cur.lastrowid,))
+            if staff_report:
+                db.execute("INSERT INTO native_ticket_staff_reports_v1 VALUES (?)",(cur.lastrowid,))
             return TicketRecord(cur.lastrowid,kind,owner_id,None,"creating",None), True
 
     def opened(self, number, channel_id):
@@ -276,8 +287,40 @@ class TicketStore:
             if not db.execute("SELECT 1 FROM native_tickets_v1 WHERE number=? AND channel_id=? AND state='open'",(number,channel_id)).fetchone():
                 return False
             if add:
-                return db.execute("UPDATE native_ticket_participants_v1 SET state='active' WHERE number=? AND member_id=? AND state='adding'",(number,member_id)).rowcount==1
+                changed=db.execute("UPDATE native_ticket_participants_v1 SET state='active' WHERE number=? AND member_id=? AND state='adding'",(number,member_id)).rowcount==1
+                # Only staff can add participants to reports. Record subjects
+                # atomically with the verified access receipt on a staff-owned
+                # report; never infer subjects from conversation participants.
+                if changed and db.execute("SELECT 1 FROM native_ticket_staff_reports_v1 WHERE number=?",(number,)).fetchone():
+                    db.execute("INSERT OR IGNORE INTO native_ticket_report_subjects_v1 VALUES (?,?)",(number,member_id))
+                return changed
             return db.execute("DELETE FROM native_ticket_participants_v1 WHERE number=? AND member_id=? AND state='removing'",(number,member_id)).rowcount==1
+
+    def is_staff_report(self, number):
+        with self.transaction() as db:
+            return db.execute("SELECT 1 FROM native_ticket_staff_reports_v1 WHERE number=?",(number,)).fetchone() is not None
+
+    def report_conduct_routes(self, number=None):
+        """Only fully archived/deleted reports with an explicit subject."""
+        with self.transaction() as db:
+            return db.execute("""SELECT s.number,s.member_id FROM native_ticket_report_subjects_v1 s
+                JOIN native_tickets_v1 t ON t.number=s.number
+                JOIN native_ticket_archive_hash_v1 h ON h.number=t.number
+                WHERE t.kind='report' AND t.state='deleted' AND t.transcript_id IS NOT NULL
+                AND (? IS NULL OR s.number=?) ORDER BY s.number,s.member_id""",(number,number)).fetchall()
+
+    def backfill_report_subject(self, number, member_id):
+        """Operator-approved historic association; require original explicit invite."""
+        with self.transaction() as db:
+            verified=db.execute("""SELECT 1 FROM native_tickets_v1 t
+                JOIN native_ticket_participants_v1 p ON p.number=t.number
+                JOIN native_ticket_archive_hash_v1 h ON h.number=t.number
+                WHERE t.number=? AND t.kind='report' AND t.state='deleted'
+                AND t.transcript_id IS NOT NULL AND p.member_id=? AND p.state='active'
+                AND t.owner_id!=p.member_id""",(number,member_id)).fetchone()
+            if not verified:
+                raise ValueError("Historical report subject invite or archive not verified")
+            db.execute("INSERT OR IGNORE INTO native_ticket_report_subjects_v1 VALUES (?,?)",(number,member_id))
 
 
     def by_transcript(self, transcript_id):
@@ -285,7 +328,7 @@ class TicketStore:
             row=db.execute("SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE transcript_id=?",(transcript_id,)).fetchone()
             return TicketRecord(*row) if row else None
 
-    def reserve_reopen(self, previous_number, transcript_id):
+    def reserve_reopen(self, previous_number, transcript_id, *, staff_report=False):
         """Create a linked successor exactly once, only for a confirmed deletion.
         The archived row and attachment receipt are never overwritten.
         """
@@ -304,5 +347,8 @@ class TicketStore:
             cur=db.execute("INSERT INTO native_tickets_v1(kind,owner_id,state) VALUES (?,?,'creating')",(original.kind,original.owner_id))
             if db.execute("SELECT 1 FROM native_ticket_public_origin_v1 WHERE number=?",(previous_number,)).fetchone():
                 db.execute("INSERT INTO native_ticket_public_origin_v1 VALUES (?)",(cur.lastrowid,))
+            if staff_report and original.kind=="report":
+                db.execute("INSERT INTO native_ticket_staff_reports_v1 VALUES (?)",(cur.lastrowid,))
             db.execute("INSERT INTO native_ticket_reopens_v1 VALUES (?,?)",(previous_number,cur.lastrowid))
             return TicketRecord(cur.lastrowid,original.kind,original.owner_id,None,"creating",None),True
+
