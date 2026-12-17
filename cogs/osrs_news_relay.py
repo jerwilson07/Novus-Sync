@@ -243,6 +243,10 @@ class OSRSNewsRelay(commands.Cog):
         self.db.execute("""CREATE TABLE IF NOT EXISTS council_relay_pending (
             source_key TEXT PRIMARY KEY, feed_message_id INTEGER NOT NULL,
             source_channel INTEGER NOT NULL, published_at TEXT NOT NULL)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS public_relay_pending (
+            source_key TEXT PRIMARY KEY, feed_message_id INTEGER NOT NULL,
+            council_message_id INTEGER NOT NULL, source_channel INTEGER NOT NULL,
+            published_at TEXT NOT NULL, post_id INTEGER)""")
 
     async def enqueue_council_feed(self, feed):
         # Checkpoint every successfully scanned batch including unrelated audit messages.
@@ -314,10 +318,71 @@ class OSRSNewsRelay(commands.Cog):
                 with self.db:
                     self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (posted.id, key))
                     self.db.execute("DELETE FROM council_relay_pending WHERE source_key=?", (key,))
+                    # Public delivery is gated on a successful Council delivery.
+                    # A separate durable reservation prevents replay across restarts.
+                    self.db.execute("INSERT OR IGNORE INTO public_relay_pending VALUES (?,?,?,?,?,NULL)",
+                                    (key,item["message"].id,posted.id,item["source"],item["time"].isoformat()))
                     if heading:
                         self.db.execute("INSERT OR REPLACE INTO relay_settings VALUES (?, ?)",
                                         (heading_key, str(posted.id)))
                 log.info("OSRS Council relay delivered source=%s thread=%s message=%s", key, dest.id, posted.id)
+
+    async def deliver_public_pending(self, feed, council, public):
+        """Publish only authenticated announcements successfully delivered in Council."""
+        if council.id != DEST or public.id != LEGACY_DEST:
+            raise ValueError("OSRS public relay: destination identity mismatch")
+        rows = self.db.execute(
+            "SELECT source_key,feed_message_id,council_message_id,source_channel,published_at,post_id "
+            "FROM public_relay_pending ORDER BY published_at,source_key").fetchall()
+        for key, feed_id, council_id, source_channel, published, prior in rows:
+            if prior is not None:
+                if prior < 0:
+                    log.warning("OSRS public relay: source %s requires delivery reconciliation",key)
+                continue
+            if self.post_id(key) != council_id:
+                log.warning("OSRS public relay: Council ledger mismatch source=%s",key)
+                continue
+            try:
+                council_message=await council.fetch_message(council_id)
+                original=await feed.fetch_message(feed_id)
+            except discord.NotFound:
+                log.warning("OSRS public relay: original or Council message unavailable source=%s",key)
+                continue
+            item=record(original)
+            if (council_message.id!=council_id or council_message.author.id!=self.bot.user.id
+                    or not item or item["key"]!=key or item["source"]!=source_channel
+                    or item["time"]<COUNCIL_CUTOVER
+                    or item["time"]!=dt.datetime.fromisoformat(published)):
+                log.warning("OSRS public relay: source provenance changed source=%s",key)
+                continue
+            # Reserve before any public write. An ambiguous send is deliberately
+            # held for reconciliation rather than ever posting duplicate news.
+            with self.db:
+                self.db.execute("UPDATE public_relay_pending SET post_id=-1 WHERE source_key=? AND post_id IS NULL",(key,))
+            try:
+                if source_channel==NEWS:
+                    posted=await self.send_source(public,item)
+                else:
+                    day=item["time"].astimezone(NY).date()
+                    name=changelog_title(day)
+                    day_key=f"public_changelog_parent_v1:{day.isoformat()}"
+                    saved=self.get_setting(day_key)
+                    if saved:
+                        posted=await public.fetch_message(int(saved))
+                        if posted.author.id!=self.bot.user.id:
+                            raise ValueError("OSRS public relay: unexpected changelog parent")
+                    else:
+                        posted=await public.send(name,allowed_mentions=discord.AllowedMentions.none())
+                        self.setting(day_key,str(posted.id))
+                    thread=await self.changelog_thread(public,posted,name)
+                    await self.send_source(thread,item,changelog=True)
+                    await self.link_changelog(posted,thread)
+            except Exception:
+                log.exception("OSRS public relay: delivery uncertain source=%s; retained for reconciliation",key)
+                return
+            with self.db:
+                self.db.execute("UPDATE public_relay_pending SET post_id=? WHERE source_key=?",(posted.id,key))
+            log.info("OSRS public relay delivered source=%s council=%s public=%s",key,council_id,posted.id)
 
     async def run_scan(self):
         guild = self.bot.get_guild(GUILD)
@@ -355,6 +420,21 @@ class OSRSNewsRelay(commands.Cog):
             return
         await self.enqueue_council_feed(feed)
         await self.deliver_council_pending(feed, dest, discord.utils.utcnow())
+        # A public failure must not prevent Council news from being received.
+        public = guild.get_channel(LEGACY_DEST)
+        public_ready = (isinstance(public, discord.TextChannel) and public.id==LEGACY_DEST
+                        and public.id!=feed.id and public.id!=COUNCIL_PARENT)
+        if public_ready:
+            public_perms=public.permissions_for(guild.me)
+            public_ready = all(getattr(public_perms,name,False) for name in (
+                "view_channel","send_messages","read_message_history","embed_links","attach_files",
+                "create_public_threads","send_messages_in_threads"))
+        if public_ready != getattr(self,"last_public_preflight",None):
+            log.info("OSRS public relay preflight: council=%s public=%s ready=%s",DEST,LEGACY_DEST,public_ready)
+            self.last_public_preflight=public_ready
+        if public_ready:
+            await self.deliver_public_pending(feed,dest,public)
+
 
     async def restyle_dec9(self, dest):
         if self.get_setting("dec9_complete_silent_v2"):
