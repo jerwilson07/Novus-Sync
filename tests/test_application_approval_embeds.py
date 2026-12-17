@@ -43,7 +43,7 @@ class ApplicationApprovalEmbedTests(unittest.TestCase):
         body = full_member_welcome(SimpleNamespace(emojis=[]), 123)
         content, card = approval_welcome_embed(body, 123)
         self.assertEqual(content, "<@123>")
-        self.assertTrue(card.description.startswith("## Full Membership Granted"))
+        self.assertTrue(card.description.startswith("## NOVUS | Membership Granted"))
         self.assertIn("**Rank:** <:Squire:1533593757369237686> Squire", card.description)
         self.assertIn("### Getting Started", card.description)
         self.assertIn("`346`", card.description)
@@ -53,6 +53,7 @@ class ApplicationApprovalEmbedTests(unittest.TestCase):
         self.assertIn("<#1532828125048733777>", card.description)
         self.assertIn("<#1533481323883401216>", card.description)
         self.assertIn("`/diary`", card.description)
+        self.assertIn("<#1537471262962491464>", card.description)
         self.assertFalse(is_trial_grant_notice(
             approval_welcome_body(SimpleNamespace(content=content, embeds=[card])), 123))
 
@@ -177,6 +178,9 @@ class NativeApplicationArchiveLayoutTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sum(item.custom_id == archive.custom_id for item in view.children), 1)
                 view.enable_native_archive()
                 self.assertEqual(sum(item.custom_id == archive.custom_id for item in view.children), 1)
+                if flags.get("submitted"):
+                    rows=view.to_components()
+                    self.assertEqual([b["label"] for b in rows[0]["components"]], ["Staff Review","Revise Application"])
                 if not flags:
                     self.assertEqual([item.label for item in view.children], ["Complete Application", "Transcript & Delete"])
                 interaction = SimpleNamespace()
@@ -246,3 +250,21 @@ class NativeApplicationArchiveLayoutTests(unittest.IsolatedAsyncioTestCase):
             report.edit = AsyncMock(side_effect=move)
             await cog.consolidate_native_application_intro(channel,456,123)
             intro.delete.assert_awaited_once()
+
+class ApplicationRefinementTests(unittest.TestCase):
+    def test_referral_normalization_preserves_free_form(self):
+        from cogs.application_cog import normalize_referral
+        for original, expected in (("reddit","Reddit"),("DISCORD","Discord"),("youtube","YouTube"),("my friend xETC","my friend xETC")):
+            self.assertEqual(normalize_referral(original),expected)
+
+    def test_standalone_welcome_recovery_and_report_scope(self):
+        from cogs.application_cog import is_full_welcome_delivery
+        body=full_member_welcome(SimpleNamespace(emojis=[]),123)
+        content,card=approval_welcome_embed(body,123)
+        message=SimpleNamespace(content=content,embeds=[card],reference=None)
+        self.assertTrue(is_full_welcome_delivery(message,123,456))
+        self.assertFalse(is_full_welcome_delivery(message,789,456))
+        message.reference=SimpleNamespace(message_id=999)
+        self.assertFalse(is_full_welcome_delivery(message,123,456))
+        message.reference=SimpleNamespace(message_id=456)
+        self.assertTrue(is_full_welcome_delivery(message,123,456))
