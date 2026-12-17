@@ -2187,7 +2187,7 @@ class MemberReviews(commands.Cog):
         except Exception:
             log.exception("Native audit edit delivery failed")
 
-    async def council_log_destination(self,guild,name):
+    async def council_log_destination(self,guild,name,*,create_if_missing=True):
         if guild.id!=GUILD_ID or name not in {"Audit Logs","OSRS Updates"}:
             raise ValueError("Unexpected Council log destination")
         council=await guild.fetch_channel(1532825723511767246)
@@ -2226,6 +2226,8 @@ class MemberReviews(commands.Cog):
                 raise ValueError(f"Multiple Council {name} threads")
             destination=next(iter(candidates.values()),None)
             if destination is None:
+                if not create_if_missing:
+                    raise ValueError(f"Existing Council {name} thread not found")
                 destination=await council.create_thread(name=name,type=discord.ChannelType.public_thread,
                     auto_archive_duration=1440,reason="Native Council logging")
             if destination.parent_id!=council.id or destination.is_private():
