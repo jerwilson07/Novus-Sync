@@ -1376,6 +1376,92 @@ def transcript_card(refs):
                          description="\n".join(f"• {ref}" if ref.startswith("<#") else f"• [View ticket transcript]({ref})" for ref in refs))
 
 
+def report_transcript_card(number,receipt_url):
+    return discord.Embed(title="NOVUS | Transcript",color=CHAMPAGNE,
+                         description=f"[Report ticket #{number}]({receipt_url})")
+
+
+def transcript_link_view(url):
+    view=discord.ui.View(timeout=None)
+    view.add_item(discord.ui.Button(label="View Transcript",style=discord.ButtonStyle.link,url=url))
+    return view
+
+
+def matches_report_transcript(message,bot_id,embed,url):
+    if message.author.id!=bot_id or message.content or message.attachments or len(message.embeds)!=1:
+        return False
+    actual=message.embeds[0]
+    return (actual.title==embed.title and actual.description==embed.description and actual.colour==embed.colour
+            and any(getattr(child,"label",None)=="View Transcript" and getattr(child,"url",None)==url
+                    for row in message.components for child in row.children))
+
+
+def redundant_conduct_notes(messages,subject,bot_id):
+    """Only attachment-free bot notes that repeat an already recorded status or template prompt."""
+    statuses=set()
+    for msg in messages:
+        if msg.author.id!=bot_id:
+            continue
+        for card in msg.embeds:
+            if card.title in ("NOVUS | Warning","NOVUS | Strike","NOVUS | Conduct Report","NOVUS | Historical Report"):
+                if card.title in ("NOVUS | Warning","NOVUS | Strike"):
+                    statuses.add(card.title.split(" | ")[-1].casefold())
+                for match in re.finditer(r"(?im)^\s*\*\*Status\*\*\s*\n\s*([^\n]+)",card.description or ""):
+                    statuses.add(match[1].strip().lstrip("•*- ").casefold())
+    protected={m.reference.message_id for m in messages if m.reference and m.reference.message_id}
+    seen=set()
+    remove=[]
+    for msg in messages:
+        if (msg.author.id!=bot_id or msg.id in protected or msg.pinned or msg.reactions
+                or msg.content or msg.attachments or msg.components or msg.stickers or msg.reference
+                or len(msg.embeds)!=1):
+            continue
+        card=msg.embeds[0]
+        if card.title not in ("NOVUS | Note","NOVUS | Historical Note") or card.fields:
+            continue
+        body=(card.description or "").strip()
+        status=re.fullmatch(r"(?i)(.*?)\s*[-–—|]\s*Status\s*:\s*(.+)",body)
+        duplicate_status=bool(status and status[1].strip().casefold()==subject.casefold()
+                              and status[2].strip().casefold() in statuses)
+        exact=(body,card.footer.text,card.timestamp)
+        duplicate=bool(body and exact in seen)
+        if duplicate_status or duplicate or not body or OLD_FORM_PROMPT.fullmatch(body):
+            remove.append(msg)
+        else:
+            seen.add(exact)
+    return remove
+
+
+async def verified_legacy_transcript_ref(guild,archive,raw):
+    """Resolve a specific original receipt or transcript thread, never a generic channel link."""
+    match=TRANSCRIPT_REFERENCE.fullmatch(raw)
+    if not match:
+        return None
+    mention,gid,cid,mid=match.groups()
+    if gid and int(gid)!=guild.id:
+        return None
+    cid=int(mention or cid)
+    try:
+        channel=archive if cid==archive.id else await guild.fetch_channel(cid)
+        if cid!=archive.id and (not isinstance(channel,discord.Thread) or channel.parent_id!=archive.id):
+            return None
+        if mid:
+            message=await channel.fetch_message(int(mid))
+            return message.jump_url
+        if cid!=archive.id:
+            return channel.jump_url
+    except (discord.NotFound,discord.Forbidden):
+        return None
+    return None
+
+
+def legacy_reference_candidates(record,subject,member_id):
+    """A mention/name is a lead, not proof of the report's subject."""
+    body=historical_body(record)
+    pattern=r"(?<!\w)"+re.escape(subject)+r"(?!\w)"
+    return bool(re.search(pattern,body,re.I) or re.search(r"<@!?"+str(member_id)+r">",body))
+
+
 def polish_conduct_card(embed, fallback_subject=None, refs=()):
     card=embed.copy()
     if card.title=="NOVUS | Historical Report":
@@ -2096,6 +2182,250 @@ class MemberReviews(commands.Cog):
         self.retry_alerts.cancel()
         self.sync_council_history.cancel()
 
+    async def sync_report_transcripts(self,guild,number=None):
+        async with self.lock:
+            chat=await archive_destination(guild)
+            if chat:
+                await self._sync_report_transcripts(chat,number=number)
+
+    async def _sync_report_transcripts(self,chat,number=None):
+        tickets=self.bot.get_cog("NativeTicketCog")
+        if tickets is None or not tickets.production or not tickets.viewer_origin:
+            return
+        guild=chat.guild
+        # Explicit historical backfill for a staff-approved report association.
+        # The participant ledger, staff creator, canonical conduct identity,
+        # and original immutable receipt all have to exist.
+        backfill=os.getenv("NATIVE_CONDUCT_REPORT_BACKFILL","").strip()
+        if number is None and backfill and not getattr(self,"_report_backfill_done",False):
+            try:
+                raw,sep,name=backfill.partition(":")
+                if not sep or not raw.isdecimal() or not name.strip():
+                    raise ValueError("Malformed historical report association")
+                n=int(raw)
+                record=await asyncio.to_thread(tickets.store.get,n)
+                if not record or record.kind!="report" or record.state!="deleted":
+                    raise ValueError("Historical report unavailable")
+                owner=await guild.fetch_member(record.owner_id)
+                if owner.bot or not any(r.id in STAFF_IDS for r in owner.roles):
+                    raise ValueError("Historical report creator not verified as staff")
+                names,_=await archive_identities(guild)
+                ids=names.get(name.strip().casefold(),set())
+                if len(ids)!=1:
+                    raise ValueError("Historical subject identity ambiguous")
+                uid=next(iter(ids))
+                thread_id=await asyncio.to_thread(self.store.member_thread,uid)
+                if not thread_id:
+                    raise ValueError("Existing historical conduct record unavailable")
+                thread=await guild.fetch_channel(thread_id)
+                if (clean_conduct_name(thread.name).casefold()!=name.strip().casefold()
+                        or not await safe_archive_rename(chat,thread.id,thread.name)):
+                    raise ValueError("Historical conduct record mismatch")
+                if await tickets.viewer_archive(n) is None:
+                    raise ValueError("Historical report archive not verified")
+                await asyncio.to_thread(tickets.store.backfill_report_subject,n,uid)
+                self._report_backfill_done=True
+                log.info("Conduct historical report association verified ticket=%s thread=%s",n,thread.id)
+            except Exception as exc:
+                log.warning("Conduct historical report association blocked reason=%s",type(exc).__name__)
+        routes=await asyncio.to_thread(tickets.store.report_conduct_routes,number)
+        for n,member_id in routes:
+            key=f"conduct_report_transcript_v1:{n}:{member_id}"
+            if self.store.legacy_status(key):
+                continue
+            try:
+                record=await asyncio.to_thread(tickets.store.get,n)
+                if not record or record.kind!="report" or record.state!="deleted" or not record.transcript_id:
+                    raise ValueError("Archived report identity changed")
+                data=await tickets.viewer_archive(n)
+                if data is None:
+                    raise ValueError("Archived report digest unavailable")
+                from native_ticket_viewer import Transcript
+                transcript=Transcript(data,n)
+                if (transcript.manifest.get("kind")!="report" or transcript.manifest.get("owner_id")!=record.owner_id
+                        or transcript.manifest.get("channel_id")!=record.channel_id):
+                    raise ValueError("Archived report manifest mismatch")
+                archive=await tickets.private_archive_channel(guild)
+                receipt=await archive.fetch_message(record.transcript_id)
+                url=f"{tickets.viewer_origin}/tickets/{n}"
+                if receipt.author.id!=guild.me.id or not any(getattr(c,"url",None)==url and getattr(c,"label",None)=="View Transcript" for row in receipt.components for c in row.children):
+                    raise ValueError("Verified receipt link unavailable")
+                thread_id=await asyncio.to_thread(self.store.member_thread,member_id)
+                if thread_id:
+                    thread=await guild.fetch_channel(thread_id)
+                    if not await safe_archive_rename(chat,thread.id,thread.name):
+                        raise ValueError("Private conduct destination unavailable")
+                    if thread.archived or thread.locked:
+                        thread=await thread.edit(archived=False,locked=False)
+                else:
+                    try:
+                        member=await guild.fetch_member(member_id)
+                        if member.bot:
+                            raise ValueError("Invalid report subject")
+                        rsn=primary_rsn(member)
+                        name=member.display_name if rsn=="Unlinked / verify manually" else rsn
+                    except discord.NotFound:
+                        # Don't guess a departed subject's name from another
+                        # participant. Use only their own archived messages.
+                        author=next((m for m in transcript.manifest["messages"] if m.get("author_id")==member_id),None)
+                        if not author or not author.get("display_name"):
+                            raise ValueError("Departed report subject name unavailable")
+                        name=author["display_name"]
+                    thread=await member_archive_thread(self.store,chat,member_id,name)
+                embed=report_transcript_card(n,receipt.jump_url)
+                existing=[m async for m in thread.history(limit=None) if matches_report_transcript(m,guild.me.id,embed,url)]
+                if len(existing)>1:
+                    raise ValueError("Duplicate report transcript links require review")
+                sent=existing[0] if existing else await thread.send(embed=embed,view=transcript_link_view(url),allowed_mentions=NONE)
+                verified=await thread.fetch_message(sent.id)
+                if not matches_report_transcript(verified,guild.me.id,embed,url):
+                    raise ValueError("Conduct transcript link readback failed")
+                self.store.legacy_status(key,verified.id)
+                log.info("Conduct report transcript linked and verified ticket=%s thread=%s receipt=%s link=%s",n,thread.id,receipt.id,verified.id)
+            except Exception as exc:
+                log.warning("Conduct report transcript link pending ticket=%s subject=%s reason=%s",n,member_id,type(exc).__name__)
+
+    async def audit_conduct_transcripts(self,chat):
+        """Restore specific preserved references; inventory unresolved older receipts, never guess."""
+        tickets=self.bot.get_cog("NativeTicketCog")
+        if not tickets or not tickets.production:
+            raise ValueError("Native transcript verification unavailable")
+        guild=chat.guild
+        archive=await tickets.private_archive_channel(guild)
+        unresolved=[]
+        total=linked=restored=removed=blocked=0
+        for row in self.store.canonical_threads():
+            try:
+                thread=await guild.fetch_channel(row["thread_id"])
+                if not await safe_archive_rename(chat,thread.id,thread.name):
+                    raise ValueError("Unsafe conduct archive")
+                subject=clean_conduct_name(thread.name)
+                messages=[m async for m in thread.history(limit=None,oldest_first=True)]
+                total+=1
+                current=set()
+                original=set()
+                dates=[]
+                reports=0
+                attached=0
+                for msg in messages:
+                    if msg.author.id!=guild.me.id:
+                        continue
+                    for card in msg.embeds:
+                        if card.title in ("NOVUS | Warning","NOVUS | Strike","NOVUS | Conduct Report","NOVUS | Historical Report"):
+                            reports+=1
+                            if card.timestamp:
+                                dates.append(card.timestamp)
+                    attached+=sum(1 for a in msg.attachments if is_transcript_attachment(a) or re.fullmatch(r"novus-ticket-\d+\.zip",a.filename))
+                    for ref in await transcript_references(guild,historical_body(legacy_record(msg))):
+                        resolved=await verified_legacy_transcript_ref(guild,archive,ref)
+                        if resolved:
+                            current.add(resolved)
+                    for saved in self.store.saved_metadata(msg.id):
+                        try:
+                            raw=json.loads(bytes(saved["payload"]))
+                        except (ValueError,TypeError):
+                            continue
+                        if not isinstance(raw,dict):
+                            continue
+                        for ref in await transcript_references(guild,historical_body(raw)):
+                            resolved=await verified_legacy_transcript_ref(guild,archive,ref)
+                            if resolved:
+                                original.add(resolved)
+                missing=original-current
+                duplicates=redundant_conduct_notes(messages,subject,guild.me.id)
+                rename_notices=[m for m in messages if m.type==discord.MessageType.channel_name_change]
+                was_archived,was_locked=thread.archived,thread.locked
+                if missing or duplicates or rename_notices:
+                    if was_archived or was_locked:
+                        thread=await thread.edit(archived=False,locked=False)
+                    try:
+                        for url in sorted(missing):
+                            embed=discord.Embed(title="NOVUS | Transcript",color=CHAMPAGNE,description=f"[Original report transcript]({url})")
+                            sent=await thread.send(embed=embed,view=transcript_link_view(url),allowed_mentions=NONE)
+                            verified=await thread.fetch_message(sent.id)
+                            if not matches_report_transcript(verified,guild.me.id,embed,url):
+                                raise ValueError("Restored transcript link readback failed")
+                            current.add(url)
+                            restored+=1
+                        for msg in duplicates:
+                            # Preserve original bytes and attribution before hiding
+                            # only an attachment-free, redundant rendered note.
+                            self.store.preserve_metadata(msg.id,f"redundant-conduct-note-{msg.id}.json",json.dumps(legacy_record(msg),ensure_ascii=False).encode())
+                            await msg.delete()
+                            removed+=1
+                        cleared,denied=await remove_rename_notices(thread,rename_notices)
+                        removed+=cleared
+                        blocked+=denied
+                    finally:
+                        if was_archived or was_locked:
+                            await thread.edit(archived=was_archived,locked=was_locked)
+                if current or attached:
+                    linked+=1
+                if reports>len(current)+attached or not (current or attached):
+                    unresolved.append((row["member_id"],thread.id,subject,dates,reports,len(current)+attached))
+                log.info("Conduct transcript audit record thread=%s subject=%s reports=%s specific_links=%s transcript_files=%s",thread.id,row["member_id"],reports,len(current),attached)
+            except Exception as exc:
+                blocked+=1
+                log.warning("Conduct transcript audit record blocked thread=%s reason=%s",row["thread_id"],type(exc).__name__)
+
+        # Legacy receipts may only name the opener. Search a bounded inventory
+        # for subject mentions, including the archived text around report dates.
+        # These are ONLY candidates for staff confirmation, never auto-filed.
+        candidates={r[0]:set() for r in unresolved}
+        byte_budget=24*1024*1024
+        async def inspect_receipt(msg):
+            nonlocal byte_budget
+            if not (msg.author.bot or msg.webhook_id):
+                return
+            possible=[r for r in unresolved if not r[3] or any(abs((msg.created_at-d).total_seconds())<=7*86400 for d in r[3])]
+            if not possible:
+                return
+            raw=legacy_record(msg)
+            for uid,_,subject,_,_,_ in possible:
+                if legacy_reference_candidates(raw,subject,uid):
+                    candidates[uid].add((msg.channel.id,msg.id,"receipt"))
+            for a in msg.attachments:
+                if not re.search(r"\.(?:html?|txt)$",a.filename,re.I) or not 0<a.size<=min(3*1024*1024,byte_budget):
+                    continue
+                try:
+                    data=await asyncio.wait_for(a.read(),timeout=8)
+                    byte_budget-=len(data)
+                    if len(data)>3*1024*1024:
+                        continue
+                    body=data.decode("utf-8",errors="replace")
+                except (discord.HTTPException,TimeoutError,OSError):
+                    continue
+                for uid,_,subject,_,_,_ in possible:
+                    if (re.search(r"(?<!\w)"+re.escape(subject)+r"(?!\w)",body,re.I)
+                            or str(uid) in body):
+                        candidates[uid].add((msg.channel.id,msg.id,"transcript text"))
+        if unresolved:
+            async for msg in archive.history(limit=800):
+                await inspect_receipt(msg)
+            transcript_threads={t.id:t for t in await guild.active_threads() if t.parent_id==archive.id}
+            for private in (False,True):
+                try:
+                    async for t in archive.archived_threads(private=private,limit=200):
+                        transcript_threads[t.id]=t
+                except (discord.Forbidden,discord.HTTPException):
+                    blocked+=1
+            for t in transcript_threads.values():
+                created=discord.utils.snowflake_time(t.id)
+                relevant=[r for r in unresolved if any(abs((created-d).total_seconds())<=7*86400 for d in r[3])]
+                if not relevant:
+                    continue
+                for uid,_,subject,_,_,_ in relevant:
+                    if re.search(r"(?<!\w)"+re.escape(subject)+r"(?!\w)",t.name,re.I):
+                        candidates[uid].add((t.id,0,"thread name"))
+                try:
+                    async for msg in t.history(limit=40):
+                        await inspect_receipt(msg)
+                except (discord.Forbidden,discord.NotFound):
+                    blocked+=1
+        for uid,thread_id,subject,dates,reports,count in unresolved:
+            log.info("Conduct transcript audit unresolved thread=%s subject=%s reports=%s verified_refs=%s candidates=%s",thread_id,uid,reports,count,sorted(candidates[uid])[:12])
+        log.info("Conduct transcript audit complete records=%s with_transcript=%s restored_links=%s redundant_or_rename_removed=%s unresolved=%s blocked=%s",total,linked,restored,removed,len(unresolved),blocked)
+
     @commands.Cog.listener()
     async def on_raw_message_delete(self,payload):
         if payload.guild_id!=GUILD_ID:
@@ -2534,6 +2864,13 @@ class MemberReviews(commands.Cog):
                 chat=await archive_destination(guild)
                 if not chat:
                     return
+                await self._sync_report_transcripts(chat)
+                if os.getenv("NATIVE_CONDUCT_TRANSCRIPT_AUDIT")=="true" and not getattr(self,"_conduct_transcript_audit_done",False):
+                    self._conduct_transcript_audit_done=True
+                    try:
+                        await self.audit_conduct_transcripts(chat)
+                    except Exception:
+                        log.exception("Conduct transcript audit incomplete; no uncertain link published")
                 for row in self.store.pending():
                     await self.notify(chat,row)
                 try:
@@ -2578,4 +2915,5 @@ class MemberReviews(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(MemberReviews(bot))
+
 
