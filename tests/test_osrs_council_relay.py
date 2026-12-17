@@ -153,3 +153,72 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         dest.parent_id=999
         await self.cog.run_scan()
         self.cog.deliver_council_pending.assert_awaited_once()
+
+class PublicRelayTests(unittest.IsolatedAsyncioTestCase):
+    tearDown = CouncilRelayTests.tearDown
+    feed = CouncilRelayTests.feed
+    def setUp(self):
+        CouncilRelayTests.setUp(self)
+        self.public=NS(id=relay.LEGACY_DEST, send=AsyncMock(return_value=NS(id=888)),
+                       fetch_message=AsyncMock(return_value=NS(id=888,author=NS(id=55))))
+        self.dest.fetch_message=AsyncMock(return_value=NS(id=777,author=NS(id=55)))
+        self.cog.bot=NS(user=NS(id=55))
+        self.cog.changelog_thread=AsyncMock(return_value=NS(id=999))
+        self.cog.link_changelog=AsyncMock()
+
+    async def make_council_delivery(self, source=relay.NEWS):
+        m=message(source,self.when)
+        f=self.feed(m)
+        await self.cog.enqueue_council_feed(f)
+        await self.cog.deliver_council_pending(f,self.dest,self.now)
+        self.cog.send_source.reset_mock()
+        self.cog.send_source.return_value=NS(id=888)
+        return f,m
+
+    async def test_public_news_only_after_verified_council_delivery(self):
+        f,m=await self.make_council_delivery()
+        await self.cog.deliver_public_pending(f,self.dest,self.public)
+        self.cog.send_source.assert_awaited_once()
+        self.assertIs(self.cog.send_source.await_args.args[0],self.public)
+        self.dest.fetch_message.assert_awaited_once_with(777)
+        await self.cog.deliver_public_pending(f,self.dest,self.public)
+        self.cog.send_source.assert_awaited_once()
+
+    async def test_no_public_delivery_of_unpublished_council_news(self):
+        m=message(relay.NEWS,self.when)
+        f=self.feed(m)
+        await self.cog.enqueue_council_feed(f)
+        await self.cog.deliver_public_pending(f,self.dest,self.public)
+        self.cog.send_source.assert_not_called()
+
+    async def test_public_delivery_rejects_non_bot_council_message(self):
+        f,m=await self.make_council_delivery()
+        self.dest.fetch_message.return_value.author.id=123
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.deliver_public_pending(f,self.dest,self.public)
+        self.cog.send_source.assert_not_called()
+
+    async def test_public_changelog_keeps_existing_thread_layout(self):
+        f,m=await self.make_council_delivery(relay.CHANGE)
+        await self.cog.deliver_public_pending(f,self.dest,self.public)
+        self.public.send.assert_awaited_once()
+        self.assertEqual(self.public.send.await_args.args[0],relay.changelog_title(self.when.astimezone(relay.NY).date()))
+        self.cog.changelog_thread.assert_awaited_once()
+        self.cog.link_changelog.assert_awaited_once()
+        self.assertTrue(self.cog.send_source.await_args.kwargs["changelog"])
+
+    async def test_public_uncertain_delivery_never_automatically_resends(self):
+        f,m=await self.make_council_delivery()
+        self.cog.send_source.side_effect=RuntimeError("interrupted send")
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.deliver_public_pending(f,self.dest,self.public)
+            await self.cog.deliver_public_pending(f,self.dest,self.public)
+        self.cog.send_source.assert_awaited_once()
+        self.assertEqual(self.cog.db.execute("SELECT post_id FROM public_relay_pending").fetchone()[0],-1)
+
+    async def test_wrong_public_destination_never_sends(self):
+        f,m=await self.make_council_delivery()
+        self.public.id=1
+        with self.assertRaises(ValueError):
+            await self.cog.deliver_public_pending(f,self.dest,self.public)
+        self.cog.send_source.assert_not_called()
