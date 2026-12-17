@@ -2260,7 +2260,7 @@ class ConfigCog(commands.Cog):
         if unmatched_members:
             details = result.get("unmatched_discord_details", {})
             rows = []
-            for member in unmatched_members[:10]:
+            for member in unmatched_members:
                 rsn, reason = details.get(member.id, (None, "No safe match; staff review required"))
                 short_reason = {
                     "Candidate WOM account already linked to another Discord user": "Already linked elsewhere",
@@ -2269,8 +2269,6 @@ class ConfigCog(commands.Cog):
                     "No stored primary RSN or matching Discord name in WOM": "No RSN on file",
                 }.get(reason, "Needs review")
                 rows.append(f"- {member.mention} · {short_reason}")
-            if len(unmatched_members) > 10:
-                rows.append(f"...and {len(unmatched_members) - 10} more unmatched members.")
             sections.append(f"**Unmatched Discord Members ({len(unmatched_members)})**\n" + "\n".join(rows))
 
         if linked_members:
@@ -2282,7 +2280,7 @@ class ConfigCog(commands.Cog):
                         f"`{rsn}`"
                     )
                     for member, rsn
-                    in linked_members[:15]
+                    in linked_members
                 )
             )
 
@@ -2299,7 +2297,7 @@ class ConfigCog(commands.Cog):
                         member,
                         old_rsn,
                         new_rsn
-                    ) in repaired_members[:15]
+                    ) in repaired_members
                 )
             )
 
@@ -2314,7 +2312,7 @@ class ConfigCog(commands.Cog):
                     for (
                         member,
                         alt_rsn
-                    ) in alt_links_added[:15]
+                    ) in alt_links_added
                 )
             )
 
@@ -2324,7 +2322,7 @@ class ConfigCog(commands.Cog):
                 + "\n".join(
                     f"- {member.mention}: `{old_rsn}` -> `{current_rsn}` "
                     f"({role})"
-                    for member, old_rsn, current_rsn, role in history_links[:15]
+                    for member, old_rsn, current_rsn, role in history_links
                 )
             )
 
@@ -2342,7 +2340,7 @@ class ConfigCog(commands.Cog):
                         if username in aliases
                         else " (history unavailable)"
                     )
-                    for username in unmatched_wom_accounts[:15]
+                    for username in unmatched_wom_accounts
                 )
             )
             sections.append(
