@@ -5,6 +5,8 @@ import io
 import logging
 import re
 import sqlite3
+from collections import Counter
+from types import SimpleNamespace
 from urllib.parse import urlsplit, parse_qs
 from zoneinfo import ZoneInfo
 
@@ -14,6 +16,7 @@ from discord.ext import commands, tasks
 log = logging.getLogger(__name__)
 GUILD = 1532817291048124466
 FEED = 1554662796979863592
+TRANSCRIPT_RECEIVER = 1533185114593427627
 LEGACY_DEST = 1534250518107390067
 DEST = 1582873022476320848
 COUNCIL_PARENT = 1532825723511767246
@@ -164,13 +167,17 @@ def record(message):
         return None
     if ref.guild_id != OSRS or ref.channel_id not in SOURCES or not ref.message_id:
         return None
-    source = ref.channel_id
-    body = clean(message.content)
+    return source_record(message, str(ref.message_id), ref.channel_id,
+                         discord.utils.snowflake_time(ref.message_id))
+
+
+def source_body(message, *, sanitize=True):
+    body = clean(message.content) if sanitize else (message.content or "")
     extras = []
     for row in message.components:
         for button in getattr(row, "children", []):
             url = getattr(button, "url", None)
-            if url and url not in body and url not in extras:
+            if url and url not in body and not any(url in e for e in extras):
                 label = getattr(button, "label", None) or "Read more"
                 extras.append(f"[{label}]({url})")
     for embed in message.embeds:
@@ -178,8 +185,13 @@ def record(message):
             extras.append(embed.url)
     if extras:
         body = "\n".join(filter(None, (body, *extras)))
+    return clean(body) if sanitize else body
+
+
+def source_record(message, key, source, published):
+    body = source_body(message)
     all_text = body + "\n" + "\n".join(str(e.to_dict()) for e in message.embeds)
-    return {"key": str(ref.message_id), "source": source, "time": discord.utils.snowflake_time(ref.message_id),
+    return {"key": key, "source": source, "time": published,
             "body": body, "links": official_links(all_text), "message": message}
 
 
@@ -242,12 +254,38 @@ class OSRSNewsRelay(commands.Cog):
     def initialize_council_queue(self):
         self.db.execute("""CREATE TABLE IF NOT EXISTS council_relay_pending (
             source_key TEXT PRIMARY KEY, feed_message_id INTEGER NOT NULL,
+            source_channel INTEGER NOT NULL, published_at TEXT NOT NULL,
+            feed_channel_id INTEGER NOT NULL DEFAULT 1554662796979863592)""")
+        columns = {r[1] for r in self.db.execute("PRAGMA table_info(council_relay_pending)")}
+        if "feed_channel_id" not in columns:
+            self.db.execute(f"ALTER TABLE council_relay_pending ADD COLUMN feed_channel_id INTEGER NOT NULL DEFAULT {FEED}")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS council_receiver_cleanup (
+            message_id INTEGER PRIMARY KEY, source_key TEXT NOT NULL, source_channel INTEGER NOT NULL)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS public_relay_pending (
+            source_key TEXT PRIMARY KEY, feed_message_id INTEGER NOT NULL,
+            council_message_id INTEGER NOT NULL, source_channel INTEGER NOT NULL,
+            published_at TEXT NOT NULL, post_id INTEGER)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS direct_public_receipts (
+            source_key TEXT PRIMARY KEY, parent_id INTEGER NOT NULL, thread_id INTEGER,
             source_channel INTEGER NOT NULL, published_at TEXT NOT NULL)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS direct_changelog_moves (
+            old_parent_id INTEGER PRIMARY KEY, new_parent_id INTEGER, thread_id INTEGER NOT NULL,
+            day TEXT NOT NULL)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS direct_public_parts (
+            source_key TEXT NOT NULL, part_index INTEGER NOT NULL, message_id INTEGER NOT NULL,
+            PRIMARY KEY(source_key,part_index))""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS council_intake_parts (
+            source_key TEXT NOT NULL, part_index INTEGER NOT NULL, message_id INTEGER NOT NULL,
+            PRIMARY KEY(source_key,part_index))""")
 
     async def enqueue_council_feed(self, feed):
-        # Checkpoint every successfully scanned batch including unrelated audit messages.
-        # Retain exact official source IDs in a durable queue while they settle.
-        cursor = int(self.get_setting("council_feed_cursor_v1") or
+        if feed.id not in (FEED, TRANSCRIPT_RECEIVER):
+            raise ValueError("Unapproved OSRS intake receiver")
+        # Each receiver has its own checkpoint while both follow integrations may
+        # coexist. Deduplication remains keyed on the original OSRS message ID.
+        cursor_key = ("council_feed_cursor_v1" if feed.id == FEED
+                      else "transcript_receiver_cursor_v1")
+        cursor = int(self.get_setting(cursor_key) or
                      discord.utils.time_snowflake(COUNCIL_CUTOVER))
         batch = [message async for message in feed.history(
             limit=500, after=discord.Object(id=cursor), oldest_first=True)]
@@ -256,18 +294,31 @@ class OSRSNewsRelay(commands.Cog):
         with self.db:
             for message in batch:
                 item = record(message)
-                if (item and item["time"] >= COUNCIL_CUTOVER and
-                        self.post_id(item["key"]) is None):
-                    self.db.execute("INSERT OR IGNORE INTO council_relay_pending VALUES (?, ?, ?, ?)",
-                                    (item["key"], message.id, item["source"], item["time"].isoformat()))
+                if not item or item["time"] < COUNCIL_CUTOVER:
+                    continue
+                if self.post_id(item["key"]) is None:
+                    self.db.execute("""INSERT INTO council_relay_pending
+                        (source_key,feed_message_id,source_channel,published_at,feed_channel_id)
+                        VALUES (?,?,?,?,?)
+                        ON CONFLICT(source_key) DO UPDATE SET
+                            feed_message_id=excluded.feed_message_id,
+                            feed_channel_id=excluded.feed_channel_id
+                        WHERE excluded.feed_channel_id=? AND
+                            council_relay_pending.feed_channel_id=?""",
+                        (item["key"],message.id,item["source"],item["time"].isoformat(),
+                         feed.id,TRANSCRIPT_RECEIVER,FEED))
+                if feed.id == TRANSCRIPT_RECEIVER:
+                    self.db.execute("INSERT OR IGNORE INTO council_receiver_cleanup VALUES (?,?,?)",
+                                    (message.id,item["key"],item["source"]))
             self.db.execute("INSERT OR REPLACE INTO relay_settings VALUES (?, ?)",
-                            ("council_feed_cursor_v1", str(max(m.id for m in batch))))
+                            (cursor_key, str(max(m.id for m in batch))))
 
     async def deliver_council_pending(self, feed, dest, now):
         """No nested threads, no legacy edits, and no historical archive imports."""
         rows = self.db.execute(
             "SELECT source_key,feed_message_id,source_channel,published_at "
-            "FROM council_relay_pending ORDER BY published_at,source_key").fetchall()
+            "FROM council_relay_pending WHERE feed_channel_id=? ORDER BY published_at,source_key",
+            (feed.id,)).fetchall()
         items = []
         for key, feed_id, source_channel, published in rows:
             prior = self.post_id(key)
@@ -278,8 +329,6 @@ class OSRSNewsRelay(commands.Cog):
                 else:
                     log.warning("OSRS Council relay: pending source %s requires delivery reconciliation", key)
                 continue
-            if now - dt.datetime.fromisoformat(published) < HOLD:
-                continue
             try:
                 message = await feed.fetch_message(feed_id)
             except discord.NotFound:
@@ -287,7 +336,8 @@ class OSRSNewsRelay(commands.Cog):
                 continue
             item = record(message)
             if (not item or item["key"] != key or item["source"] != source_channel or
-                    item["time"] < COUNCIL_CUTOVER):
+                    item["time"] < COUNCIL_CUTOVER or
+                    item["time"] != dt.datetime.fromisoformat(published)):
                 log.warning("OSRS Council relay: source provenance changed source=%s; retaining queue", key)
                 continue
             items.append(item)
@@ -297,9 +347,6 @@ class OSRSNewsRelay(commands.Cog):
                 key = item["key"]
                 if self.post_id(key) is not None:
                     continue
-                is_change = item["source"] == CHANGE
-                heading_key = f"council_changelog_heading_v1:{day.isoformat()}"
-                heading = changelog_title(day) if is_change and not self.get_setting(heading_key) else None
                 # A persisted negative reservation prevents duplicate retransmission if
                 # the process dies after Discord accepts a post but before commit.
                 with self.db:
@@ -307,54 +354,423 @@ class OSRSNewsRelay(commands.Cog):
                 try:
                     if dest.archived:
                         dest = await dest.edit(archived=False)
-                    posted = await self.send_source(dest, item, changelog=is_change, heading=heading)
+                    parts = await self.send_intake(dest, item)
+                    posted = parts[0]
                 except Exception:
                     log.exception("OSRS Council relay: delivery uncertain source=%s; retained for reconciliation", key)
                     return
                 with self.db:
                     self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (posted.id, key))
                     self.db.execute("DELETE FROM council_relay_pending WHERE source_key=?", (key,))
-                    if heading:
-                        self.db.execute("INSERT OR REPLACE INTO relay_settings VALUES (?, ?)",
-                                        (heading_key, str(posted.id)))
+                    # Public delivery is gated on a successful Council delivery.
+                    # A separate durable reservation prevents replay across restarts.
+                    self.db.execute("INSERT OR IGNORE INTO public_relay_pending VALUES (?,?,?,?,?,NULL)",
+                                    (key,item["message"].id,posted.id,item["source"],item["time"].isoformat()))
+                    self.db.executemany("INSERT INTO council_intake_parts VALUES (?,?,?)",
+                                        ((key, i, m.id) for i, m in enumerate(parts)))
                 log.info("OSRS Council relay delivered source=%s thread=%s message=%s", key, dest.id, posted.id)
 
+    async def get_public_changelog_parent(self, public, day):
+        name = changelog_title(day)
+        day_key = f"public_changelog_parent_v1:{day.isoformat()}"
+        saved = self.get_setting(day_key)
+        if saved:
+            posted = await public.fetch_message(int(saved))
+            if posted.author.id != self.bot.user.id or posted.content.strip() != name:
+                raise ValueError("OSRS public relay: unexpected saved changelog parent")
+            return posted
+        # Recover a previously created daily card rather than making a duplicate
+        # if the process stopped between Discord accepting the send and saving it.
+        candidates = [m async for m in public.history(limit=200)
+                      if m.author.id == self.bot.user.id and m.content.strip() == name
+                      and not m.embeds and not m.attachments
+                      and 0 <= (m.created_at.astimezone(NY).date()-day).days <= 7]
+        if len(candidates) > 1:
+            raise RuntimeError("OSRS public relay: ambiguous same-day changelog parents")
+        posted = candidates[0] if candidates else await public.send(
+            name, allowed_mentions=discord.AllowedMentions.none())
+        self.setting(day_key, str(posted.id))
+        return posted
+
+    async def deliver_direct_pending(self, receiver, public, now=None):
+        """Publish authenticated originals directly from transcripts; no Council dependency."""
+        if receiver.id != TRANSCRIPT_RECEIVER or public.id != LEGACY_DEST:
+            raise ValueError("OSRS direct relay: destination identity mismatch")
+        now = now or discord.utils.utcnow()
+        rows = self.db.execute(
+            "SELECT source_key,feed_message_id,source_channel,published_at "
+            "FROM council_relay_pending WHERE feed_channel_id=? ORDER BY published_at,source_key",
+            (TRANSCRIPT_RECEIVER,)).fetchall()
+        items = []
+        for key, mid, source, published in rows:
+            if self.post_id(key) is not None:
+                log.warning("OSRS direct relay: source %s is reserved; retained for reconciliation",key)
+                continue
+            when = dt.datetime.fromisoformat(published)
+            if now - when < HOLD:
+                continue
+            try:
+                original = await receiver.fetch_message(mid)
+            except discord.NotFound:
+                log.warning("OSRS direct relay: source missing %s; retained",key)
+                continue
+            item = record(original)
+            if (not item or original.id != mid or original.channel.id != TRANSCRIPT_RECEIVER
+                    or item["key"] != key or item["source"] != source or item["time"] != when
+                    or when < COUNCIL_CUTOVER):
+                log.warning("OSRS direct relay: source changed %s; retained",key)
+                continue
+            items.append(item)
+        for day, news, changes in daily_batches(items):
+            for item in news + changes:
+                key = item["key"]
+                if self.post_id(key) is not None:
+                    continue
+                with self.db:
+                    self.db.execute("INSERT INTO relayed VALUES (?, -1)",(key,))
+                try:
+                    thread = None
+                    if item["source"] == NEWS:
+                        parts = await self.send_source(public,item,return_parts=True)
+                        parent = parts[0]
+                    else:
+                        parent = await self.get_public_changelog_parent(public,day)
+                        thread = await self.changelog_thread(public,parent,changelog_title(day))
+                        parts = await self.send_source(thread,item,changelog=True,return_parts=True)
+                        await self.link_changelog(parent,thread)
+                    if not parts:
+                        raise RuntimeError("OSRS direct relay: no public delivery parts")
+                    with self.db:
+                        self.db.execute("INSERT INTO direct_public_receipts VALUES (?,?,?,?,?)",
+                            (key,parent.id,thread.id if thread else None,item["source"],item["time"].isoformat()))
+                        self.db.executemany("INSERT INTO direct_public_parts VALUES (?,?,?)",
+                            ((key,i,m.id) for i,m in enumerate(parts)))
+                        self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?",(parent.id,key))
+                        self.db.execute("DELETE FROM council_relay_pending WHERE source_key=?",(key,))
+                    log.info("OSRS direct relay delivered source=%s public=%s thread=%s",
+                             key,parent.id,thread.id if thread else None)
+                except Exception:
+                    log.exception("OSRS direct relay: delivery uncertain source=%s; original retained",key)
+                    return
+
+    @staticmethod
+    def matches_daily_changelog(message, bot_id, title, url):
+        links=[getattr(b,"url",None) for row in message.components for b in getattr(row,"children",())]
+        return (message.channel.id == LEGACY_DEST and message.author.id == bot_id
+                and message.content.strip() == title and not message.embeds
+                and not message.attachments and links == [url])
+
+    async def finish_direct_changelog_moves(self, public):
+        """Remove only the obsolete bot-created link after verifying its replacement."""
+        rows=self.db.execute("SELECT old_parent_id,new_parent_id,thread_id,day FROM direct_changelog_moves WHERE new_parent_id IS NOT NULL").fetchall()
+        for old_id,new_id,thread_id,day_text in rows:
+            title=changelog_title(dt.date.fromisoformat(day_text))
+            url=f"https://discord.com/channels/{GUILD}/{thread_id}"
+            try:
+                new=await public.fetch_message(new_id)
+                if not self.matches_daily_changelog(new,self.bot.user.id,title,url):
+                    continue
+                try:
+                    old=await public.fetch_message(old_id)
+                except discord.NotFound:
+                    old=None
+                if old is not None:
+                    if not self.matches_daily_changelog(old,self.bot.user.id,title,url):
+                        continue
+                    await old.delete()
+            except discord.HTTPException:
+                log.warning("OSRS changelog order: old link cleanup pending parent=%s",old_id)
+                continue
+            with self.db:
+                self.db.execute("DELETE FROM direct_changelog_moves WHERE old_parent_id=?",(old_id,))
+            log.info("OSRS changelog order: replaced link=%s with=%s thread=%s",old_id,new_id,thread_id)
+
+    async def position_direct_changelogs(self, public):
+        """Keep all same-day Game News above its one daily changelog card."""
+        if public.id != LEGACY_DEST:
+            raise ValueError("OSRS changelog order: wrong destination")
+        await self.finish_direct_changelog_moves(public)
+        news_by_day={}
+        for published,latest in self.db.execute("""SELECT r.published_at, MAX(p.message_id)
+            FROM direct_public_receipts r JOIN direct_public_parts p ON p.source_key=r.source_key
+            WHERE r.source_channel=? GROUP BY r.source_key""",(NEWS,)):
+            day=dt.datetime.fromisoformat(published).astimezone(NY).date()
+            news_by_day[day]=max(latest,news_by_day.get(day,0))
+        for day,last_news in sorted(news_by_day.items()):
+            day_key=f"public_changelog_parent_v1:{day.isoformat()}"
+            saved=self.get_setting(day_key)
+            if not saved or int(saved)>last_news:
+                continue
+            old_id=int(saved)
+            thread_id=self.get_setting(f"standalone_changelog:{old_id}")
+            if not thread_id or not thread_id.isdigit():
+                continue
+            thread_id=int(thread_id)
+            title=changelog_title(day)
+            url=f"https://discord.com/channels/{GUILD}/{thread_id}"
+            try:
+                old=await public.fetch_message(old_id)
+                thread=await self.bot.fetch_channel(thread_id)
+            except discord.NotFound:
+                continue
+            if (not self.matches_daily_changelog(old,self.bot.user.id,title,url)
+                    or not isinstance(thread,discord.Thread) or thread.id!=thread_id
+                    or thread.parent_id!=LEGACY_DEST or thread.is_private() or thread.name!=title):
+                log.warning("OSRS changelog order: unverified daily link parent=%s",old_id)
+                continue
+            prior=self.db.execute("SELECT old_parent_id FROM direct_changelog_moves WHERE old_parent_id=?",(old_id,)).fetchone()
+            if prior:
+                # A previous ambiguous send must not cause another card.
+                candidates=[m async for m in public.history(limit=200)
+                            if m.id>last_news and self.matches_daily_changelog(m,self.bot.user.id,title,url)]
+                if len(candidates)!=1:
+                    log.warning("OSRS changelog order: unresolved move parent=%s",old_id)
+                    continue
+                new=candidates[0]
+            else:
+                with self.db:
+                    self.db.execute("INSERT INTO direct_changelog_moves VALUES (?,NULL,?,?)",
+                                    (old_id,thread_id,day.isoformat()))
+                view=discord.ui.View(timeout=None)
+                view.add_item(discord.ui.Button(label="View Changelog",style=discord.ButtonStyle.link,url=url))
+                try:
+                    new=await public.send(title,view=view,allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException:
+                    log.warning("OSRS changelog order: ambiguous send; keeping original link=%s",old_id)
+                    continue
+            new=await public.fetch_message(new.id)
+            if new.id<=last_news or not self.matches_daily_changelog(new,self.bot.user.id,title,url):
+                log.warning("OSRS changelog order: replacement not verified parent=%s",old_id)
+                continue
+            with self.db:
+                self.db.execute("UPDATE direct_changelog_moves SET new_parent_id=? WHERE old_parent_id=?",(new.id,old_id))
+                self.db.execute("INSERT OR REPLACE INTO relay_settings VALUES (?,?)",(day_key,str(new.id)))
+                self.db.execute("INSERT OR REPLACE INTO relay_settings VALUES (?,?)",(f"standalone_changelog:{new.id}",str(thread_id)))
+                self.db.execute("""UPDATE relayed SET post_id=? WHERE source_key IN
+                    (SELECT source_key FROM direct_public_receipts WHERE parent_id=? AND source_channel=?)
+                    AND post_id=?""",(new.id,old_id,CHANGE,old_id))
+                self.db.execute("UPDATE direct_public_receipts SET parent_id=? WHERE parent_id=? AND source_channel=?",
+                                (new.id,old_id,CHANGE))
+            await self.finish_direct_changelog_moves(public)
+
+    async def cleanup_transcript_receiver(self, receiver, public):
+        """Delete only authenticated originals after the complete public delivery is verified."""
+        if receiver.id != TRANSCRIPT_RECEIVER or public.id != LEGACY_DEST:
+            raise ValueError("Unexpected OSRS receiver cleanup channel")
+        rows = self.db.execute("""SELECT c.message_id,c.source_key,c.source_channel,
+                   r.parent_id,r.thread_id,r.published_at
+            FROM council_receiver_cleanup c JOIN direct_public_receipts r
+            ON c.source_key=r.source_key AND c.source_channel=r.source_channel
+            ORDER BY c.message_id""").fetchall()
+        for mid,key,source,parent_id,thread_id,published in rows:
+            if self.post_id(key) != parent_id:
+                continue
+            part_ids = [r[0] for r in self.db.execute(
+                "SELECT message_id FROM direct_public_parts WHERE source_key=? ORDER BY part_index",
+                (key,))]
+            if not part_ids:
+                continue
+            try:
+                parent = await public.fetch_message(parent_id)
+                if (parent.id != parent_id or parent.author.id != self.bot.user.id
+                        or parent.channel.id != LEGACY_DEST):
+                    continue
+                if source == CHANGE:
+                    if thread_id is None:
+                        continue
+                    thread = await self.bot.fetch_channel(thread_id)
+                    name = changelog_title(dt.datetime.fromisoformat(published).astimezone(NY).date())
+                    url = f"https://discord.com/channels/{GUILD}/{thread_id}"
+                    links = [getattr(b,"url",None) for row in parent.components
+                             for b in getattr(row,"children",())]
+                    if (not isinstance(thread,discord.Thread) or thread.parent_id != LEGACY_DEST
+                            or thread.is_private() or thread.name != name or thread.id != thread_id
+                            or parent.content.strip() != name or links != [url]):
+                        log.warning("OSRS receiver cleanup: changelog access unverified source=%s",key)
+                        continue
+                    target=thread
+                elif source == NEWS and thread_id is None and part_ids[0] == parent_id:
+                    target=public
+                else:
+                    continue
+                parts=[await target.fetch_message(pid) for pid in part_ids]
+            except discord.NotFound:
+                log.warning("OSRS receiver cleanup: public post missing source=%s",key)
+                continue
+            if any(m.id != pid or m.author.id != self.bot.user.id or m.channel.id != target.id
+                   for pid,m in zip(part_ids,parts)):
+                log.warning("OSRS receiver cleanup: public proof invalid source=%s",key)
+                continue
+            try:
+                original=await receiver.fetch_message(mid)
+            except discord.NotFound:
+                original=None
+            if original is not None:
+                item=record(original)
+                if (original.id != mid or original.channel.id != TRANSCRIPT_RECEIVER or not item
+                        or item["key"] != key or item["source"] != source
+                        or item["time"].isoformat() != published):
+                    log.warning("OSRS receiver cleanup: source changed; original retained source=%s",key)
+                    continue
+                originals=Counter((a.filename,a.size) for a in original.attachments)
+                copied=Counter((a.filename,a.size) for m in parts for a in m.attachments)
+                if originals-copied:
+                    log.warning("OSRS receiver cleanup: public attachment copy incomplete; original retained source=%s",key)
+                    continue
+                try:
+                    await original.delete()
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException:
+                    log.warning("OSRS receiver cleanup: deletion failed source=%s; retaining",key)
+                    continue
+            with self.db:
+                self.db.execute("DELETE FROM council_receiver_cleanup WHERE message_id=?",(mid,))
+            log.info("OSRS receiver cleanup: verified public source=%s post=%s; transient copy removed",key,parent_id)
+
+    async def deliver_public_pending(self, council, public, now=None):
+        """Publish only authenticated announcements successfully delivered in Council."""
+        if council.id != DEST or public.id != LEGACY_DEST:
+            raise ValueError("OSRS public relay: destination identity mismatch")
+        now = now or discord.utils.utcnow()
+        rows = self.db.execute(
+            "SELECT source_key,feed_message_id,council_message_id,source_channel,published_at,post_id "
+            "FROM public_relay_pending ORDER BY published_at,source_key").fetchall()
+        for key, feed_id, council_id, source_channel, published, prior in rows:
+            if prior is not None:
+                if prior < 0:
+                    log.warning("OSRS public relay: source %s requires delivery reconciliation",key)
+                continue
+            if self.post_id(key) != council_id:
+                log.warning("OSRS public relay: Council ledger mismatch source=%s",key)
+                continue
+            published_at = dt.datetime.fromisoformat(published)
+            if now - published_at < HOLD:
+                continue
+            if (source_channel not in SOURCES or published_at < COUNCIL_CUTOVER
+                    or discord.utils.snowflake_time(int(key)) != published_at):
+                log.warning("OSRS public relay: invalid intake provenance source=%s", key)
+                continue
+            part_ids = [row[0] for row in self.db.execute(
+                "SELECT message_id FROM council_intake_parts WHERE source_key=? ORDER BY part_index",
+                (key,))]
+            if not part_ids or part_ids[0] != council_id:
+                # Older formatted intake cannot prove all content was stored. Do not
+                # silently publish from the old feed or replay prior public posts.
+                log.warning("OSRS public relay: incomplete Council intake source=%s; retained", key)
+                continue
+            try:
+                parts = [await council.fetch_message(mid) for mid in part_ids]
+            except discord.NotFound:
+                log.warning("OSRS public relay: Council intake missing source=%s; retained", key)
+                continue
+            if any(m.id != mid or m.author.id != self.bot.user.id or m.channel.id != DEST
+                   for mid, m in zip(part_ids, parts)):
+                log.warning("OSRS public relay: Council intake provenance changed source=%s", key)
+                continue
+            # The Council thread is the authoritative content source. The feed IDs
+            # above are authentication/audit metadata only; never reread the feed.
+            snapshot = SimpleNamespace(
+                content="".join(m.content for m in parts),
+                components=[c for m in parts for c in m.components],
+                embeds=[e for m in parts for e in m.embeds],
+                attachments=[a for m in parts for a in m.attachments])
+            item = source_record(snapshot, key, source_channel, published_at)
+            if not (item["body"] or snapshot.attachments or snapshot.embeds):
+                log.warning("OSRS public relay: empty Council intake source=%s; retained", key)
+                continue
+            # Reserve before any public write. An ambiguous send is deliberately
+            # held for reconciliation rather than ever posting duplicate news.
+            with self.db:
+                self.db.execute("UPDATE public_relay_pending SET post_id=-1 WHERE source_key=? AND post_id IS NULL",(key,))
+            try:
+                if source_channel==NEWS:
+                    posted=await self.send_source(public,item)
+                else:
+                    day=item["time"].astimezone(NY).date()
+                    name=changelog_title(day)
+                    day_key=f"public_changelog_parent_v1:{day.isoformat()}"
+                    saved=self.get_setting(day_key)
+                    if saved:
+                        posted=await public.fetch_message(int(saved))
+                        if posted.author.id!=self.bot.user.id:
+                            raise ValueError("OSRS public relay: unexpected changelog parent")
+                    else:
+                        posted=await public.send(name,allowed_mentions=discord.AllowedMentions.none())
+                        self.setting(day_key,str(posted.id))
+                    thread=await self.changelog_thread(public,posted,name)
+                    await self.send_source(thread,item,changelog=True)
+                    await self.link_changelog(posted,thread)
+            except Exception:
+                log.exception("OSRS public relay: delivery uncertain source=%s; retained for reconciliation",key)
+                return
+            with self.db:
+                self.db.execute("UPDATE public_relay_pending SET post_id=? WHERE source_key=?",(posted.id,key))
+            log.info("OSRS public relay delivered source=%s council=%s public=%s",key,council_id,posted.id)
+
     async def run_scan(self):
-        guild = self.bot.get_guild(GUILD)
+        guild=self.bot.get_guild(GUILD)
         if guild is None:
             return
-        feed = guild.get_channel(FEED)
-        if not isinstance(feed, discord.TextChannel):
-            log.warning("OSRS Council relay: missing official feed")
-            return
-        # Pin the actual existing Council thread. Never create replacement channels.
-        dest = await guild.fetch_channel(DEST)
-        if (not isinstance(dest, discord.Thread) or dest.parent_id != COUNCIL_PARENT or
-                dest.is_private() or dest.locked):
-            log.warning("OSRS Council relay: unexpected or locked destination; not sending")
-            return
-        reviews = self.bot.get_cog("MemberReviews")
-        if reviews is None:
-            log.warning("OSRS Council relay: Council permission validator unavailable")
-            return
-        validated = await reviews.council_log_destination(guild, "OSRS Updates", create_if_missing=False)
-        if validated.id != DEST:
-            log.warning("OSRS Council relay: Council destination identity mismatch")
-            return
-        incoming = await self.subscriptions(feed)
-        perms = dest.permissions_for(guild.me)
-        ready = (incoming == SOURCES and self.bot.intents.message_content and
-                 perms.view_channel and perms.send_messages_in_threads and
-                 perms.read_message_history and perms.embed_links and perms.attach_files)
-        state = (incoming, ready)
+        receiver=guild.get_channel(TRANSCRIPT_RECEIVER)
+        public=guild.get_channel(LEGACY_DEST)
+        receiver_ready=(isinstance(receiver,discord.TextChannel) and receiver.id==TRANSCRIPT_RECEIVER)
+        public_ready=(isinstance(public,discord.TextChannel) and public.id==LEGACY_DEST)
+        incoming=await self.subscriptions(receiver) if receiver_ready else None
+        if receiver_ready:
+            perms=receiver.permissions_for(guild.me)
+            receiver_ready=all(getattr(perms,name,False) for name in
+                               ("view_channel","read_message_history","manage_messages"))
+        if public_ready:
+            perms=public.permissions_for(guild.me)
+            public_ready=all(getattr(perms,name,False) for name in (
+                "view_channel","send_messages","read_message_history","embed_links","attach_files",
+                "create_public_threads","send_messages_in_threads"))
+        legacy_pending=self.db.execute(
+            "SELECT COUNT(*) FROM public_relay_pending WHERE post_id IS NULL OR post_id < 0").fetchone()[0]
+        old_pending=self.db.execute(
+            "SELECT COUNT(*) FROM council_relay_pending WHERE feed_channel_id!=?",
+            (TRANSCRIPT_RECEIVER,)).fetchone()[0]
+        state=(incoming,receiver_ready,public_ready,legacy_pending,old_pending)
         if state != self.last_preflight:
-            log.info("OSRS Council relay preflight: feed=%s destination=%s incoming=%s ready=%s",
-                     FEED, DEST, incoming, ready)
-            self.last_preflight = state
-        if not ready:
+            log.info("OSRS direct relay preflight: transcripts=%s public=%s incoming=%s ready=%s legacy_pending=%s old_pending=%s",
+                     TRANSCRIPT_RECEIVER,LEGACY_DEST,incoming,
+                     receiver_ready and public_ready and incoming==SOURCES,legacy_pending,old_pending)
+            self.last_preflight=state
+        if not receiver_ready or not public_ready or not self.bot.intents.message_content:
             return
-        await self.enqueue_council_feed(feed)
-        await self.deliver_council_pending(feed, dest, discord.utils.utcnow())
+        await self.enqueue_council_feed(receiver)
+        await self.deliver_direct_pending(receiver,public)
+        try:
+            await self.position_direct_changelogs(public)
+        except discord.HTTPException:
+            log.exception("OSRS changelog order: retry on next scan")
+        await self.cleanup_transcript_receiver(receiver,public)
+        # No dependence on the removed Council thread. Prior incomplete legacy
+        # deliveries are deliberately retained for manual reconciliation.
+        if legacy_pending or old_pending:
+            log.warning("OSRS direct relay: legacy queue retained, pending=%s old=%s",legacy_pending,old_pending)
+        await self.verify_existing_public_changelog(public)
+
+    async def verify_existing_public_changelog(self, public):
+        """Read-only check of the exact surviving December 16 public button."""
+        if getattr(self,"dec16_public_verified",False):
+            return
+        try:
+            parent=await public.fetch_message(1582755485029900339)
+            thread=await self.bot.fetch_channel(1582716059507761293)
+        except discord.NotFound:
+            log.warning("OSRS Dec16 public changelog: existing button or thread missing")
+            self.dec16_public_verified=True
+            return
+        url=f"https://discord.com/channels/{GUILD}/{thread.id}"
+        links=[getattr(b,"url",None) for row in parent.components for b in getattr(row,"children",())]
+        valid=(parent.author.id==self.bot.user.id and parent.channel.id==LEGACY_DEST
+               and isinstance(thread,discord.Thread) and thread.parent_id==LEGACY_DEST
+               and not thread.is_private() and thread.name=="Changelog | December 16th"
+               and links==[url])
+        log.info("OSRS Dec16 public changelog verification: parent=%s thread=%s valid=%s",parent.id,thread.id,valid)
+        self.dec16_public_verified=True
 
     async def restyle_dec9(self, dest):
         if self.get_setting("dec9_complete_silent_v2"):
@@ -577,10 +993,24 @@ class OSRSNewsRelay(commands.Cog):
         if saved:
             thread = await self.bot.fetch_channel(int(saved))
         else:
-            thread = await dest.create_thread(name=name[:100], type=discord.ChannelType.public_thread,
-                                              auto_archive_duration=1440)
-            self.setting(key, str(thread.id))
-        if not isinstance(thread, discord.Thread) or thread.parent_id != dest.id or thread.id == parent.id:
+            # Recover the exact public button target if the registry entry is
+            # absent, or an unlinked active bot-owned same-day thread.
+            urls=[getattr(b,"url",None) for row in parent.components for b in getattr(row,"children",())]
+            prefix=f"https://discord.com/channels/{dest.guild.id}/"
+            if urls:
+                if len(urls)!=1 or not urls[0] or not urls[0].startswith(prefix) or not urls[0][len(prefix):].isdigit():
+                    raise RuntimeError("OSRS changelog: unexpected existing button")
+                thread=await self.bot.fetch_channel(int(urls[0][len(prefix):]))
+            else:
+                candidates=[t for t in dest.threads if t.name==name[:100]
+                            and t.owner_id==self.bot.user.id and not t.is_private()]
+                if len(candidates)>1:
+                    raise RuntimeError("OSRS changelog: ambiguous existing same-day threads")
+                thread=candidates[0] if candidates else await dest.create_thread(
+                    name=name[:100],type=discord.ChannelType.public_thread,auto_archive_duration=1440)
+            self.setting(key,str(thread.id))
+        if (not isinstance(thread, discord.Thread) or thread.parent_id != dest.id or thread.id == parent.id
+                or thread.is_private() or thread.name != name[:100] or thread.locked):
             raise RuntimeError("OSRS news relay: unexpected standalone thread destination")
         if thread.archived:
             await thread.edit(archived=False)
@@ -725,11 +1155,16 @@ class OSRSNewsRelay(commands.Cog):
         self.setting("dec9_title_v1", "done")
         log.info("OSRS news relay existing update title added: parent=%s", parent.id)
 
-    async def send_source(self, channel, item, changelog=False, heading=None):
+    async def send_intake(self, channel, item):
+        """Store unformatted original announcement content in Council, without pings."""
+        raw = dict(item, body=source_body(item["message"], sanitize=False))
+        return await self.send_source(channel, raw, intake=True)
+
+    async def send_source(self, channel, item, changelog=False, heading=None, intake=False, return_parts=False):
         body = item["body"]
         if heading:
             body = f"# {heading}\n\n{body}"
-        if not changelog and item["source"] == NEWS:
+        if not intake and not changelog and item["source"] == NEWS:
             date = item["time"].astimezone(NY)
             day = date.day
             suffix = "th" if 11 <= day % 100 <= 13 else {1:"st",2:"nd",3:"rd"}.get(day % 10,"th")
@@ -754,7 +1189,14 @@ class OSRSNewsRelay(commands.Cog):
             pieces, part = [], ""
             for line in body.splitlines(keepends=True):
                 if len(line) > limit:
-                    raise RuntimeError("OSRS relay: source line exceeds Discord limit")
+                    if not intake:
+                        raise RuntimeError("OSRS relay: source line exceeds Discord limit")
+                    if part:
+                        pieces.append(part)
+                        part = ""
+                    while len(line) > limit:
+                        pieces.append(line[:limit])
+                        line = line[limit:]
                 if len(part) + len(line) > limit:
                     pieces.append(part)
                     part = ""
@@ -775,13 +1217,14 @@ class OSRSNewsRelay(commands.Cog):
                 embeds.append(discord.Embed(description=part, colour=NOVUS_GOLD))
             posted = await channel.send(content=first or None, embeds=embeds, files=files,
                                         allowed_mentions=discord.AllowedMentions.none())
+            posted_parts = [posted]
             for part in pieces:
                 if changelog or len(part) > 2000:
-                    await channel.send(embed=discord.Embed(description=part, colour=NOVUS_GOLD),
-                                       allowed_mentions=discord.AllowedMentions.none())
+                    posted_parts.append(await channel.send(embed=discord.Embed(description=part, colour=NOVUS_GOLD),
+                                       allowed_mentions=discord.AllowedMentions.none()))
                 else:
-                    await channel.send(part, allowed_mentions=discord.AllowedMentions.none())
-            return posted
+                    posted_parts.append(await channel.send(part, allowed_mentions=discord.AllowedMentions.none()))
+            return posted_parts if intake or return_parts else posted
         finally:
             for f in files:
                 f.close()
