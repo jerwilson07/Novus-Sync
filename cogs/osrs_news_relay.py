@@ -14,7 +14,11 @@ from discord.ext import commands, tasks
 log = logging.getLogger(__name__)
 GUILD = 1532817291048124466
 FEED = 1554662796979863592
-DEST = 1534250518107390067
+LEGACY_DEST = 1534250518107390067
+DEST = 1582873022476320848
+COUNCIL_PARENT = 1532825723511767246
+# Historical importing was retired at this cutover; never replay earlier announcements.
+COUNCIL_CUTOVER = dt.datetime(2026, 12, 17, 4, 32, tzinfo=dt.timezone.utc)
 OSRS = 324132423636090880
 NEWS = 615203531028168704
 CHANGE = 1405134750821388479
@@ -185,6 +189,7 @@ class OSRSNewsRelay(commands.Cog):
         self.db = sqlite3.connect("osrs_news_relay.db")
         self.db.execute("CREATE TABLE IF NOT EXISTS relayed (source_key TEXT PRIMARY KEY, post_id INTEGER NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS relay_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        self.initialize_council_queue()
         self.db.commit()
         self.last_preflight = None
         self.scan.start()
@@ -234,85 +239,122 @@ class OSRSNewsRelay(commands.Cog):
     async def before_scan(self):
         await self.bot.wait_until_ready()
 
+    def initialize_council_queue(self):
+        self.db.execute("""CREATE TABLE IF NOT EXISTS council_relay_pending (
+            source_key TEXT PRIMARY KEY, feed_message_id INTEGER NOT NULL,
+            source_channel INTEGER NOT NULL, published_at TEXT NOT NULL)""")
+
+    async def enqueue_council_feed(self, feed):
+        # Checkpoint every successfully scanned batch including unrelated audit messages.
+        # Retain exact official source IDs in a durable queue while they settle.
+        cursor = int(self.get_setting("council_feed_cursor_v1") or
+                     discord.utils.time_snowflake(COUNCIL_CUTOVER))
+        batch = [message async for message in feed.history(
+            limit=500, after=discord.Object(id=cursor), oldest_first=True)]
+        if not batch:
+            return
+        with self.db:
+            for message in batch:
+                item = record(message)
+                if (item and item["time"] >= COUNCIL_CUTOVER and
+                        self.post_id(item["key"]) is None):
+                    self.db.execute("INSERT OR IGNORE INTO council_relay_pending VALUES (?, ?, ?, ?)",
+                                    (item["key"], message.id, item["source"], item["time"].isoformat()))
+            self.db.execute("INSERT OR REPLACE INTO relay_settings VALUES (?, ?)",
+                            ("council_feed_cursor_v1", str(max(m.id for m in batch))))
+
+    async def deliver_council_pending(self, feed, dest, now):
+        """No nested threads, no legacy edits, and no historical archive imports."""
+        rows = self.db.execute(
+            "SELECT source_key,feed_message_id,source_channel,published_at "
+            "FROM council_relay_pending ORDER BY published_at,source_key").fetchall()
+        items = []
+        for key, feed_id, source_channel, published in rows:
+            prior = self.post_id(key)
+            if prior is not None:
+                if prior > 0:
+                    with self.db:
+                        self.db.execute("DELETE FROM council_relay_pending WHERE source_key=?", (key,))
+                else:
+                    log.warning("OSRS Council relay: pending source %s requires delivery reconciliation", key)
+                continue
+            if now - dt.datetime.fromisoformat(published) < HOLD:
+                continue
+            try:
+                message = await feed.fetch_message(feed_id)
+            except discord.NotFound:
+                log.warning("OSRS Council relay: original feed message unavailable source=%s; retaining queue", key)
+                continue
+            item = record(message)
+            if (not item or item["key"] != key or item["source"] != source_channel or
+                    item["time"] < COUNCIL_CUTOVER):
+                log.warning("OSRS Council relay: source provenance changed source=%s; retaining queue", key)
+                continue
+            items.append(item)
+
+        for day, news, changes in daily_batches(items):
+            for item in news + changes:
+                key = item["key"]
+                if self.post_id(key) is not None:
+                    continue
+                is_change = item["source"] == CHANGE
+                heading_key = f"council_changelog_heading_v1:{day.isoformat()}"
+                heading = changelog_title(day) if is_change and not self.get_setting(heading_key) else None
+                # A persisted negative reservation prevents duplicate retransmission if
+                # the process dies after Discord accepts a post but before commit.
+                with self.db:
+                    self.db.execute("INSERT INTO relayed VALUES (?, -1)", (key,))
+                try:
+                    if dest.archived:
+                        dest = await dest.edit(archived=False)
+                    posted = await self.send_source(dest, item, changelog=is_change, heading=heading)
+                except Exception:
+                    log.exception("OSRS Council relay: delivery uncertain source=%s; retained for reconciliation", key)
+                    return
+                with self.db:
+                    self.db.execute("UPDATE relayed SET post_id=? WHERE source_key=?", (posted.id, key))
+                    self.db.execute("DELETE FROM council_relay_pending WHERE source_key=?", (key,))
+                    if heading:
+                        self.db.execute("INSERT OR REPLACE INTO relay_settings VALUES (?, ?)",
+                                        (heading_key, str(posted.id)))
+                log.info("OSRS Council relay delivered source=%s thread=%s message=%s", key, dest.id, posted.id)
+
     async def run_scan(self):
         guild = self.bot.get_guild(GUILD)
         if guild is None:
             return
-        feed, dest = guild.get_channel(FEED), guild.get_channel(DEST)
-        if not isinstance(feed, discord.TextChannel) or not isinstance(dest, discord.TextChannel):
-            log.warning("OSRS news relay: missing feed or destination")
+        feed = guild.get_channel(FEED)
+        if not isinstance(feed, discord.TextChannel):
+            log.warning("OSRS Council relay: missing official feed")
             return
-        roles = []  # News is silent; no membership role notifications.
-        incoming, direct = await self.subscriptions(feed), await self.subscriptions(dest)
-        permissions = dest.permissions_for(guild.me)
-        state = (incoming, direct, self.bot.intents.message_content, permissions.send_messages, permissions.mention_everyone)
+        # Pin the actual existing Council thread. Never create replacement channels.
+        dest = await guild.fetch_channel(DEST)
+        if (not isinstance(dest, discord.Thread) or dest.parent_id != COUNCIL_PARENT or
+                dest.name != "OSRS Updates" or dest.is_private() or dest.locked):
+            log.warning("OSRS Council relay: unexpected or locked destination; not sending")
+            return
+        reviews = self.bot.get_cog("MemberReviews")
+        if reviews is None:
+            log.warning("OSRS Council relay: Council permission validator unavailable")
+            return
+        validated = await reviews.council_log_destination(guild, "OSRS Updates", create_if_missing=False)
+        if validated.id != DEST:
+            log.warning("OSRS Council relay: Council destination identity mismatch")
+            return
+        incoming = await self.subscriptions(feed)
+        perms = dest.permissions_for(guild.me)
+        ready = (incoming == SOURCES and self.bot.intents.message_content and
+                 perms.view_channel and perms.send_messages_in_threads and
+                 perms.read_message_history and perms.embed_links and perms.attach_files)
+        state = (incoming, ready)
         if state != self.last_preflight:
-            log.info("OSRS news relay preflight: feed=%s dest=%s incoming=%s direct=%s content=%s send=%s mention=%s",
-                     FEED, DEST, incoming, direct, self.bot.intents.message_content,
-                     permissions.send_messages, permissions.mention_everyone)
+            log.info("OSRS Council relay preflight: feed=%s destination=%s incoming=%s ready=%s",
+                     FEED, DEST, incoming, ready)
             self.last_preflight = state
-        if not self.bot.intents.message_content or not permissions.send_messages:
-            return
-
-        now = discord.utils.utcnow()
-        start = dt.datetime.combine(TODAY, dt.time.min, tzinfo=NY).astimezone(dt.timezone.utc)
-        # Explicit backfill may use an already-forwarded public announcement;
-        # routine delivery requires both official subscriptions to be moved.
-        await self.restyle_dec9(dest)
-        await self.move_dec9_to_thread(dest)
-        await self.move_dec9_to_standalone(dest)
-        await self.title_dec9(dest)
-        await self.clean_thread_notices(dest)
-        await self.consolidate_dec16(dest)
-        ready = incoming == SOURCES and direct == set()
-        if ready:
-            await self.manual_dec9(dest, roles, now)
-        after = max(start, now - dt.timedelta(hours=36))
-        candidates = await self.history(feed, after)
-        backfill = now.astimezone(NY).date() == TODAY and not self.get_setting("backfill_20261209")
-        if backfill:
-            candidates += await self.history(dest, start)
-        deduped = {}
-        for item in candidates:
-            deduped.setdefault(item["key"], item)
-        records = list(deduped.values())
-        groups = group_records(records)
-        if backfill:
-            today_groups = [g for g in groups if any(r["time"].astimezone(NY).date() == TODAY and r["source"] == NEWS for r in g)]
-            if today_groups:
-                target = max(today_groups, key=lambda g: max(r["time"] for r in g))
-                if len(target) > 1 or now - max(r["time"] for r in target) >= HOLD:
-                    if await self.deliver(dest, roles, target):
-                        self.setting("backfill_20261209", "done")
-                        # No additional historical pings on initial setup.
-                        self.setting("live_since", now.isoformat())
-                    return
-            elif not ready:
-                log.info("OSRS news relay: waiting for today's verified game-news crosspost")
-                return
         if not ready:
             return
-        live_since = self.get_setting("live_since")
-        if not live_since:
-            self.setting("live_since", now.isoformat())
-            return
-        cutoff = dt.datetime.fromisoformat(live_since)
-        await self.finish_changelog_moves(dest)
-        for day, news, changes in daily_batches(records):
-            news = [r for r in news if self.post_id(r["key"]) is not None or r["time"] >= cutoff]
-            if not any(self.post_id(r["key"]) is not None for r in changes):
-                changes = [r for r in changes if r["time"] >= cutoff]
-            for item in news:
-                if self.post_id(item["key"]) is None and now - item["time"] >= HOLD:
-                    await self.deliver(dest, roles, [item])
-            if not changes or any(not (self.post_id(r["key"]) or 0) > 0 for r in news):
-                continue
-            # Allow the day's news to settle before publishing its standalone link.
-            if now - max(r["time"] for r in news + changes) < HOLD:
-                continue
-            if not all(self.post_id(r["key"]) is not None for r in changes):
-                await self.deliver(dest, roles, changes)
-            await self.ensure_changelog_last(dest, day, news, changes)
+        await self.enqueue_council_feed(feed)
+        await self.deliver_council_pending(feed, dest, discord.utils.utcnow())
 
     async def restyle_dec9(self, dest):
         if self.get_setting("dec9_complete_silent_v2"):
@@ -683,8 +725,10 @@ class OSRSNewsRelay(commands.Cog):
         self.setting("dec9_title_v1", "done")
         log.info("OSRS news relay existing update title added: parent=%s", parent.id)
 
-    async def send_source(self, channel, item, changelog=False):
+    async def send_source(self, channel, item, changelog=False, heading=None):
         body = item["body"]
+        if heading:
+            body = f"# {heading}\n\n{body}"
         if not changelog and item["source"] == NEWS:
             date = item["time"].astimezone(NY)
             day = date.day
@@ -792,3 +836,4 @@ async def setup(bot):
     self_test()
     log.info("OSRS news relay self-tests passed")
     await bot.add_cog(OSRSNewsRelay(bot))
+
