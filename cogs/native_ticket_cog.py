@@ -1787,6 +1787,32 @@ class NativeTicketCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
+        # Optional staff-operated read-only startup check. No channel edits,
+        # transcript posts, store state changes, or deletions are performed.
+        preflight=os.environ.get("NATIVE_TICKET_ARCHIVE_PREFLIGHT_TICKET","")
+        if self.production and preflight.isdecimal() and not getattr(self,"_archive_preflight_done",False):
+            self._archive_preflight_done=True
+            try:
+                number=int(preflight)
+                record=await asyncio.to_thread(self.store.get,number)
+                guild=self.bot.get_guild(GUILD_ID)
+                if not record or record.state!="open" or not record.channel_id or not guild:
+                    raise ValueError("Open ticket or guild unavailable")
+                channel=await guild.fetch_channel(record.channel_id)
+                if (not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID
+                        or parse_topic(channel.topic,guild.id,channel.category_id)!=(record.kind,record.owner_id)):
+                    raise ValueError("Ticket preflight identity mismatch")
+                await self.private_archive_channel(guild)
+                await self.require_no_threads(channel)
+                messages,snapshot=await history_snapshot(channel)
+                data=await archive_bytes(record,messages,copy.deepcopy(snapshot),guild.filesize_limit)
+                from native_ticket_viewer import Transcript
+                transcript=Transcript(data,number)
+                for path in transcript.attachments:
+                    transcript.attachment(path)
+                logger.info("Native ticket read-only archive preflight PASSED ticket=%s messages=%s attachments=%s bytes=%s",number,len(messages),len(transcript.attachments),len(data))
+            except Exception as exc:
+                logger.warning("Native ticket read-only archive preflight BLOCKED ticket=%s reason=%s",preflight,type(exc).__name__)
         # Rules are served from Explore Novus; do not publish or touch the old rules channel.
         try:
             await self.republish_join_novus_batch(self.bot.get_guild(GUILD_ID))
@@ -2569,3 +2595,4 @@ async def setup(bot):
     store=TicketStore(path)
     panel_ids=store.pilot_panels(channel_id)
     await bot.add_cog(NativeTicketCog(bot,owner,panel_ids,store,channel_id))
+
