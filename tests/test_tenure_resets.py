@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 
 from tenure_history import (
-    NOVUS_GUILD_ID, TENURE_GRACE_PERIOD, apply_tenure_resets,
+    NOVUS_GUILD_ID, apply_tenure_resets,
     cumulative_effective_join, get_tenure_reset, initialize_tenure_tables,
     record_roster, set_manual_previous_tenure, store_group_activity,
 )
@@ -36,14 +36,13 @@ class TenureResetTests(unittest.TestCase):
     def reset(self, pid):
         return get_tenure_reset(self.c, G, GROUP, pid)
 
-    def test_grace_period_boundaries_after_policy_effective_date(self):
-        self.assertEqual(TENURE_GRACE_PERIOD, dt.timedelta(days=10))
-        for pid, gap in enumerate((ZERO, dt.timedelta(days=8), dt.timedelta(days=10),
+    def test_confirmed_departures_reset_without_grace_after_policy_effective_date(self):
+        for pid, gap in enumerate((ZERO, dt.timedelta(seconds=1), dt.timedelta(days=8), dt.timedelta(days=10),
                                    dt.timedelta(days=10, seconds=1), dt.timedelta(days=11)), 1):
             joined = START + gap
             self.events(pid, ("joined", OLD), ("left", START), ("joined", joined))
             self.apply(member(pid, joined))
-            expected = joined if gap > TENURE_GRACE_PERIOD else None
+            expected = joined if gap > ZERO else None
             self.assertEqual(self.reset(pid), expected)
             effective, credit = cumulative_effective_join(self.c, G, GROUP, pid, joined)
             self.assertEqual(credit, ZERO if expected else START-OLD)
@@ -51,15 +50,15 @@ class TenureResetTests(unittest.TestCase):
 
     def test_legacy_reset_rows_no_longer_override_policy(self):
         joined = START + dt.timedelta(days=8)
-        self.events(1, ("joined", OLD), ("left", START), ("joined", joined))
+        self.events(1, ("joined", OLD), ("joined", joined))
         self.c.execute("INSERT INTO tenure_resets VALUES (?,?,?,?)", (G,GROUP,1,joined.isoformat()))
         self.c.execute("INSERT INTO tenure_staff_exceptions VALUES (?,?,?,?,?)",
                        (G,GROUP,"legacy",1,joined.isoformat()))
         self.apply(member(1, joined))
         self.assertIsNone(self.reset(1))
-        self.assertEqual(cumulative_effective_join(self.c,G,GROUP,1,joined)[1],START-OLD)
+        self.assertEqual(cumulative_effective_join(self.c,G,GROUP,1,joined)[1],ZERO)
 
-    def test_multiple_rejoins_after_reset_keep_only_later_service(self):
+    def test_multiple_confirmed_rejoins_reset_to_latest_stint(self):
         first = START + dt.timedelta(days=12)
         left = first + dt.timedelta(days=20)
         second = left + dt.timedelta(days=8)
@@ -68,10 +67,10 @@ class TenureResetTests(unittest.TestCase):
         record_roster(self.c,G,GROUP,[member(1,first)],now=first+dt.timedelta(days=10))
         set_manual_previous_tenure(self.c,G,GROUP,1,100)
         self.apply(member(1,second))
-        self.assertEqual(self.reset(1),first)
+        self.assertEqual(self.reset(1),second)
         self.assertEqual(cumulative_effective_join(self.c,G,GROUP,1,second),
-                         (second-dt.timedelta(days=20),dt.timedelta(days=20)))
-        self.assertEqual(cumulative_effective_join(self.c,G,GROUP,1,OLD)[0],first)
+                         (second,ZERO))
+        self.assertEqual(cumulative_effective_join(self.c,G,GROUP,1,OLD)[0],second)
         third_left=second+dt.timedelta(days=2)
         third=third_left+dt.timedelta(days=11)
         self.events(1,("left",third_left),("joined",third))
@@ -84,7 +83,7 @@ class TenureResetTests(unittest.TestCase):
         self.apply(member(1,OLD,"Renamed"))
         self.assertIsNone(self.reset(1))
 
-    def test_intervening_membership_blocks_unproven_long_absence(self):
+    def test_intervening_membership_blocks_unproven_absence(self):
         self.events(1,("left",START),("joined",START+dt.timedelta(days=2)))
         self.apply(member(1,START+dt.timedelta(days=20)))
         self.assertIsNone(self.reset(1))

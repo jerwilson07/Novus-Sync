@@ -221,7 +221,7 @@ def public_panel_embed(panel,guild,artwork_url=None,config=None):
         embed.colour=discord.Colour(CHAMPAGNE if key=="branding.general_color" and configured==CYAN else configured)
     symbol=TYPES[panel].emoji if panel in TYPES else ("🎫" if panel=="general" else TYPES["raid-elder"].emoji)
     embed.title="✦ NOVUS | "+symbol+" "+PANEL_TEXT[panel][0].removeprefix("NOVUS | ")
-    if panel not in SUPPORT_PANEL_ORDER:
+    if panel != "application" and panel not in SUPPORT_PANEL_ORDER:
         embed.set_thumbnail(url=novus_icon_url(guild))
     if panel in PUBLIC_ARTWORK_ENV:
         url=artwork_url or os.environ.get(PUBLIC_ARTWORK_ENV[panel],"")

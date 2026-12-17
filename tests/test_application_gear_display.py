@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import discord
-from cogs.application_cog import ApplicationCog
+from cogs.application_cog import ApplicationCog, application_layout_key
 
 
 def attachment(i):
@@ -64,3 +64,15 @@ class GearDisplayTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await cog.edit_preserving_gear(msg,cards)
         msg.edit.assert_not_awaited()
+
+    def test_rotating_discord_metadata_does_not_trigger_gear_reupload(self):
+        original = discord.Embed(title="Gear")
+        original.set_image(url="https://cdn.discordapp.com/attachments/1/2/gear-123-1.png?ex=abc")
+        updated = discord.Embed.from_dict({
+            "title": "Gear",
+            "image": {"url": "https://media.discordapp.net/attachments/1/2/gear-123-1.png?ex=def",
+                      "proxy_url": "https://media.discordapp.net/proxy", "width": 100, "height": 100},
+        })
+        self.assertEqual(application_layout_key(original), application_layout_key(updated))
+        updated.set_image(url="https://cdn.discordapp.com/attachments/1/3/gear-123-2.png")
+        self.assertNotEqual(application_layout_key(original), application_layout_key(updated))

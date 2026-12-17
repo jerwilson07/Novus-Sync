@@ -21,7 +21,7 @@ from tenure_history import cumulative_effective_join
 from rsn_spelling import resolve as resolve_rsn_spelling
 from cogs.tasks_cog import (
     TENURE_RANK_ORDER, tenure_eligible_at, get_membership_joined_at,
-    NOVUS_TRIAL_WOM_RANKS, nickname_change_confirmed, has_verifiable_wom_roster,
+    NOVUS_TRIAL_WOM_RANKS, nickname_change_confirmed, has_verifiable_wom_roster, send_manual_audit,
 )
 from typing import List
 from novus_roles import GUILD_ID, MOD_CHAT_ID, ROLE_IDS
@@ -2359,12 +2359,6 @@ class ConfigCog(commands.Cog):
                 )
             )
 
-        if len(response) > 1950:
-            response = (
-                response[:1900]
-                + "\n\n...report shortened."
-            )
-
         return response
 
     @app_commands.command(
@@ -2461,14 +2455,12 @@ class ConfigCog(commands.Cog):
             data
         )
 
-        await notice(interaction, True, 
-            self.format_autolink_result(
-                result
-            ),
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-            wait=bool(result.get("unmatched_members")),
-        )
+        response = self.format_autolink_result(result)
+        if result.get("error"):
+            await notice(interaction, True, response, ephemeral=True,
+                         allowed_mentions=discord.AllowedMentions.none())
+        else:
+            await send_manual_audit(interaction, response, "NOVUS | Auto-Link Complete")
 
     # ========================================================
     # STAFF AUDIT

@@ -231,6 +231,21 @@ def public_status_key(embed):
             embed.footer.text or "", embed.color.value if embed.color else None)
 
 
+def application_layout_key(embed):
+    """Compare visible fields and media identity, ignoring Discord CDN metadata."""
+    def media_key(media):
+        url = media.url
+        if not url:
+            return None
+        parts = urlsplit(url)
+        # Discord rotates CDN signatures and adds proxy metadata. Do not let
+        # that alone trigger a destructive evidence re-upload on every refresh.
+        if parts.hostname in ("cdn.discordapp.com", "media.discordapp.net"):
+            return parts.path
+        return url
+    return (public_status_key(embed), media_key(embed.thumbnail), media_key(embed.image))
+
+
 def public_report(embed):
     return embed.title in (PUBLIC_REPORT_TITLE, LEGACY_PUBLIC_REPORT_TITLE) or (embed.footer.text or "") == PUBLIC_REPORT_FOOTER
 
@@ -1485,7 +1500,7 @@ class ApplicationCog(commands.Cog):
                     f=card.fields[i]
                     if f.name=="Application Status" and f.value=="Thanks! Your application is ready for staff review.":
                         card.remove_field(i)
-                        card.description="\n".join(filter(None, [(card.description or "").rstrip(), f"{check()} **Ready for review**"]))
+                        card.description="\n\n".join(filter(None, [(card.description or "").rstrip(), f"{check()} **Ready for review**"]))
             return card
         if not self.uses_native_ticket_marker(channel):
             return card
@@ -2868,7 +2883,7 @@ class ApplicationCog(commands.Cog):
                         await self.update_form_prompt(channel, APPLICATION_SUBMITTED)
                     except discord.HTTPException:
                         logger.exception("Form saved but application prompt update failed")
-                await self.notify_application_staff(channel,report_id)
+                await self.notify_application_staff(channel,report_id,allow_new_notice=True)
                 logger.info("Application form submitted channel=%s report=%s response=%s attachments=%s", channel.id, report_id, report_id, len(attachments))
                 await notice(interaction, True, "Application submitted. Staff will review your details and gear.", ephemeral=True)
                 if pathway=="rpp":
@@ -3890,11 +3905,11 @@ class ApplicationCog(commands.Cog):
                                     field=cards[0].fields[i]
                                     if field.name=="Application Status" and field.value=="Thanks! Your application is ready for staff review.":
                                         cards[0].remove_field(i)
-                                        cards[0].description="\n".join(filter(None, [(cards[0].description or "").rstrip(), f"{check()} **Ready for review**"]))
+                                        cards[0].description="\n\n".join(filter(None, [(cards[0].description or "").rstrip(), f"{check()} **Ready for review**"]))
                                 for card in cards[1:2]:
                                     if card.thumbnail.url:
                                         card.set_thumbnail(url=novus_icon_url(channel.guild))
-                            if [e.to_dict() for e in cards]!=[e.to_dict() for e in report.embeds]:
+                            if [application_layout_key(e) for e in cards]!=[application_layout_key(e) for e in report.embeds]:
                                 await self.edit_preserving_gear(report,cards)
                                 if self.uses_native_ticket_marker(channel) and current.thumbnail.url:
                                     confirmed=await channel.fetch_message(rid)
@@ -4046,7 +4061,7 @@ class ApplicationCog(commands.Cog):
                                 logger.info("Active trial staff card updated channel=%s report=%s pathway=%s",channel_id,report_id,trial["pathway"])
                 except Exception:
                     logger.exception("Application trial delivery retry failed channel=%s",channel_id)
-        # Retry undelivered staff notices independently of layout migration.
+        # Reconcile existing staff notices without sending delayed staff pings.
         for channel_id, report_id in submitted_reports:
             channel=guild.get_channel(channel_id)
             if isinstance(channel,discord.TextChannel) and channel.category_id==CATEGORY:
@@ -4173,7 +4188,7 @@ class ApplicationCog(commands.Cog):
             except Exception:
                 logger.exception("Application ticket recovery failed channel=%s", channel.id)
 
-    async def notify_application_staff(self,channel,report_id):
+    async def notify_application_staff(self,channel,report_id,*,allow_new_notice=False):
         if self.uses_native_ticket_marker(channel):
             adapter=self.bot.get_cog("NativeTicketCog")
             owner=await adapter.production_ticket_owner(channel,"application") if adapter else None
@@ -4255,6 +4270,8 @@ class ApplicationCog(commands.Cog):
                 if message:
                     break
             if message is None:
+                if not allow_new_notice:
+                    return  # Recovery must never send a new staff ping.
                 dest=next((d for d in destinations if can_notify(d)),None)
                 if not dest:
                     logger.warning("Application staff notice deferred: cannot ping both staff roles channel=%s",channel.id)

@@ -419,7 +419,7 @@ class PublicArtworkTests(unittest.TestCase):
             self.assertFalse(embed.thumbnail.url)
             if key=="pvm-diary":
                 self.assertEqual(embed.image.url,artwork)
-        self.assertEqual(public_panel_embed("application",guild).thumbnail.url,guild.icon.url)
+        self.assertIsNone(public_panel_embed("application",guild).thumbnail.url)
 
     def test_confirmed_diary_and_no_academy_art(self):
         from types import SimpleNamespace
@@ -545,7 +545,7 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(diary.style,c.discord.ButtonStyle.success)
         self.assertIn("\n\n",c.PANEL_TEXT["pvm-diary"][1])
 
-    async def test_application_removes_only_large_art_and_preserves_button(self):
+    async def test_application_removes_art_and_thumbnail_and_preserves_button(self):
         import asyncio
         from types import SimpleNamespace as NS
         from unittest.mock import AsyncMock
@@ -559,6 +559,7 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
         cog.public_panels={"application":(panel_channel("application"),123)}
         guild=NS(id=GUILD_ID,me=NS(id=42),icon=NS(url="https://example.com/logo.png"))
         embed=public_panel_embed("application",guild,config=config)
+        embed.set_thumbnail(url=guild.icon.url)
         embed.set_image(url="attachment://reqs.png")
         controls=[NS(children=[NS(custom_id="novus:ticket:v1:application")])]
         message=NS(author=NS(id=42),webhook_id=None,embeds=[embed],components=controls,attachments=[NS(filename="reqs.png")])
@@ -571,7 +572,7 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
         guild.fetch_channel=AsyncMock(return_value=channel)
         self.assertEqual(await cog.refresh_bound_public_panels(guild,only="application"),{"application":"verified"})
         self.assertIsNone(embed.image.url)
-        self.assertEqual(embed.thumbnail.url,"https://example.com/logo.png")
+        self.assertIsNone(embed.thumbnail.url)
         self.assertEqual(message.components,controls)
         self.assertEqual(await cog.refresh_bound_public_panels(guild,only="application"),{"application":"unchanged"})
         message.edit.assert_awaited_once()

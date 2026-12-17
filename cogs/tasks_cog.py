@@ -310,6 +310,83 @@ def daily_audit_display_embed(embed, guild, day):
     return result
 
 
+def manual_audit_embeds(response, guild, title):
+    """Use the same private staff-report palette, spacing and identity labels.
+
+    Preserve all complete lines and paginate at Discord embed limits instead
+    of chopping a profile URL or dropping actionable rows.
+    """
+    lines = response.splitlines()
+    if lines and re.fullmatch(r"\*\*.+\*\*", lines[0]):
+        lines = lines[1:]
+    get_member = guild.get_member
+
+    def linked(match):
+        member_id = int(match.group(1))
+        member = get_member(member_id)
+        name = getattr(member, "display_name", None) or f"Member …{str(member_id)[-6:]}"
+        return daily_profile_link(member_id, name)
+
+    groups = []
+    heading, rows = None, []
+    for line in lines:
+        match = re.fullmatch(r"\*\*(.+)\*\*", line)
+        if match:
+            if rows:
+                groups.append((heading, rows))
+            heading, rows = match.group(1), []
+        elif line.strip():
+            # Do not ping users from staff-only reports.
+            rows.append(re.sub(r"<@!?(\d+)>", linked, line))
+    if rows:
+        groups.append((heading, rows))
+
+    embeds = []
+    def new_embed():
+        return discord.Embed(title=title, colour=discord.Colour(CHAMPAGNE))
+    card = new_embed()
+    for heading, rows in groups:
+        heading = heading or "Summary"
+        for original, display in _DAILY_DISPLAY_HEADINGS.items():
+            if heading == original or heading.startswith(original + " ("):
+                heading = display + heading[len(original):]
+                break
+        heading = heading[:256]
+        # Source rows are short; use a full-line fallback for an anomalous long row.
+        chunks, chunk = [], []
+        for line in rows:
+            if len(line) > 1000:
+                if chunk:
+                    chunks.append("\n".join(chunk))
+                    chunk = []
+                chunks.extend(line[i:i + 1000] for i in range(0, len(line), 1000))
+            elif len("\n".join([*chunk, line])) > 1000:
+                chunks.append("\n".join(chunk))
+                chunk = [line]
+            else:
+                chunk.append(line)
+        if chunk:
+            chunks.append("\n".join(chunk))
+        for index, value in enumerate(chunks):
+            name = heading if index == 0 else (heading[:242] + " (cont.)")
+            if len(card.fields) >= 25 or len(card) + len(name) + len(value) + 2 > 5900:
+                embeds.append(card)
+                card = new_embed()
+            card.add_field(name=name, value=value, inline=False)
+    if card.fields or not embeds:
+        embeds.append(card)
+    for card in embeds:
+        for i, field in enumerate(card.fields[:-1]):
+            card.set_field_at(i, name=field.name, value=field.value + _DAILY_FIELD_SPACER, inline=False)
+    return embeds
+
+
+async def send_manual_audit(interaction, response, title):
+    for card in manual_audit_embeds(response, interaction.guild, title):
+        await notice(interaction, True, embed=card, ephemeral=True,
+                     allowed_mentions=discord.AllowedMentions.none())
+
+
 NOVUS_TENURE_REPORT_EXEMPT_IDS = frozenset({299996847194505217})  # Siq: intentional access-only exception
 
 
@@ -4435,7 +4512,7 @@ class TasksCog(commands.Cog):
             f"**{heading}**\n\n"
             f"Member: {member.mention}\n"
             f"Primary RSN: `{result['rsn']}`\n"
-            f"WOM Rank: `{result['wom_role']}`"
+            f"WOM Rank: {promotion_rank_label(guild, result['wom_role'])}"
         )
 
         joined_at = result.get(
@@ -4461,7 +4538,7 @@ class TasksCog(commands.Cog):
 
         if expected_tenure:
             response += (
-                f"\nExpected Tenure Rank: `{expected_tenure}`"
+                f"\nExpected Tenure Rank: {promotion_rank_label(guild, expected_tenure)}"
             )
 
             basis_rsn = result.get(
@@ -4478,7 +4555,7 @@ class TasksCog(commands.Cog):
 
         response += (
             f"\nDiscord Tenure Before Sync: "
-            f"`{current_tenure or 'none'}`"
+            f"{promotion_rank_label(guild, current_tenure) if current_tenure else 'None'}"
         )
 
         tenure_messages = {
@@ -4537,10 +4614,7 @@ class TasksCog(commands.Cog):
                 )
             )
 
-        await notice(interaction, True, 
-            response[:1950],
-            ephemeral=True
-        )
+        await send_manual_audit(interaction, response, "NOVUS | Sync" if added or removed else "NOVUS | Sync (Current)")
 
     # ========================================================
     # /AUDIT
@@ -5060,6 +5134,7 @@ class TasksCog(commands.Cog):
         checked = 0
         changed = 0
         automatic_promotions = []
+        reset_rank_updates = []
         wom_name_updates = []
         inactive_member_cleanups = []
         inactive_trial_cleanups = []
@@ -5192,6 +5267,12 @@ class TasksCog(commands.Cog):
                     f"- {member.mention}: "
                     f"`{result.get('current_discord_tenure_rank') or 'none'}` "
                     f"→ `{result['expected_tenure_rank']}`"
+                )
+
+            elif result.get("tenure_status") == "reset_rank":
+                reset_rank_updates.append(
+                    f"- {member.mention}: {promotion_rank_label(guild, result.get('current_discord_tenure_rank') or 'none')} → "
+                    f"{promotion_rank_label(guild, result['expected_tenure_rank'])} (confirmed rejoin)"
                 )
 
             elif result.get("tenure_status") == "missing_join_date":
@@ -5345,15 +5426,18 @@ class TasksCog(commands.Cog):
         if automatic_promotions:
             sections.append(
                 "**Automatic Discord Tenure Promotions**\n"
-                + "\n".join(manual_tenure_promotion_line(line, guild) for line in automatic_promotions)
+                + "\n".join(automatic_promotion_line(AUTO_TENURE_HEADING, line, guild) for line in automatic_promotions)
             )
+
+        if reset_rank_updates:
+            sections.append("**Tenure Roles Adjusted After Reset**\n" + "\n".join(reset_rank_updates))
 
         if due_today_promotions:
             sections.append(
                 "**In-Game Promotions Due Today**\n"
                 + "\n".join(
                     (
-                        f"{promotion_entry_label(entry)}"
+                        f"{promotion_entry_label(entry, clickable=True)}"
                     )
                     for entry
                     in due_today_promotions
@@ -5365,7 +5449,7 @@ class TasksCog(commands.Cog):
                 "**Overdue In-Game Promotions**\n"
                 + "\n".join(
                     (
-                        f"{promotion_entry_label(entry)} "
+                        f"{promotion_entry_label(entry, clickable=True)} "
                         f"({entry['overdue_days']}d overdue)"
                     )
                     for entry
@@ -5377,7 +5461,7 @@ class TasksCog(commands.Cog):
             sections.append(
                 "**Upcoming In-Game Promotions**\n"
                 + "\n".join(
-                    upcoming_promotion_label(entry)
+                    upcoming_promotion_label(entry, clickable=True)
                     for entry in upcoming_promotions
                 )
             )
@@ -5435,16 +5519,7 @@ class TasksCog(commands.Cog):
 
         if trial_cleanup_result.get("review"):
             response+="\n\n**Trial Membership Review**\n"+"\n".join(trial_cleanup_result["review"])
-        if len(response) > 1950:
-            response = (
-                response[:1900]
-                + "\n\n...additional sync details omitted."
-            )
-
-        await notice(interaction, True, 
-            response,
-            ephemeral=True
-        )
+        await send_manual_audit(interaction, response, "NOVUS | Sync Complete")
         try:
             acknowledge_weekly_sync_issues(weekly_state, response.splitlines(), issue_day)
         except sqlite3.Error:
@@ -6560,7 +6635,7 @@ class TasksCog(commands.Cog):
                 embed.add_field(
                     name="Tenure Reset to 0 Days",
                     value=", ".join(f"`{name}`" for name in reset_names)
-                    + "\nTenure resets only after a verified absence longer than 10 days.",
+                    + "\nTenure resets after a verified departure and fresh in-game rejoin; name changes preserve tenure.",
                     inline=False,
                 )
 

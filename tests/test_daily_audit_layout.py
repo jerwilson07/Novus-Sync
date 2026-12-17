@@ -8,7 +8,7 @@ from novus_brand_palette import CHAMPAGNE
 from cogs.tasks_cog import (
     canonical_daily_audit_embed, daily_audit_display_embed,
     is_daily_audit_embed, raw_automatic_promotion_line, AUTO_TENURE_HEADING,
-    promotion_rank_label, promotion_entry_label, upcoming_promotion_label, daily_profile_link,
+    promotion_rank_label, promotion_entry_label, upcoming_promotion_label, daily_profile_link, manual_audit_embeds,
 
 )
 
@@ -118,3 +118,31 @@ class DailyAuditLayoutTests(unittest.TestCase):
             "- B: Squire → Duellist in 2d\n"
             "- C: Squire → Duellist in 3d"))
         self.assertEqual(daily_audit_display_embed(shown, guild, "2026-12-16").to_dict(), shown.to_dict())
+
+
+
+class ManualAuditLayoutTests(unittest.TestCase):
+    def test_manual_reports_match_daily_audit_and_link_names(self):
+        guild = SimpleNamespace(get_member=lambda _: SimpleNamespace(display_name="Vecs"))
+        raw = "**Novus Sync Complete**\n\nClan accounts: **100**\n\n**Automatic Discord Tenure Promotions**\n- <@123>: Squire → Duellist\n\n**Failed**\n- <@456>: test"
+        cards = manual_audit_embeds(raw, guild, "NOVUS | Sync Complete")
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0].colour.value, CHAMPAGNE)
+        self.assertEqual(cards[0].fields[1].name, "Discord Promotions")
+        self.assertIn("[Vecs](https://discord.com/users/123)", cards[0].fields[1].value)
+        self.assertTrue(cards[0].fields[1].value.endswith("\n\u2800"))
+        self.assertFalse(cards[0].fields[-1].value.endswith("\n\u2800"))
+        self.assertNotIn("<@", "".join(f.value for f in cards[0].fields))
+
+    def test_many_rows_paginate_without_losing_entries(self):
+        guild = SimpleNamespace(get_member=lambda _: None)
+        rows = [f"- <@{10000000+i}>: row-{i:03d}" for i in range(250)]
+        cards = manual_audit_embeds("**Novus Sync Complete**\n\n**Issues**\n"+"\n".join(rows), guild, "NOVUS | Sync Complete")
+        self.assertGreater(len(cards), 1)
+        visible = "\n".join(f.value for card in cards for f in card.fields)
+        for i in range(250):
+            self.assertEqual(visible.count(f"row-{i:03d}"), 1)
+        for card in cards:
+            self.assertLessEqual(len(card), 6000)
+            self.assertLessEqual(len(card.fields), 25)
+            self.assertTrue(all(len(f.value) <= 1024 for f in card.fields))
