@@ -59,6 +59,29 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(AttachmentUnavailable):
                         await read_verified_attachment(message,original)
 
+    async def test_cdn_encoding_and_mime_parameter_changes_are_verified(self):
+        out=io.BytesIO()
+        Image.new("RGB",(32,24),(12,30,80)).save(out,format="WEBP",lossless=True)
+        message,original,refreshed,data=self.image_fixture(data=out.getvalue())
+        original.content_type=refreshed.content_type="image/png; charset=binary"
+        record=SimpleNamespace(number=9,kind="application",owner_id=1,channel_id=2)
+        snapshot=[{"id":3,"created_at":"2026-12-15","display_name":"Member","author_id":1,
+                   "content":"Proof","embeds":[],"attachments":[{"id":42,"name":"proof.png","size":1,"content_type":"image/png"}]}]
+        with patch("native_ticket_archive.asyncio.sleep",new=AsyncMock()):
+            archive=await archive_bytes(record,[message],snapshot,10000)
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            item=json.loads(z.read("transcript.json"))["messages"][0]["attachments"][0]
+            self.assertEqual(item["content_type"],"image/webp")
+            self.assertEqual(item["discord_reported_content_type"],"image/png")
+            self.assertEqual(item["archive_dimensions"],[32,24])
+            self.assertEqual(z.read(item["archive_path"]),data)
+
+    async def test_valid_png_with_trailing_data_preserved(self):
+        _,_,_,png=self.image_fixture()
+        msg,original,_,data=self.image_fixture(data=png+b"trailing original bytes")
+        with patch("native_ticket_archive.asyncio.sleep",new=AsyncMock()):
+            self.assertEqual(await read_verified_attachment(msg,original),data)
+
     async def test_size_mismatch_needs_successful_refresh_and_actual_bytes_fit_limit(self):
         message,original,_,data=self.image_fixture()
         message.channel.fetch_message.side_effect=OSError("offline")
