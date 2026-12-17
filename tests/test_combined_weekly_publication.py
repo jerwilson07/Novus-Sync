@@ -1,5 +1,6 @@
 """Regression coverage for one paired weekly event and announcement."""
 import datetime as dt
+import discord
 import os
 import tempfile
 import unittest
@@ -29,7 +30,7 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.guild.me=object()
         self.guild.get_role=lambda rid:self.role if rid==EVENTS_ROLE_ID else None
         async def create(**kwargs):
-            event=SimpleNamespace(id=111,creator_id=77,**kwargs)
+            event=SimpleNamespace(id=111,creator_id=77,status=discord.EventStatus.scheduled,**kwargs)
             self.events.append(event)
             return event
         self.guild.create_scheduled_event=AsyncMock(side_effect=create)
@@ -64,7 +65,7 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"https://discord.com/events/{self.guild.id}/111",kwargs['content'])
         self.assertEqual(kwargs['allowed_mentions'].to_dict(),{'roles':[EVENTS_ROLE_ID],'parse':[]})
         self.assertEqual(self.events[0].name,"BOTW & ROTW")
-        self.assertEqual(self.events[0].location,"Gielinor")
+        self.assertEqual(self.events[0].location,"W346")
         self.assertEqual(len(self.posts[0].embeds[0].fields),2)
         with w.sqlite3.connect(w.DB) as conn:
             self.assertEqual(conn.execute("SELECT wom_id,stage,object_id FROM weekly_publication ORDER BY wom_id,stage").fetchall(),
@@ -132,5 +133,30 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.events[0].creator_id=999
         with self.assertRaises(ValueError):
             await self.publish()
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+
+    async def test_legacy_active_event_location_migrated_without_republishing(self):
+        await self.publish()
+        e=self.events[0]
+        e.location="Gielinor"
+        e.status=discord.EventStatus.active
+        active_now=e.start_time+dt.timedelta(days=2)
+        original=(e.id,e.creator_id,e.name,e.description,e.start_time,e.end_time,e.status)
+        async def edit(**kwargs):
+            e.location=kwargs["location"]
+            return e
+        e.edit=AsyncMock(side_effect=edit)
+        self.assertTrue(w.weekly_location_pending(e,active_now,77))
+        with self.assertRaises(ValueError):
+            await w.polish_weekly_event_location(e,{123,999},active_now,77)
+        with self.assertRaises(ValueError):
+            await w.polish_weekly_event_location(e,{123,456},active_now,999)
+        e.edit.assert_not_awaited()
+        await w.polish_weekly_event_location(e,{123,456},active_now,77)
+        self.assertEqual(e.location,"W346")
+        self.assertEqual((e.id,e.creator_id,e.name,e.description,e.start_time,e.end_time,e.status),original)
+        self.assertFalse(w.weekly_location_pending(e,active_now,77))
+        e.edit.assert_awaited_once_with(location="W346",reason="Standardize Novus weekly event world")
         self.guild.create_scheduled_event.assert_awaited_once()
         self.channel.send.assert_awaited_once()
