@@ -110,7 +110,7 @@ def weekly_location_pending(event,now,bot_id):
     return (event.name=="BOTW & ROTW" and event.creator_id==bot_id
             and event.status in (discord.EventStatus.scheduled,discord.EventStatus.active)
             and event.end_time is not None and event.end_time>now
-            and event.location==LEGACY_WEEKLY_EVENT_LOCATION)
+            and getattr(event,"location",None)==LEGACY_WEEKLY_EVENT_LOCATION)
 
 
 async def polish_weekly_event_location(event,ids,now,bot_id):
