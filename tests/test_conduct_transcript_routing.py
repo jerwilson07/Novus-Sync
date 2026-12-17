@@ -2,13 +2,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 from unittest.mock import AsyncMock
 
 import discord
 from native_ticket_store import TicketStore
 from cogs.member_reviews_cog import (ReviewStore, redundant_conduct_notes, report_transcript_card,
-    matches_report_transcript, verified_legacy_transcript_ref, legacy_reference_candidates)
+    matches_report_transcript, verified_legacy_transcript_ref, legacy_reference_candidates, legacy_identity_lead, historical_receipt_window)
 
 OWNER=123456789012345678
 SUBJECT=223456789012345678
@@ -112,3 +112,18 @@ class HistoricalRefTests(unittest.IsolatedAsyncioTestCase):
         archive=NS(id=CHANNEL,fetch_message=AsyncMock(return_value=NS(jump_url=f"https://discord.com/channels/{OWNER}/{CHANNEL}/{RECEIPT}")))
         self.assertIsNone(await verified_legacy_transcript_ref(guild,archive,f"<#{CHANNEL}>"))
         self.assertEqual(await verified_legacy_transcript_ref(guild,archive,f"https://discord.com/channels/{OWNER}/{CHANNEL}/{RECEIPT}"),f"https://discord.com/channels/{OWNER}/{CHANNEL}/{RECEIPT}")
+
+class HistoricalDiscoveryTests(unittest.TestCase):
+    def test_legacy_slug_and_html_text_are_leads_not_exact_substring(self):
+        self.assertTrue(legacy_identity_lead("report-eyeron-e.html","Eyeron E",SUBJECT))
+        self.assertTrue(legacy_identity_lead("<span>Eyeron</span>&nbsp;<b>E</b>","Eyeron E",SUBJECT,html_text=True))
+        self.assertTrue(legacy_identity_lead(f'data-user-id="{SUBJECT}"',"Eyeron E",SUBJECT,html_text=True))
+        self.assertFalse(legacy_identity_lead("report-eyeron-example.html","Eyeron E",SUBJECT))
+        self.assertFalse(legacy_identity_lead(f"123{SUBJECT}456","Eyeron E",SUBJECT))
+
+    def test_report_can_close_or_be_imported_later(self):
+        report=datetime(2026,10,19,tzinfo=timezone.utc)
+        self.assertTrue(historical_receipt_window(report+timedelta(days=60),[report]))
+        self.assertTrue(historical_receipt_window(report-timedelta(days=20),[report]))
+        self.assertFalse(historical_receipt_window(report+timedelta(days=121),[report]))
+        self.assertTrue(historical_receipt_window(report,[]))
