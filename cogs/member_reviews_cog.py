@@ -697,6 +697,98 @@ async def restyle_council_history(store,source,destination,prefix):
         log.info("Council %s historical layout verified: %s cards updated in place",destination.name,changed)
 
 
+async def council_copy_is_verified_duplicate(store,source,copy,bot_user_id):
+    """Only a marked bot import with an intact original is eligible for removal."""
+    if copy.author.id!=bot_user_id or copy.pinned:
+        return False
+    marker=council_archive_marker(copy)
+    if not marker:
+        return False
+    match=re.fullmatch(r"Original message ID: (\d+) \| Part (\d+)",marker)
+    original_id,part=map(int,match.groups())
+    try:
+        original=await source.fetch_message(original_id)
+    except discord.NotFound:
+        # Never remove the only remaining copy.
+        return False
+    if original.id!=original_id or original.channel.id!=source.id:
+        return False
+    record=legacy_record(original)
+    groups=[original.attachments[i:i+9] for i in range(0,len(original.attachments),9)] or [[]]
+    if not 1<=part<=len(groups):
+        return False
+    group=groups[part-1]
+    if copy.content.startswith("Original message ID: "):
+        if not await copied_part_matches(copy,record,group,part==1):
+            return False
+        # Part 1 carries the legacy metadata; the source must also still exist.
+        council_original_metadata(store,record)
+        return True
+    if copy.content or not copy.embeds:
+        return False
+    # Existing cleaned archive messages have metadata in the persistent store.
+    # Do not create a metadata record as proof of provenance during deletion.
+    filename=f"council-original-{original_id}.json"
+    saved=next((row for row in store.saved_metadata(original_id) if row["filename"]==filename),None)
+    if not saved:
+        return False
+    try:
+        if stable_record(json.loads(bytes(saved["payload"])))!=stable_record(record):
+            return False
+    except (ValueError,UnicodeError):
+        return False
+    def comparable_cards(cards):
+        # Discord adds proxy/media metadata to returned embeds. Compare only
+        # the sendable content used by council_history_cards.
+        result=[]
+        fields=("title","description","url","color","timestamp","fields","author","footer","thumbnail","image")
+        nested={"author":{"name","url","icon_url"},"footer":{"text","icon_url"},
+                "thumbnail":{"url"},"image":{"url"}}
+        for card in cards:
+            value={k:v for k,v in card.to_dict().items() if k in fields}
+            for key,allowed in nested.items():
+                if key in value:
+                    value[key]={k:v for k,v in value[key].items() if k in allowed}
+            result.append(stable_record(value))
+        return result
+    if comparable_cards(copy.embeds)!=comparable_cards(council_history_cards(record,part)):
+        return False
+    return await council_files_match(copy,group)
+
+
+async def cleanup_council_history_batch(store,source,destination,bot_user_id,prefix):
+    """Scan a bounded batch; preserve native messages and every unverified copy."""
+    if store.legacy_status(prefix+":cleanup_complete"):
+        return
+    cursor=int(store.legacy_status(prefix+":cleanup_cursor") or 0)
+    batch=[m async for m in destination.history(limit=50,oldest_first=True,
+                                                after=discord.Object(id=cursor))]
+    removed=0
+    for message in batch:
+        try:
+            verified=await council_copy_is_verified_duplicate(store,source,message,bot_user_id)
+        except ValueError:
+            verified=False
+        if verified:
+            try:
+                await message.delete()
+            except discord.NotFound:
+                # Another approved cleanup may already have deleted this exact copy.
+                pass
+            removed+=1
+        elif message.author.id==bot_user_id and council_archive_marker(message):
+            log.warning("Council %s import retained: message=%s; original or evidence not verified",
+                        destination.name,message.id)
+        store.legacy_status(prefix+":cleanup_cursor",str(message.id))
+    if removed:
+        log.info("Council %s imported duplicate cleanup: removed=%s; source and native messages retained",
+                 destination.name,removed)
+    if len(batch)<50:
+        store.legacy_status(prefix+":cleanup_complete","1")
+        log.info("Council %s imported duplicate cleanup scan complete; historical importer disabled",
+                 destination.name)
+
+
 async def migrate_legacy_thread(store,chat,source):
     row=store.migration(source.id)
     if row:
@@ -2404,83 +2496,27 @@ class MemberReviews(commands.Cog):
 
     @tasks.loop(seconds=45)
     async def sync_council_history(self):
-        """Copy legacy sources in bounded batches; never remove original messages or channels."""
+        """Remove verified imported duplicates; never copy or remove source messages."""
         guild=self.bot.get_guild(GUILD_ID)
         if guild is None:
             return
-        for source_id,destination_id,destination_name,continuous in (
-                (1554662796979863592,1582873012301201548,"Audit Logs",False),
-                (1534250518107390067,1582873022476320848,"OSRS Updates",True)):
+        for source_id,destination_id,destination_name in (
+                (1554662796979863592,1582873012301201548,"Audit Logs"),
+                (1534250518107390067,1582873022476320848,"OSRS Updates")):
+            prefix=f"council_history_v1:{source_id}:{destination_id}"
+            if self.store.legacy_status(prefix+":cleanup_complete"):
+                continue
             try:
                 destination=await self.council_log_destination(guild,destination_name)
                 if destination.id!=destination_id:
-                    raise ValueError("Council archive destination changed; stop migration")
+                    raise ValueError("Council archive destination changed; stop cleanup")
                 source=await guild.fetch_channel(source_id)
                 if (not isinstance(source,discord.TextChannel) or source.guild.id!=GUILD_ID
-                        or source.id in {destination.parent_id,MOD_CHAT_ID}):
+                        or source.id in {destination.parent_id,MOD_CHAT_ID,destination.id}):
                     raise ValueError("Unexpected Council archive source")
-                prefix=f"council_history_v1:{source.id}:{destination.id}"
-                await restyle_council_history(self.store,source,destination,prefix)
-                if not continuous and self.store.legacy_status(prefix+":complete"):
-                    continue
-                newest=[m async for m in source.history(limit=1)]
-                if not newest:
-                    log.info("Council %s source empty: %s",destination_name,source.id)
-                    continue
-                limit_id=newest[0].id
-                if not continuous:
-                    saved=self.store.legacy_status(prefix+":cutoff")
-                    if saved:
-                        limit_id=int(saved)
-                    else:
-                        self.store.legacy_status(prefix+":cutoff",str(limit_id))
-                last=int(self.store.legacy_status(prefix+":cursor") or 0)
-                if continuous and last>=limit_id:
-                    continue
-                batch=[m async for m in source.history(limit=25,oldest_first=True,
-                        after=discord.Object(id=last),before=discord.Object(id=limit_id+1))]
-                # Find only our own copies. A restart between sending and saving the cursor
-                # can leave at most one source message pending reconciliation.
-                existing={}
-                async for message in destination.history(limit=150):
-                    marker=council_archive_marker(message)
-                    if message.author.id==guild.me.id and marker:
-                        if marker in existing:
-                            raise ValueError("Duplicate Council archive marker")
-                        existing[marker]=message
-                for message in batch:
-                    if destination.archived:
-                        destination=await destination.edit(archived=False)
-                    await copy_council_message(self.store,destination,message,guild.filesize_limit,existing)
-                    self.store.legacy_status(prefix+":cursor",str(message.id))
-                    last=message.id
-                log.info("Council %s archive verified batch: source=%s destination=%s count=%s cursor=%s cutoff=%s",
-                         destination_name,source.id,destination.id,len(batch),last,limit_id)
-                if last>=limit_id or not batch:
-                    if not continuous:
-                        # Read back every source record and compare the uploaded metadata and evidence.
-                        originals={m.id:m async for m in source.history(limit=None,oldest_first=True,
-                            before=discord.Object(id=limit_id+1))}
-                        copied={}
-                        async for msg in destination.history(limit=None):
-                            marker=council_archive_marker(msg)
-                            if msg.author.id==guild.me.id and marker:
-                                if marker in copied:
-                                    raise ValueError("Duplicate Council history copy")
-                                copied[marker]=msg
-                        for original in originals.values():
-                            groups=[original.attachments[i:i+9] for i in range(0,len(original.attachments),9)] or [[]]
-                            for i,group in enumerate(groups):
-                                msg=copied.get(legacy_marker(original.id,i+1))
-                                if msg is None:
-                                    raise ValueError("Council history verification failed: missing record")
-                                await clean_council_copy(self.store,msg,original,i+1)
-                        self.store.legacy_status(prefix+":complete",str(len(originals)))
-                        log.info("Council Audit Logs historical snapshot PASS: %s messages; source retained",len(originals))
-                    else:
-                        log.info("Council OSRS Updates caught up through %s; source retained",last)
+                await cleanup_council_history_batch(self.store,source,destination,guild.me.id,prefix)
             except (ValueError,OSError,discord.DiscordException,sqlite3.Error):
-                log.exception("Council %s migration blocked; source retained",destination_name)
+                log.exception("Council %s duplicate cleanup blocked; source retained",destination_name)
 
     @sync_council_history.before_loop
     async def before_council_history(self):
@@ -2540,3 +2576,4 @@ class MemberReviews(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(MemberReviews(bot))
+
