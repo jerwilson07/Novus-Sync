@@ -4,6 +4,7 @@ from contextlib import closing
 import logging
 import io
 import hashlib
+import html
 from collections import Counter
 import json
 import re
@@ -1455,11 +1456,30 @@ async def verified_legacy_transcript_ref(guild,archive,raw):
     return None
 
 
+def legacy_identity_lead(text,subject,member_id,*,html_text=False):
+    """A name/ID, even inside a transcript, is only a staff-review lead."""
+    text=text or ""
+    # Names in legacy ticket filenames are usually channel slugs.
+    parts=re.split(r"[\s_-]+",subject.strip())
+    pattern=r"(?<![\w])"+r"[\s_-]+".join(re.escape(p) for p in parts if p)+r"(?![\w])"
+    bodies=[text]
+    if html_text:
+        # Match both source markup (IDs/mentions) and visible text; do not execute HTML.
+        bodies.append(html.unescape(re.sub(r"<[^>]{1,1000}>"," ",text)))
+    identity=r"(?<!\d)"+str(member_id)+r"(?!\d)"
+    return any(bool(re.search(identity,b)) or (bool(subject.strip()) and bool(re.search(pattern,b,re.I))) for b in bodies)
+
+
 def legacy_reference_candidates(record,subject,member_id):
     """A mention/name is a lead, not proof of the report's subject."""
     body=historical_body(record)
-    pattern=r"(?<!\w)"+re.escape(subject)+r"(?!\w)"
-    return bool(re.search(pattern,body,re.I) or re.search(r"<@!?"+str(member_id)+r">",body))
+    return legacy_identity_lead(body,subject,member_id)
+
+
+def historical_receipt_window(created,dates):
+    # A ticket can be closed or imported substantially later than the incident.
+    # Broad bounds apply to discovery only; never establish a subject from timing.
+    return not dates or any(-45*86400<=(created-d).total_seconds()<=120*86400 for d in dates)
 
 
 def polish_conduct_card(embed, fallback_subject=None, refs=()):
@@ -2368,62 +2388,96 @@ class MemberReviews(commands.Cog):
                 blocked+=1
                 log.warning("Conduct transcript audit record blocked thread=%s reason=%s",row["thread_id"],type(exc).__name__)
 
-        # Legacy receipts may only name the opener. Search a bounded inventory
-        # for subject mentions, including the archived text around report dates.
-        # These are ONLY candidates for staff confirmation, never auto-filed.
+        # Legacy receipts may be filed under a reporter's name, use a slug,
+        # or be closed weeks after an incident. Search a bounded wider inventory.
+        # Results are review leads only; no inferred links or disciplinary writes.
         candidates={r[0]:set() for r in unresolved}
-        byte_budget=24*1024*1024
+        byte_budget=48*1024*1024
+        scan_deadline=asyncio.get_running_loop().time()+120
+        def scan_time_left():
+            return max(0,scan_deadline-asyncio.get_running_loop().time())
+        scanned=attempted=downloaded=failed=skipped=threads_scanned=0
         async def inspect_receipt(msg):
-            nonlocal byte_budget
+            nonlocal byte_budget,scanned,attempted,downloaded,failed,skipped
+            scanned+=1
             if not (msg.author.bot or msg.webhook_id):
                 return
-            possible=[r for r in unresolved if not r[3] or any(abs((msg.created_at-d).total_seconds())<=7*86400 for d in r[3])]
+            possible=[r for r in unresolved if historical_receipt_window(msg.created_at,r[3])]
             if not possible:
                 return
             raw=legacy_record(msg)
             for uid,_,subject,_,_,_ in possible:
                 if legacy_reference_candidates(raw,subject,uid):
                     candidates[uid].add((msg.channel.id,msg.id,"receipt"))
+                if any(legacy_identity_lead(a.filename,subject,uid) for a in msg.attachments):
+                    candidates[uid].add((msg.channel.id,msg.id,"attachment filename"))
             for a in msg.attachments:
-                if not re.search(r"\.(?:html?|txt)$",a.filename,re.I) or not 0<a.size<=min(3*1024*1024,byte_budget):
+                if not re.search(r"\.(?:html?|txt)$",a.filename,re.I):
                     continue
+                if scan_time_left()<=0 or attempted>=150 or not 0<a.size<=min(4*1024*1024,byte_budget):
+                    skipped+=1
+                    continue
+                # Charge the advertised size even when a CDN read fails; total
+                # attempts and bytes remain bounded across inaccessible files.
+                attempted+=1
+                byte_budget-=a.size
                 try:
-                    data=await asyncio.wait_for(a.read(),timeout=8)
-                    byte_budget-=len(data)
-                    if len(data)>3*1024*1024:
+                    data=await asyncio.wait_for(a.read(),timeout=min(8,scan_time_left()))
+                    if len(data)!=a.size:
+                        failed+=1
                         continue
+                    downloaded+=1
                     body=data.decode("utf-8",errors="replace")
                 except (discord.HTTPException,TimeoutError,OSError):
+                    failed+=1
                     continue
                 for uid,_,subject,_,_,_ in possible:
-                    if (re.search(r"(?<!\w)"+re.escape(subject)+r"(?!\w)",body,re.I)
-                            or str(uid) in body):
+                    if legacy_identity_lead(body,subject,uid,html_text=True):
                         candidates[uid].add((msg.channel.id,msg.id,"transcript text"))
         if unresolved:
-            async for msg in archive.history(limit=800):
+            async for msg in archive.history(limit=1800):
+                if not scan_time_left():
+                    break
                 await inspect_receipt(msg)
             transcript_threads={t.id:t for t in await guild.active_threads() if t.parent_id==archive.id}
             for private in (False,True):
                 try:
-                    async for t in archive.archived_threads(private=private,limit=200):
+                    async for t in archive.archived_threads(private=private,limit=500):
+                        if not scan_time_left():
+                            break
                         transcript_threads[t.id]=t
                 except (discord.Forbidden,discord.HTTPException):
                     blocked+=1
-            for t in transcript_threads.values():
+            for t in sorted(transcript_threads.values(),key=lambda thread:thread.id,reverse=True):
                 created=discord.utils.snowflake_time(t.id)
-                relevant=[r for r in unresolved if any(abs((created-d).total_seconds())<=7*86400 for d in r[3])]
+                relevant=[r for r in unresolved if historical_receipt_window(created,r[3])]
                 if not relevant:
                     continue
                 for uid,_,subject,_,_,_ in relevant:
-                    if re.search(r"(?<!\w)"+re.escape(subject)+r"(?!\w)",t.name,re.I):
+                    if legacy_identity_lead(t.name,subject,uid):
                         candidates[uid].add((t.id,0,"thread name"))
+                if not scan_time_left() or threads_scanned>=160 or scanned>=2600:
+                    blocked+=1
+                    continue
+                threads_scanned+=1
                 try:
-                    async for msg in t.history(limit=40):
+                    async for msg in t.history(limit=min(60,2600-scanned)):
+                        if not scan_time_left():
+                            break
                         await inspect_receipt(msg)
                 except (discord.Forbidden,discord.NotFound):
                     blocked+=1
         for uid,thread_id,subject,dates,reports,count in unresolved:
-            log.info("Conduct transcript audit unresolved thread=%s subject=%s reports=%s verified_refs=%s candidates=%s",thread_id,uid,reports,count,sorted(candidates[uid])[:12])
+            # Multiple signals on one receipt should not crowd out other leads.
+            # Prioritize actual transcript/filename hits over incidental mentions.
+            grouped={}
+            for cid,mid,kind in candidates[uid]:
+                grouped.setdefault((cid,mid),set()).add(kind)
+            priority={"transcript text":0,"attachment filename":1,"thread name":2,"receipt":3}
+            ranked=sorted(((cid,mid,sorted(kinds)) for (cid,mid),kinds in grouped.items()),
+                          key=lambda row:(min(priority[k] for k in row[2]),-len(row[2]),-row[1],-row[0]))
+            log.info("Conduct transcript audit unresolved thread=%s subject=%s reports=%s verified_refs=%s candidate_count=%s candidates=%s",thread_id,uid,reports,count,len(ranked),ranked[:20])
+        log.info("Conduct transcript search coverage receipts=%s threads=%s attempted=%s downloaded=%s unavailable=%s skipped=%s time_budget_exhausted=%s",scanned,threads_scanned,attempted,downloaded,failed,skipped,not bool(scan_time_left()))
         log.info("Conduct transcript audit complete records=%s with_transcript=%s restored_links=%s redundant_or_rename_removed=%s unresolved=%s blocked=%s",total,linked,restored,removed,len(unresolved),blocked)
 
     @commands.Cog.listener()
