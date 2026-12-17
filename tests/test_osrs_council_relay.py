@@ -2,7 +2,7 @@ import datetime as dt
 import sqlite3
 import unittest
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import discord
 from cogs import osrs_news_relay as relay
