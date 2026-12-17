@@ -2393,6 +2393,9 @@ class MemberReviews(commands.Cog):
         # Results are review leads only; no inferred links or disciplinary writes.
         candidates={r[0]:set() for r in unresolved}
         byte_budget=48*1024*1024
+        scan_deadline=asyncio.get_running_loop().time()+120
+        def scan_time_left():
+            return max(0,scan_deadline-asyncio.get_running_loop().time())
         scanned=attempted=downloaded=failed=skipped=threads_scanned=0
         async def inspect_receipt(msg):
             nonlocal byte_budget,scanned,attempted,downloaded,failed,skipped
@@ -2411,7 +2414,7 @@ class MemberReviews(commands.Cog):
             for a in msg.attachments:
                 if not re.search(r"\.(?:html?|txt)$",a.filename,re.I):
                     continue
-                if attempted>=150 or not 0<a.size<=min(4*1024*1024,byte_budget):
+                if scan_time_left()<=0 or attempted>=150 or not 0<a.size<=min(4*1024*1024,byte_budget):
                     skipped+=1
                     continue
                 # Charge the advertised size even when a CDN read fails; total
@@ -2419,7 +2422,7 @@ class MemberReviews(commands.Cog):
                 attempted+=1
                 byte_budget-=a.size
                 try:
-                    data=await asyncio.wait_for(a.read(),timeout=8)
+                    data=await asyncio.wait_for(a.read(),timeout=min(8,scan_time_left()))
                     if len(data)!=a.size:
                         failed+=1
                         continue
@@ -2433,11 +2436,15 @@ class MemberReviews(commands.Cog):
                         candidates[uid].add((msg.channel.id,msg.id,"transcript text"))
         if unresolved:
             async for msg in archive.history(limit=1800):
+                if not scan_time_left():
+                    break
                 await inspect_receipt(msg)
             transcript_threads={t.id:t for t in await guild.active_threads() if t.parent_id==archive.id}
             for private in (False,True):
                 try:
                     async for t in archive.archived_threads(private=private,limit=500):
+                        if not scan_time_left():
+                            break
                         transcript_threads[t.id]=t
                 except (discord.Forbidden,discord.HTTPException):
                     blocked+=1
@@ -2449,12 +2456,14 @@ class MemberReviews(commands.Cog):
                 for uid,_,subject,_,_,_ in relevant:
                     if legacy_identity_lead(t.name,subject,uid):
                         candidates[uid].add((t.id,0,"thread name"))
-                if threads_scanned>=160 or scanned>=2600:
+                if not scan_time_left() or threads_scanned>=160 or scanned>=2600:
                     blocked+=1
                     continue
                 threads_scanned+=1
                 try:
                     async for msg in t.history(limit=min(60,2600-scanned)):
+                        if not scan_time_left():
+                            break
                         await inspect_receipt(msg)
                 except (discord.Forbidden,discord.NotFound):
                     blocked+=1
@@ -2468,7 +2477,7 @@ class MemberReviews(commands.Cog):
             ranked=sorted(((cid,mid,sorted(kinds)) for (cid,mid),kinds in grouped.items()),
                           key=lambda row:(min(priority[k] for k in row[2]),-len(row[2]),-row[1],-row[0]))
             log.info("Conduct transcript audit unresolved thread=%s subject=%s reports=%s verified_refs=%s candidate_count=%s candidates=%s",thread_id,uid,reports,count,len(ranked),ranked[:20])
-        log.info("Conduct transcript search coverage receipts=%s threads=%s attempted=%s downloaded=%s unavailable=%s skipped=%s",scanned,threads_scanned,attempted,downloaded,failed,skipped)
+        log.info("Conduct transcript search coverage receipts=%s threads=%s attempted=%s downloaded=%s unavailable=%s skipped=%s time_budget_exhausted=%s",scanned,threads_scanned,attempted,downloaded,failed,skipped,not bool(scan_time_left()))
         log.info("Conduct transcript audit complete records=%s with_transcript=%s restored_links=%s redundant_or_rename_removed=%s unresolved=%s blocked=%s",total,linked,restored,removed,len(unresolved),blocked)
 
     @commands.Cog.listener()
