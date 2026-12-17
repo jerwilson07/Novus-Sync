@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 from datetime import datetime,timezone,timedelta
-from cp_trial_window_evidence import trial_window_evidence
+from cp_trial_window_evidence import trial_window_evidence,inspect_trial_window
 from novus_roles import GUILD_ID
 from trial_lifecycle import stamp
 from trial_policy import trial_deadline
@@ -23,5 +23,9 @@ class TrialWindowAuditTests(unittest.TestCase):
         db.execute("INSERT INTO trial_deadline_extensions VALUES(1,?,?)",(stamp(base),stamp(base+timedelta(days=3))))
         self.assertEqual(trial_window_evidence(db.cursor(),10,20,now)["trial_deadline"],stamp(base+timedelta(days=3)))
         self.assertEqual(trial_window_evidence(db.cursor(),10,21,now),{})
+        self.assertEqual(inspect_trial_window(db.cursor(),10,21,now),({},"trial_primary_mismatch"))
+        self.assertEqual(inspect_trial_window(db.cursor(),10,20,base+timedelta(days=4)),({},"trial_window_expired"))
         db.execute("UPDATE trial_analytics_episodes SET entry_source='late'")
         self.assertEqual(trial_window_evidence(db.cursor(),10,20,now),{})
+        self.assertEqual(inspect_trial_window(db.cursor(),10,20,now),({},"trial_start_unverified"))
+        self.assertEqual(inspect_trial_window(db.cursor(),99,20,now),({},"trial_episode_missing"))
