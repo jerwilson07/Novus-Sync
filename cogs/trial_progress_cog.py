@@ -90,30 +90,29 @@ def format_trial_report_resources(content):
     return compact
 
 
-def overflow_report(content, members, footer, *, ping_members=False):
+def strip_report_mention_row(content):
+    """Remove only the redundant standalone mention row directly below the report title."""
+    lines=content.split("\n")
+    if (len(lines)>1 and lines[0]==f"## {TITLE}"
+            and re.fullmatch(r"<@[!&]?\d+>(?:\s+<@[!&]?\d+>)*",lines[1].strip())):
+        del lines[1]
+    return "\n".join(lines)
+
+
+def overflow_report(content, members, footer):
     """Return a single report header and Discord-safe pages; never attach files."""
     names = {str(m.id): discord.utils.escape_mentions(
         discord.utils.escape_markdown(" ".join(m.display_name.split()) or str(m.id)))
         for m in members}
     def name_label(match):
         return "**" + names.get(match.group(1), "Unresolved member (" + match.group(1) + ")") + "**"
-    lines = content.splitlines()[1:]
-    # Accept old report inputs without carrying the former staff mention row.
-    if lines and re.fullmatch(r"<@&\d+>(?:\s+<@&\d+>)*",lines[0].strip()):
-        lines=lines[1:]
+    lines = strip_report_mention_row(content).splitlines()[1:]
     body = "\n".join(lines)
     body = re.sub(r"\*\*<@!?(\d+)>\*\*", name_label, body)
     body = "\n".join(line for line in body.splitlines()
                      if line not in (REPORT_COMMANDS, footer)).strip()
     header = f"## {TITLE}"
     resources = f"\n\n{REPORT_COMMANDS}\n\n{footer}"
-    if ping_members and members:
-        mentions = "\n" + " ".join(m.mention for m in members)
-        if len(header + mentions + resources) <= 1900:
-            header += mentions
-        else:
-            # Names and every progress row remain available in the report pages.
-            logger.warning("Trial report member pings exceed message limit")
     header += resources
     parts = re.split(r"(?m)^### (.+)\n", body)
     groups = [(None, parts[0].strip())] if parts[0].strip() else []
@@ -255,6 +254,31 @@ async def ensure_report_pin(hub,msg,bot_id):
     confirmed=await hub.fetch_message(msg.id)
     return (confirmed.author.id==bot_id and confirmed.content.startswith(f"## {TITLE}\n")
             and confirmed.pinned)
+
+
+async def silence_report_header(hub,msg,bot_id):
+    """Edit the verified pinned report without refreshing or changing its progress cards."""
+    if (hub.id!=HUB or hub.guild.id!=GUILD or msg.author.id!=bot_id or not msg.pinned
+            or not msg.content.startswith(f"## {TITLE}\n")):
+        return msg
+    revised=strip_report_mention_row(msg.content)
+    if revised!=msg.content:
+        await msg.edit(content=revised,allowed_mentions=discord.AllowedMentions.none())
+        confirmed=await hub.fetch_message(msg.id)
+        if (confirmed.id!=msg.id or confirmed.author.id!=bot_id or not confirmed.pinned
+                or confirmed.content!=revised
+                or [e.to_dict() for e in confirmed.embeds]!=[e.to_dict() for e in msg.embeds]
+                or [a.id for a in confirmed.attachments]!=[a.id for a in msg.attachments]):
+            raise RuntimeError("Trial report mention removal readback failed")
+        msg=confirmed
+        logger.info("Trial report mention row removed and verified message=%s",msg.id)
+    # Repair only the matching pagination header, including after an interrupted edit.
+    with closing(db()) as c,c:
+        row=c.execute("SELECT header FROM trial_progress_pages WHERE message_id=?",(msg.id,)).fetchone()
+        if row and row[0]!=msg.content and strip_report_mention_row(row[0])==msg.content:
+            c.execute("UPDATE trial_progress_pages SET header=? WHERE message_id=? AND header=?",
+                      (msg.content,msg.id,row[0]))
+    return msg
 
 
 def legacy_marker(day):
@@ -658,9 +682,11 @@ class TrialProgressCog(commands.Cog):
             if existing and not await ensure_report_pin(hub,existing,self.bot.user.id):
                 return False
             if existing:
+                # Edit the redundant row even if this day's report already ran.
+                existing=await silence_report_header(hub,existing,self.bot.user.id)
                 await self.cleanup_report_pin_notices(hub,existing)
             # Refresh the current pinned report in place, preserving its
-            # progress, dates, mentions, and pin, without sending new pings.
+            # progress, dates, and pin, without sending pings.
             if existing and not existing.attachments and not existing.embeds:
                 revised=style_trial_kc(format_trial_report_resources(existing.content),self.progress_emojis)
                 if revised!=existing.content and len(revised)<=2000:
@@ -745,9 +771,8 @@ class TrialProgressCog(commands.Cog):
             content=style_progress(content,self.progress_emojis)
             # Preserve a single pinned report. Rich overflow avoids forcing
             # members to download a text file for ordinary larger rosters.
-            notify=scheduled and existing is None
-            allowed=discord.AllowedMentions(users=verified_members,roles=False,everyone=False,replied_user=False) if notify else discord.AllowedMentions.none()
-            content,pages=overflow_report(content,verified_members,footer,ping_members=notify)
+            allowed=discord.AllowedMentions.none()
+            content,pages=overflow_report(content,verified_members,footer)
             if not pages[0]:
                 pages=[[discord.Embed(description="No active trials.",color=CHAMPAGNE)]]
             cards=pages[0]
