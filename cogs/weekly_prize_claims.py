@@ -45,6 +45,8 @@ PLANNING_STAFF = STAFF_IDS | {ROLE_IDS["event coordinator"], ROLE_IDS["raid elde
 REWARD_PING_STAFF = frozenset(ROLE_IDS[n] for n in ("council", "moderator", "trial moderator"))
 
 WEEKLY_ANNOUNCEMENT_TITLE = "Novus | BOTW & ROTW"
+WEEKLY_EVENT_LOCATION = "W346"
+LEGACY_WEEKLY_EVENT_LOCATION = "Gielinor"
 
 def weekly_activity_icon(guild, metric):
     """Use available server emoji, without hard-coding unverified IDs."""
@@ -101,6 +103,26 @@ def weekly_event_activities(description, ids):
                     and {item[2] for item in result.values()} == set(ids)):
                 return result
     return {}
+
+
+def weekly_location_pending(event,now,bot_id):
+    """Only the bot's currently scheduled or active paired event can be migrated."""
+    return (event.name=="BOTW & ROTW" and event.creator_id==bot_id
+            and event.status in (discord.EventStatus.scheduled,discord.EventStatus.active)
+            and event.end_time is not None and event.end_time>now
+            and getattr(event,"location",None)==LEGACY_WEEKLY_EVENT_LOCATION)
+
+
+async def polish_weekly_event_location(event,ids,now,bot_id):
+    if not weekly_location_pending(event,now,bot_id) or len(ids)!=2 or not weekly_event_activities(event.description,ids):
+        raise ValueError("Weekly event location identity not verified")
+    before=(event.id,event.creator_id,event.name,event.description,event.start_time,event.end_time,event.status)
+    edited=await event.edit(location=WEEKLY_EVENT_LOCATION,reason="Standardize Novus weekly event world")
+    after=(edited.id,edited.creator_id,edited.name,edited.description,edited.start_time,edited.end_time,edited.status)
+    if before!=after or edited.location!=WEEKLY_EVENT_LOCATION:
+        raise ValueError("Weekly event location readback mismatch")
+    log.info("Weekly event location verified event=%s location=%s",edited.id,edited.location)
+    return edited
 
 
 def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
@@ -634,7 +656,8 @@ class WeeklyPrizeClaims(commands.Cog):
                            and event.status == discord.EventStatus.active
                            and event.start_time <= now < event.start_time + dt.timedelta(hours=24)
                            and (event.end_time is None or now < event.end_time))
-                if event.name != "BOTW & ROTW" or not (due or refresh):
+                location_pending=weekly_location_pending(event,now,self.bot.user.id)
+                if event.name != "BOTW & ROTW" or not (due or refresh or location_pending):
                     continue
                 # Only our own verified, paired WOM publication is eligible.
                 with sqlite3.connect(DB, timeout=15) as conn:
@@ -645,6 +668,10 @@ class WeeklyPrizeClaims(commands.Cog):
                     continue
                 by_kind = weekly_event_activities(event.description, ids)
                 if not by_kind:
+                    continue
+                if location_pending:
+                    event=await polish_weekly_event_location(event,ids,now,self.bot.user.id)
+                if not (due or refresh):
                     continue
                 labels = ("Boss of the Week", "Raid of the Week")
                 metrics = {category: normalize_metric(by_kind[label][0])
@@ -1024,7 +1051,7 @@ class WeeklyPrizeClaims(commands.Cog):
             description=weekly_event_description(guild, metrics, urls)
             sent=await guild.create_scheduled_event(name=title,start_time=start,end_time=finish,
                 entity_type=discord.EntityType.external,privacy_level=discord.PrivacyLevel.guild_only,
-                location="Gielinor",description=description)
+                location=WEEKLY_EVENT_LOCATION,description=description)
             event=await guild.fetch_scheduled_event(sent.id)
             verify_event(event)
             if event.creator_id!=bot_id:
