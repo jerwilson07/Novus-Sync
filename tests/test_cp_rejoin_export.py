@@ -21,10 +21,13 @@ class ExportTests(unittest.TestCase):
                 db.execute("INSERT INTO cp_rejoin_capture_state VALUES (1,?)",(capture,))
                 for did,wid in [(10,101),(20,102)]:
                     db.execute("INSERT INTO cp_member_rejoin_evidence VALUES (?,?,?,?,?)",(did,wid,capture,capture,"fixture"))
-                db.execute("INSERT INTO cp_rejoin_evidence_holds VALUES (?,?,?)",(20,"hold",capture))
+                db.execute("INSERT INTO cp_rejoin_evidence_holds VALUES (?,?,?)",(20,"historical_ownership_or_episode_conflict",capture))
             result=read_document(path,"a"*32,now)
             self.assertTrue(result["complete"])
             self.assertEqual(result["held_members"],1)
+            self.assertEqual(result["schema_version"],2)
+            self.assertEqual(result["hold_reasons"],{"historical_ownership_or_episode_conflict":1})
+            self.assertEqual(result["recorded_bindings"],0)
             self.assertEqual([r["discord_id"] for r in result["episodes"]],[10])
             self.assertEqual(result["nonce"],"a"*32)
             with self.assertRaises(ValueError):
