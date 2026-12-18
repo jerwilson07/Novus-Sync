@@ -3,12 +3,12 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
 from datetime import datetime,timezone,timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import discord
 from native_ticket_store import TicketStore
 from cogs.member_reviews_cog import (ReviewStore, redundant_conduct_notes, report_transcript_card,
-    matches_report_transcript, verified_legacy_transcript_ref, legacy_reference_candidates, legacy_identity_lead, historical_receipt_window)
+    matches_report_transcript, verified_legacy_transcript_ref, legacy_reference_candidates, legacy_identity_lead, historical_receipt_window, recorded_report_link_valid, find_verified_report_links, MemberReviews)
 
 OWNER=123456789012345678
 SUBJECT=223456789012345678
@@ -127,3 +127,83 @@ class HistoricalDiscoveryTests(unittest.TestCase):
         self.assertTrue(historical_receipt_window(report-timedelta(days=20),[report]))
         self.assertFalse(historical_receipt_window(report+timedelta(days=121),[report]))
         self.assertTrue(historical_receipt_window(report,[]))
+
+
+class NativeLinkReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.receipt_url=f"https://discord.com/channels/{OWNER}/{CHANNEL}/{RECEIPT}"
+        self.url="https://transcript.example/tickets/10"
+        self.card=report_transcript_card(10,self.receipt_url)
+        self.link=NS(id=987,author=NS(id=1),content="",attachments=[],embeds=[self.card],
+                     components=[NS(children=[NS(label="View Transcript",url=self.url)])])
+
+    def missing(self,code=10008):
+        return discord.NotFound(NS(status=404,reason="Not Found"),{"code":code,"message":"Not Found"})
+
+    async def test_valid_marker_missing_message_and_changed_marker_are_distinct(self):
+        thread=NS(fetch_message=AsyncMock(return_value=self.link))
+        self.assertTrue(await recorded_report_link_valid(thread,987,1,self.card,self.url))
+        thread.fetch_message.side_effect=self.missing()
+        self.assertFalse(await recorded_report_link_valid(thread,987,1,self.card,self.url))
+        thread.fetch_message.side_effect=self.missing(10003)
+        with self.assertRaises(discord.NotFound):
+            await recorded_report_link_valid(thread,987,1,self.card,self.url)
+        thread.fetch_message.side_effect=None
+        self.link.components=[]
+        with self.assertRaises(ValueError):
+            await recorded_report_link_valid(thread,987,1,self.card,self.url)
+
+    async def test_conflicting_or_duplicate_cards_are_not_replaced(self):
+        async def history(**kwargs):
+            for m in messages:
+                yield m
+        thread=NS(history=history)
+        messages=[self.link]
+        self.assertEqual(await find_verified_report_links(thread,1,self.card,self.url),[self.link])
+        messages=[self.link,self.link]
+        with self.assertRaises(ValueError):
+            await find_verified_report_links(thread,1,self.card,self.url)
+        messages=[self.link]
+        self.link.components=[]
+        with self.assertRaises(ValueError):
+            await find_verified_report_links(thread,1,self.card,self.url)
+
+    async def test_missing_marker_restores_only_verified_native_route_and_current_marker_stays_archived(self):
+        async def history(**kwargs):
+            if False:
+                yield None
+        receipt=NS(author=NS(id=1),jump_url=self.receipt_url,components=self.link.components,id=RECEIPT)
+        record=NS(kind="report",state="deleted",transcript_id=RECEIPT,owner_id=OWNER,channel_id=CHANNEL)
+        archive=NS(fetch_message=AsyncMock(return_value=receipt))
+        tickets=NS(production=True,viewer_origin="https://transcript.example",
+                   store=NS(report_conduct_routes=lambda number:[(10,SUBJECT)],get=lambda n:record),
+                   viewer_archive=AsyncMock(return_value=b"verified archive"),
+                   private_archive_channel=AsyncMock(return_value=archive))
+        thread=NS(id=43,name="Private conduct record",archived=True,locked=False,history=history,
+                  fetch_message=AsyncMock(return_value=self.link),send=AsyncMock(return_value=self.link),
+                  edit=AsyncMock())
+        thread.edit.return_value=thread
+        guild=NS(me=NS(id=1),fetch_channel=AsyncMock(return_value=thread))
+        chat=NS(guild=guild)
+        markers={"conduct_report_transcript_v1:10:"+str(SUBJECT):"987"}
+        def marker(key,value=None):
+            if value is not None:
+                markers[key]=str(value)
+            return markers.get(key)
+        cog=MemberReviews.__new__(MemberReviews)
+        cog.bot=NS(get_cog=lambda name:tickets)
+        cog.store=NS(legacy_status=marker,member_thread=lambda uid:thread.id)
+        manifest=NS(manifest={"kind":"report","owner_id":OWNER,"channel_id":CHANNEL})
+        with patch("cogs.member_reviews_cog.safe_archive_rename",new=AsyncMock(return_value=True)), \
+             patch("native_ticket_viewer.Transcript",return_value=manifest):
+            await cog._sync_report_transcripts(chat,number=10)
+            thread.edit.assert_not_awaited()
+            thread.send.assert_not_awaited()
+            tickets.viewer_archive.assert_not_awaited()
+            self.link.id=988
+            thread.fetch_message.side_effect=[self.missing(),self.link]
+            await cog._sync_report_transcripts(chat,number=10)
+            tickets.viewer_archive.assert_awaited_once_with(10)
+            thread.edit.assert_awaited_once_with(archived=False,locked=False)
+            thread.send.assert_awaited_once()
+            self.assertEqual(markers["conduct_report_transcript_v1:10:"+str(SUBJECT)],"988")
