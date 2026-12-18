@@ -163,5 +163,34 @@ class TenureResetTests(unittest.TestCase):
         self.apply(member(1,START+dt.timedelta(hours=2)))
         self.assertIsNone(self.reset(1))
 
+    def test_norain_later_confirmed_rejoin_uses_stable_id_and_discards_prior_service(self):
+        pid=2697773
+        earlier=dt.datetime(2026,11,20,tzinfo=dt.timezone.utc)
+        joined=dt.datetime(2026,12,17,tzinfo=dt.timezone.utc)
+        self.apply(member(pid,earlier,"NoRain"))
+        self.assertEqual(self.reset(pid),earlier)
+        self.events(pid,("joined",OLD),("left",START),("joined",earlier))
+        self.assertEqual(self.apply(member(pid,joined,"Renamed"))[0],[(pid,joined)])
+        self.assertEqual(self.reset(pid),joined)
+        effective,credit=cumulative_effective_join(self.c,G,GROUP,pid,joined)
+        self.assertEqual(effective,joined)
+        self.assertEqual(credit,ZERO)
+        self.assertEqual(self.apply(member(pid,joined,"Renamed"))[0],[])
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM tenure_staff_exceptions WHERE player_id=?",(pid,)).fetchone()[0],2)
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM tenure_rejoin_episodes WHERE player_id=?",(pid,)).fetchone()[0],0)
+
+    def test_norain_receipt_is_fixed_to_verified_join_and_stable_id(self):
+        pid=2697773
+        joined=dt.datetime(2026,12,17,tzinfo=dt.timezone.utc)
+        self.apply(member(pid,joined+dt.timedelta(days=1),"Renamed"))
+        self.apply(member(77,joined,"Other"))
+        self.assertIsNone(self.reset(pid))
+        self.assertIsNone(self.reset(77))
+        apply_tenure_resets(self.c,G,GROUP+1,[member(pid,joined,"Renamed")],now=joined+dt.timedelta(days=1))
+        self.assertIsNone(get_tenure_reset(self.c,G,GROUP+1,pid))
+        self.apply(member(pid,joined,"Renamed"))
+        self.apply(member(pid,joined+dt.timedelta(days=3),"Renamed"))
+        self.assertEqual(self.reset(pid),joined)
+
 if __name__ == "__main__":
     unittest.main()
