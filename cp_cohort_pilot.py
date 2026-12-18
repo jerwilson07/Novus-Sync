@@ -52,19 +52,22 @@ def build_rows(guild,group,primary,alts,stamp,tasks,path):
         if (db.execute("SELECT discord_id,rsn,wom_id FROM links WHERE guild_id=?",(GUILD_ID,)).fetchall()!=primary
                 or db.execute("SELECT discord_id,rsn,wom_id FROM alt_links WHERE guild_id=?",(GUILD_ID,)).fetchall()!=alts):
             raise ValueError("Link evidence changed")
-        from cp_trial_window_evidence import trial_window_evidence
+        from cp_trial_window_evidence import inspect_trial_window
         observation=dt.datetime.fromtimestamp(stamp,dt.timezone.utc)
         primary_by_owner={did:wid for did,_,wid in primary if did in verified_primary}
         trial_windows=0
         trial_window_unknown=0
+        trial_reasons=Counter()
         for did in sorted(verified_primary):
             if before[did][0]=="trial":
                 try:
-                    window=trial_window_evidence(db.cursor(),did,primary_by_owner[did],observation)
-                except sqlite3.OperationalError:
-                    window={}
+                    window,reason=inspect_trial_window(db.cursor(),did,primary_by_owner[did],observation)
+                except sqlite3.Error:
+                    window,reason={},"trial_evidence_unavailable"
                 trial_windows+=int(bool(window))
                 trial_window_unknown+=int(not window)
+                if not window:
+                    trial_reasons[reason or "trial_evidence_unavailable"]+=1
             membership,rank=before[did]
             effective=None
             months=None
@@ -88,6 +91,18 @@ def build_rows(guild,group,primary,alts,stamp,tasks,path):
     log=__import__("logging").getLogger(__name__)
     log.info("CP cohort evidence audit verified_trial_windows=%d unresolved_trial_windows=%d unresolved_member_primary=%d unresolved_trial_primary=%d",
              trial_windows,trial_window_unknown,missing["member"],missing["trial"])
+    # Report only fixed aggregate reason codes; member identifiers remain
+    # restricted to the authenticated Council Evidence Audit interaction.
+    roster_ids={row["player"]["id"] for row in group["memberships"]}
+    link_counts=Counter(wid for _,_,wid in primary+alts if type(wid) is int and wid>0)
+    primary_reasons={"member":Counter(),"trial":Counter()}
+    for did,(kind,_) in before.items():
+        if did not in verified_primary:
+            reason=primary_issue(did,primary,roster_ids,link_counts) or "primary_snapshot_unavailable"
+            primary_reasons[kind][reason]+=1
+    log.info("CP cohort evidence hold reasons trial_windows=%s member_primary=%s trial_primary=%s",
+             dict(sorted(trial_reasons.items())),dict(sorted(primary_reasons["member"].items())),
+             dict(sorted(primary_reasons["trial"].items())))
     return rows,missing
 
 
