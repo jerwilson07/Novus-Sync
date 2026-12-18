@@ -748,6 +748,12 @@ class NativeTicketCog(commands.Cog):
                     attach_cohort(self.bot,app,os.environ)
                 except Exception:
                     logger.warning("CP cohort pilot attachment withheld")
+            if os.environ.get("CP_REJOIN_EXPORT_ENABLED")=="true":
+                try:
+                    from cp_rejoin_export import attach_rejoin_export
+                    attach_rejoin_export(self.bot,app,os.environ)
+                except Exception:
+                    logger.warning("CP rejoin evidence export withheld")
             runner=web.AppRunner(app,access_log=None)
             await runner.setup()
             try:
