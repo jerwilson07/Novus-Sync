@@ -17,6 +17,7 @@ from event_mentions import EVENTS_ROLE_ID, event_announcement_mentions
 from event_start_notices import notice_due, send_start_notice
 from novus_roles import GENERAL_CHAT_ID
 from novus_brand_palette import CHAMPAGNE
+from weekly_claim_identity import reward_claim_topic, legacy_claim_topic, claim_topic_matches
 from discord.ext import commands, tasks
 from common import has_novus_member_role
 from novus_roles import STAFF_IDS, ROLE_IDS, GUILD_ID, EVENTS_CHANNEL_ID, NOVUS_ACCENT
@@ -138,7 +139,7 @@ def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
     return card
 
 
-def reward_claim_card(row, mention):
+def legacy_reward_claim_card(row, mention):
     activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
     activity = discord.utils.escape_markdown(discord.utils.escape_mentions(activity or row["title"]))
     return discord.Embed(title=f"<:pb1:1572259759548272752> {row['kind']} | Competition Rewards", color=CHAMPAGNE,
@@ -147,11 +148,45 @@ def reward_claim_card(row, mention):
                     "Staff will coordinate reward delivery here.\n\n"
                     f"[View WOM standings]({BASE}{row['competition_id']})")
 
-def reward_notification_roles(guild, channel):
-    perms = channel.permissions_for(guild.me)
-    roles = [guild.get_role(rid) for rid in sorted(REWARD_PING_STAFF)]
-    return [role for role in roles if role is not None and channel.permissions_for(role).view_channel
-            and (role.mentionable or perms.mention_everyone)]
+def reward_claim_card(row):
+    activity = re.sub(r"\b(?:BOTW|ROTW|boss of the week|raid of the week)\b", "", row["title"], flags=re.I).strip(" ~|:-")
+    activity = discord.utils.escape_markdown(discord.utils.escape_mentions(activity or row["title"]))
+    winner = discord.utils.escape_markdown(discord.utils.escape_mentions(row["rsn"]))
+    return discord.Embed(title=f"<:pb1:1572259759548272752> {row['kind']} | Reward Claim", color=CHAMPAGNE,
+        description=f"**{activity}**\n"
+                    f"**Winner:** {winner}\n"
+                    f"1st place · **{row['gain']:,} KC gained**\n\n"
+                    f"[View WOM Standings]({BASE}{row['competition_id']})")
+
+
+def reward_card_signature(card):
+    # Ignore Discord-generated metadata such as embed type/flags.
+    return (card.title, card.description, card.color, len(card.fields))
+
+
+def reward_opening_matches(message, row, bot_id):
+    if message.author.id != bot_id or message.webhook_id is not None or len(message.embeds) != 1 or message.attachments:
+        return False
+    # Never edit staff/member conversation or unrelated bot messages.
+    content = message.content.strip()
+    if any(not re.fullmatch(r"<@&\d+>", token) or int(token[3:-1]) not in REWARD_PING_STAFF
+           for token in content.split()):
+        return False
+    card = message.embeds[0]
+    if reward_card_signature(card) not in (reward_card_signature(legacy_reward_claim_card(row, f"<@{row['discord_id']}>")),
+                                           reward_card_signature(reward_claim_card(row))):
+        return False
+    components = [child for group in message.components for child in group.children]
+    return (len(components) == 1 and components[0].custom_id == f"novus:weeklypayout:{row['competition_id']}"
+            and components[0].label in ("Confirm Reward Delivery", "Confirm Delivery")
+            and components[0].style == discord.ButtonStyle.success and not components[0].disabled)
+
+
+def reward_payout_view(cid):
+    view = discord.ui.View(timeout=None)
+    view.add_item(PayoutButton(cid))
+    return view
+
 
 def flag(name):
     return os.getenv(name, "").lower() == "true"
@@ -577,7 +612,7 @@ class ClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:we
 class PayoutButton(discord.ui.DynamicItem[discord.ui.Button], template=r"novus:weeklypayout:(?P<cid>[1-9]\d*)"):
     def __init__(self, cid):
         self.cid = int(cid)
-        super().__init__(discord.ui.Button(label="Confirm Reward Delivery", style=discord.ButtonStyle.success, custom_id=f"novus:weeklypayout:{self.cid}"))
+        super().__init__(discord.ui.Button(label="Confirm Delivery", style=discord.ButtonStyle.success, custom_id=f"novus:weeklypayout:{self.cid}"))
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
@@ -1348,6 +1383,8 @@ class WeeklyPrizeClaims(commands.Cog):
                 if guild is None:
                     return
                 now = dt.datetime.now(UTC)
+                if flag("WOM_WINNER_CLAIMS_WRITE") and not flag("WOM_WINNER_PREFLIGHT_ONLY"):
+                    await self.refresh_open_reward_claims(guild)
                 # Fetch recent competitions only; no retroactive award of historical prizes.
                 rows = await self.get(f"/groups/{GROUP}/competitions", {"limit":50,"offset":0})
                 if not isinstance(rows,list):
@@ -1551,6 +1588,49 @@ class WeeklyPrizeClaims(commands.Cog):
                 except discord.NotFound:
                     pass
 
+    async def refresh_open_reward_claims(self, guild):
+        """Migrate only independently recorded, unpaid, private legacy reward tickets."""
+        with sqlite3.connect(DB, timeout=15) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute("""SELECT c.* FROM weekly_prize_claims c
+                LEFT JOIN weekly_payouts p ON c.competition_id=p.competition_id
+                WHERE c.ticket_state='created' AND c.ticket_id IS NOT NULL
+                AND p.competition_id IS NULL""").fetchall()
+        for row in rows:
+            cid = row["competition_id"]
+            try:
+                channel = await guild.fetch_channel(row["ticket_id"])
+                if (not isinstance(channel, discord.TextChannel) or channel.guild.id != GUILD
+                        or channel.category_id != CATEGORY
+                        or channel.topic != legacy_claim_topic(cid, row["discord_id"])):
+                    continue
+                member = await guild.fetch_member(row["discord_id"])
+                if not private_ticket(channel, member):
+                    continue
+                matches = [message async for message in channel.history(limit=30, oldest_first=True)
+                           if reward_opening_matches(message, row, self.bot.user.id)]
+                if len(matches) != 1:
+                    log.warning("Weekly reward claim layout withheld competition=%s: opening card not unique", cid)
+                    continue
+                message = matches[0]
+                await message.edit(content=None, embed=reward_claim_card(row),
+                                   view=reward_payout_view(cid), allowed_mentions=discord.AllowedMentions.none())
+                fresh = await channel.fetch_message(message.id)
+                if (not reward_opening_matches(fresh, row, self.bot.user.id) or fresh.content
+                        or reward_card_signature(fresh.embeds[0]) != reward_card_signature(reward_claim_card(row))
+                        or fresh.components[0].children[0].label != "Confirm Delivery"):
+                    raise RuntimeError("Reward opening card readback mismatch")
+                topic = reward_claim_topic(row["kind"], cid)
+                await channel.edit(topic=topic, reason="Standardize Novus reward claim presentation")
+                verified = await guild.fetch_channel(channel.id)
+                if verified.topic != topic or not private_ticket(verified, member):
+                    raise RuntimeError("Reward claim topic or privacy readback mismatch")
+                log.info("Weekly reward claim layout verified competition=%s channel=%s", cid, channel.id)
+            except discord.NotFound:
+                continue
+            except Exception:
+                log.exception("Weekly reward claim layout refresh failed competition=%s", cid)
+
     async def claim(self, interaction, cid):
         await interaction.response.defer(ephemeral=True)
         async with self.lock:
@@ -1586,8 +1666,8 @@ class WeeklyPrizeClaims(commands.Cog):
                      me:discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,manage_channels=True,attach_files=True,embed_links=True)}
             for role in staff:
                 perms[role] = discord.PermissionOverwrite(view_channel=True,send_messages=True,read_message_history=True,attach_files=True,embed_links=True)
-            marker = f"NOVUS_WEEKLY_CLAIM:{cid}:{member.id}"
-            existing = [ch for ch in category.text_channels if ch.topic == marker]
+            marker = reward_claim_topic(row["kind"], cid)
+            existing = [ch for ch in category.text_channels if claim_topic_matches(ch.topic, cid, member.id)]
             if existing:
                 log.warning("Unrecorded weekly claim channel competition=%s; staff review",cid)
                 await interaction.followup.send("An existing claim needs staff review. Please contact staff.",ephemeral=True)
@@ -1606,16 +1686,8 @@ class WeeklyPrizeClaims(commands.Cog):
                 with sqlite3.connect(DB,timeout=15) as c:
                     c.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=? WHERE competition_id=?",
                               (channel.id,cid))
-                embed = reward_claim_card(row, member.mention)
-                payout_view = discord.ui.View(timeout=None)
-                payout_view.add_item(PayoutButton(cid))
-                # Match native ticket opening notifications without widening access.
-                roles = reward_notification_roles(guild, channel)
-                if len(roles) != len(REWARD_PING_STAFF):
-                    log.warning("Weekly reward staff notification partially unavailable competition=%s",cid)
-                await channel.send(content=" ".join(role.mention for role in roles) or None,
-                    embed=embed,view=payout_view,
-                    allowed_mentions=discord.AllowedMentions(roles=roles,users=False,everyone=False,replied_user=False))
+                await channel.send(embed=reward_claim_card(row), view=reward_payout_view(cid),
+                    allowed_mentions=discord.AllowedMentions.none())
                 await interaction.followup.send(f"Your reward claim: {channel.mention}",ephemeral=True)
                 await self.refresh_announcement(guild, cid)
             except Exception:
