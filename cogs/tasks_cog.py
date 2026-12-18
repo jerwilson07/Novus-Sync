@@ -30,7 +30,7 @@ from clan_chat_spelling import (CHANNEL_ID as CLAN_CHAT_CHANNEL_ID, WEBHOOK_NAME
 from tenure_history import (
     cumulative_effective_join, record_roster, refresh_activity_history,
     set_manual_previous_tenure, prior_tenure, get_tenure_diagnostics,
-    apply_tenure_resets, get_tenure_reset,
+    apply_tenure_resets, get_tenure_reset, REJOIN_POLICY_EFFECTIVE,
 )
 
 
@@ -2103,6 +2103,51 @@ class TasksCog(commands.Cog):
             self.reconcile_silky_rejoin(cursor, guild, group_id, memberships)
         record_roster(cursor, guild.id, group_id, memberships)
         cursor.connection.commit()
+
+    async def reconcile_pending_rejoin_roles(self, cursor, guild, group_data):
+        """Retry only verified post-policy reset owners after a fresh WOM read."""
+        group_id=group_data.get("id")
+        if guild.id!=NOVUS_GUILD_ID or group_id!=25802 or not has_verifiable_wom_roster(group_data,group_id):
+            return
+        active_ids={row["player"]["id"] for row in group_data["memberships"]}
+        pending=cursor.execute("""SELECT g.player_id,g.reset_at FROM tenure_gap_resets g
+            WHERE g.guild_id=? AND g.group_id=? AND g.departure_at>=?
+            AND NOT EXISTS (SELECT 1 FROM tenure_reset_role_receipts r
+                WHERE r.guild_id=g.guild_id AND r.group_id=g.group_id
+                AND r.player_id=g.player_id AND r.reset_at=g.reset_at)
+            ORDER BY g.reset_at,g.player_id""",(guild.id,group_id,REJOIN_POLICY_EFFECTIVE.isoformat())).fetchall()
+        for player_id,reset_at in pending:
+            if player_id not in active_ids:
+                continue
+            owners=cursor.execute("""SELECT discord_id FROM links WHERE guild_id=? AND wom_id=?
+                UNION SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?""",
+                (guild.id,player_id,guild.id,player_id)).fetchall()
+            if len(owners)!=1:
+                continue
+            did=owners[0][0]
+            primary=cursor.execute("SELECT wom_id FROM links WHERE guild_id=? AND discord_id=?",(guild.id,did)).fetchall()
+            if len(primary)!=1 or primary[0][0] not in active_ids:
+                continue
+            cursor.connection.commit()
+            try:
+                member=await guild.fetch_member(did)
+                if not has_novus_member_role(member) or has_non_clan_role(member):
+                    continue
+                result=await self.sync_one_member(guild,member,group_data,cursor,tenure_only=True)
+                expected=result.get("expected_tenure_role")
+                if result.get("status")!="success" or expected is None or result.get("missing_alts"):
+                    continue
+                verified=await guild.fetch_member(did)
+                held={role.id for role in verified.roles if role.id in TENURE_IDS}
+                if held!={expected.id} or result.get("tenure_status") in ("retained_rank","not_mapped"):
+                    continue
+                cursor.execute("""INSERT OR IGNORE INTO tenure_reset_role_receipts VALUES (?,?,?,?)""",
+                    (guild.id,group_id,player_id,reset_at))
+                cursor.connection.commit()
+                logger.info("Verified rejoin tenure role reconciled player=%s reset=%s",player_id,reset_at)
+            except Exception:
+                logger.exception("Rejoin tenure role reconciliation pending player=%s",player_id)
+                cursor.connection.rollback()
 
     def reconcile_silky_rejoin(self, cursor, guild, group_id, memberships):
         """Apply Council-confirmed long absence using Silky's verified stable IDs."""
@@ -6560,7 +6605,7 @@ class TasksCog(commands.Cog):
                 embed.add_field(
                     name="Tenure Reset to 0 Days",
                     value=", ".join(f"`{name}`" for name in reset_names)
-                    + "\nTenure resets only after a verified absence longer than 10 days.",
+                    + "\nFirst verified rejoin: 48-hour grace; subsequent rejoins reset regardless of gap.",
                     inline=False,
                 )
 
@@ -7123,12 +7168,12 @@ class TasksCog(commands.Cog):
         logger.info("Novus clan-chat spelling webhook=%s matched=%s saved=%s",
                     webhook_id,len(observations),changed)
 
-    @tasks.loop(hours=6)
+    @tasks.loop(hours=1)
     async def history_backfill_loop(self):
         """Recover older WOM membership periods without staff commands.
 
-        This loop saves WOM history and confirmed reset dates. Daily sync
-        reconciles Discord tenure roles separately.
+        Save WOM history and reconcile newly verified rejoin resets each hour.
+        Ordinary promotions and reports retain their existing daily schedule.
         """
         await self.bot.wait_until_ready()
 
@@ -7158,6 +7203,8 @@ class TasksCog(commands.Cog):
             try:
                 with closing(sqlite3.connect("wom_multi.db")) as conn, conn:
                     await self.prepare_tenure_history(conn.cursor(), guild, group_data)
+                    if guild.id==NOVUS_GUILD_ID and group_id==25802:
+                        await self.reconcile_pending_rejoin_roles(conn.cursor(), guild, group_data)
             except Exception:
                 logger.exception(
                     "Historical tenure refresh failed for guild %s; will retry", guild.id

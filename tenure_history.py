@@ -1,4 +1,4 @@
-"""Track Novus clan tenure with a uniform ten-day rejoin grace period.
+"""Track verified Novus rejoin episodes and prospective tenure resets.
 
 Uses the current in-game clan join timestamp for the active stint, WOM group
 join/leave activity for available historic stints, and local observations for
@@ -14,7 +14,9 @@ log = logging.getLogger("WOMBot")
 UTC = datetime.timezone.utc
 NOVUS_GUILD_ID = 1532817291048124466
 EASTERN = ZoneInfo("America/New_York")
-TENURE_GRACE_PERIOD = datetime.timedelta(days=10)
+TENURE_GRACE_PERIOD = datetime.timedelta(days=10)  # historical policy only
+REJOIN_GRACE_PERIOD = datetime.timedelta(days=2)
+REJOIN_POLICY_EFFECTIVE = datetime.datetime(2026, 12, 18, tzinfo=EASTERN).astimezone(UTC)
 TENURE_POLICY_EFFECTIVE = datetime.datetime(2026, 11, 16, tzinfo=EASTERN).astimezone(UTC)
 # Council-confirmed prolonged absences predating the general policy cutoff.
 CONFIRMED_LONG_ABSENCE_RSNS = frozenset({"one wise nut", "wise nut", "norain", "jbr silk", "silky"})
@@ -44,6 +46,25 @@ def initialize_tenure_tables(cursor):
             reset_at TEXT NOT NULL,
             departure_at TEXT NOT NULL,
             PRIMARY KEY (guild_id, group_id, player_id)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS tenure_rejoin_episodes (
+            guild_id INTEGER NOT NULL,
+            group_id INTEGER NOT NULL,
+            player_id INTEGER NOT NULL,
+            departure_at TEXT NOT NULL,
+            rejoined_at TEXT NOT NULL,
+            PRIMARY KEY (guild_id, group_id, player_id, departure_at)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS tenure_reset_role_receipts (
+            guild_id INTEGER NOT NULL,
+            group_id INTEGER NOT NULL,
+            player_id INTEGER NOT NULL,
+            reset_at TEXT NOT NULL,
+            PRIMARY KEY (guild_id, group_id, player_id, reset_at)
         )
     """)
     cursor.execute("""
@@ -306,11 +327,12 @@ def get_tenure_reset(cursor, guild_id, group_id, player_id):
 
 
 def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
-    """Apply the 10-day grace rule to verified departures from November 16, 2026.
+    """Preserve historical rules; apply the new policy from December 18 ET.
 
-    A WOM departure and a fresh in-game join (current or previously observed)
-    are required. A roster omission, manual credit, or WOM-only re-add is not
-    proof of a long in-game absence. Historical observations are keyed by ID.
+    Verified new departures are counted once per stable WOM ID. The first
+    confirmed rejoin within 48 hours preserves earned service; later rejoins
+    reset regardless of gap. A roster omission, name change, or WOM-only
+    re-add is not proof. Never reclassify pre-policy absences.
     """
     if guild_id != NOVUS_GUILD_ID or not isinstance(group_id, int):
         return [], []
@@ -370,8 +392,25 @@ def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
                    and at.astimezone(EASTERN).date() != joined.astimezone(EASTERN).date()
                    for kind, at in preceding):
                 continue
-            if left >= TENURE_POLICY_EFFECTIVE and joined - left > TENURE_GRACE_PERIOD:
+            if TENURE_POLICY_EFFECTIVE <= left < REJOIN_POLICY_EFFECTIVE and joined - left > TENURE_GRACE_PERIOD:
                 latest = (joined, left)
+            if left >= REJOIN_POLICY_EFFECTIVE:
+                # A replay or corrected join date must not count the same
+                # observed departure as a second absence.
+                cursor.execute("""INSERT OR IGNORE INTO tenure_rejoin_episodes
+                    (guild_id,group_id,player_id,departure_at,rejoined_at) VALUES (?,?,?,?,?)""",
+                    (guild_id,group_id,player_id,iso(left),iso(joined)))
+        # Count durable, distinct verified cycles, not roster polls or names.
+        # Late historical evidence can establish an earlier distinct cycle.
+        episodes = cursor.execute("""SELECT departure_at,rejoined_at FROM tenure_rejoin_episodes
+            WHERE guild_id=? AND group_id=? AND player_id=? ORDER BY departure_at""",
+            (guild_id,group_id,player_id)).fetchall()
+        for index,(departure_stamp,rejoin_stamp) in enumerate(episodes):
+            left,joined=map(parse_timestamp,(departure_stamp,rejoin_stamp))
+            if left is None or joined is None or not REJOIN_POLICY_EFFECTIVE <= left < joined <= now:
+                continue
+            if (index > 0 or joined-left > REJOIN_GRACE_PERIOD) and (latest is None or joined > latest[0]):
+                latest=(joined,left)
         if latest:
             joined, left = latest
             previous = get_tenure_reset(cursor, guild_id, group_id, player_id)
@@ -383,7 +422,7 @@ def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
             """, (guild_id, group_id, player_id, iso(joined), iso(left)))
             if previous is None or joined > previous:
                 applied.append((player_id, joined))
-                log.info("Tenure gap reset player=%s departure=%s rejoin=%s gap_days=%.2f",
+                log.info("Verified tenure reset player=%s departure=%s rejoin=%s gap_days=%.2f",
                          player_id, iso(left), iso(joined), (joined-left).total_seconds()/86400)
         elif len(starts) > 1 and not any(kind == "left" for kind, _ in events):
             unresolved.append(player_id)
@@ -419,7 +458,7 @@ def set_manual_previous_tenure(cursor, guild_id, group_id, player_id, days):
 
 
 def cumulative_effective_join(cursor, guild_id, group_id, player_id, joined_at):
-    """Count only earned service since the last verified long-gap reset.
+    """Count only earned service since the last verified rejoin reset.
 
     A manually verified total is a floor, not extra service to double count
     on top of recorded WOM join/leave events.
