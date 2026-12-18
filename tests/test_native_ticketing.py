@@ -501,10 +501,11 @@ class LivePanelTests(unittest.IsolatedAsyncioTestCase):
                edit=AsyncMock())
         channel=NS(fetch_message=AsyncMock(return_value=msg),send=AsyncMock())
         guild.fetch_channel=AsyncMock(return_value=channel)
-        with patch.object(c,"panel_artwork",return_value=b"new-art"), patch.object(c,"verify_public_artwork",new=AsyncMock(side_effect=[ValueError("old pixels"),msg,msg])) as verify:
+        with patch.object(c,"panel_artwork",return_value=b"new-art"), patch.object(c,"verify_public_artwork",new=AsyncMock(side_effect=[c.ConfirmedArtworkMismatch("old pixels"),msg,msg,ValueError("CDN unavailable")])) as verify:
             self.assertEqual(await cog.refresh_bound_public_panels(guild,only="pvm-diary"),{"pvm-diary":"verified"})
             self.assertEqual(await cog.refresh_bound_public_panels(guild,only="pvm-diary"),{"pvm-diary":"unchanged"})
-        self.assertEqual(verify.await_count,3)
+            self.assertEqual(await cog.refresh_bound_public_panels(guild,only="pvm-diary"),{"pvm-diary":"artwork verification pending"})
+        self.assertEqual(verify.await_count,4)
         msg.edit.assert_awaited_once()
         self.assertNotIn("view",msg.edit.await_args.kwargs)
         self.assertEqual(msg.edit.await_args.kwargs["attachments"][0].filename,"pvm-diary.png")
