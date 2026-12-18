@@ -6,7 +6,7 @@ from pathlib import Path
 import time
 from aiohttp import web
 from aiohttp.test_utils import TestClient,TestServer
-from cp_cohort_pilot import attach_cohort,PATH,COUNCIL_PATH,COUNCIL_AUDIT_PATH,diagnose_evidence,primary_issue
+from cp_cohort_pilot import attach_cohort,PATH,COUNCIL_PATH,COUNCIL_AUDIT_PATH,diagnose_evidence,primary_issue,build_rows
 from dink_feed_registry import GROUP_ID
 import sqlite3
 from novus_roles import GUILD_ID, ROLE_IDS
@@ -150,4 +150,34 @@ class CohortPilotTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({(x["discord_id"],x["issue"]) for x in issues},
                 {(10,"primary_ambiguous"),(20,"primary_link_conflict"),(30,"primary_link_conflict"),
                  (40,"trial_start_unverified"),(50,"rank_missing_or_ambiguous"),(50,"primary_outside_roster")})
+            self.assertEqual(path.read_bytes(),before)
+
+    def test_cohort_aggregate_holds_do_not_leak_member_identity_or_change_response(self):
+        roles=lambda *names:[Obj(id=ROLE_IDS[name]) for name in names]
+        missing=123456789012345678
+        trial=234567890123456789
+        guild=Obj(id=GUILD_ID,chunked=True,members=[
+            Obj(id=missing,bot=False,roles=roles("verified","member","paladin")),
+            Obj(id=trial,bot=False,roles=roles("verified","trial member"))])
+        primary=[(missing,"PrivateMissing",99),(trial,"PrivateTrial",4)]
+        group={"id":GROUP_ID,"memberships":[{"player":{"id":4,"username":"Trial"}}]}
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"wom_multi.db"
+            with sqlite3.connect(path) as db:
+                db.executescript("CREATE TABLE guild_configs(guild_id,group_id); CREATE TABLE links(guild_id,discord_id,rsn,wom_id); CREATE TABLE alt_links(guild_id,discord_id,rsn,wom_id);")
+                db.execute("INSERT INTO guild_configs VALUES (?,?)",(GUILD_ID,GROUP_ID))
+                db.executemany("INSERT INTO links VALUES (?,?,?,?)",[(GUILD_ID,*row) for row in primary])
+            before=path.read_bytes()
+            with patch("cp_cohort_pilot.build_feed_snapshot",return_value={"accounts":[{"wom_id":4}]}), \
+                 patch("cp_trial_window_evidence.inspect_trial_window",return_value=({},"trial_start_unverified")), \
+                 self.assertLogs("cp_cohort_pilot",level="INFO") as logs:
+                rows,holds=build_rows(guild,group,primary,[],int(time.time()),Obj(),path)
+            self.assertEqual(holds,{"member":1,"trial":0})
+            self.assertEqual(rows,[{"discord_id":trial,"membership":"trial","rank":None,"completed_months":None,"effective_tenure_date":None}])
+            combined=" ".join(logs.output)
+            self.assertIn("'primary_outside_roster': 1",combined)
+            self.assertIn("'trial_start_unverified': 1",combined)
+            self.assertNotIn(str(missing),combined)
+            self.assertNotIn(str(trial),combined)
+            self.assertNotIn("Private",combined)
             self.assertEqual(path.read_bytes(),before)
