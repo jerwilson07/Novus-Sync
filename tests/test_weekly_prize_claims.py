@@ -335,7 +335,7 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             id = w.EVENTS_CHANNEL_ID
             guild = SimpleNamespace(id=w.GUILD)
             send = AsyncMock(return_value=SimpleNamespace(id=999))
-            fetch_message = AsyncMock(return_value=SimpleNamespace(author=SimpleNamespace(id=77),edit=AsyncMock()))
+            fetch_message = AsyncMock(return_value=SimpleNamespace(id=999,author=SimpleNamespace(id=77),edit=AsyncMock(),components=[],content="",embeds=[]))
             def permissions_for(self, member):
                 return SimpleNamespace(view_channel=True,send_messages=True,embed_links=True)
         general = FakeTextChannel()
@@ -389,9 +389,38 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(layout.children[0].content,role.mention)
             self.assertEqual(edited.await_args.kwargs['allowed_mentions'].to_dict(),{'parse':[]})
             self.assertEqual(layout.children[1].children[0].content,"## Weekly Winners #1")
-            self.assertEqual(layout.children[1].children[1].content,"First-place winners: claim your reward and select next week\'s activity below.")
+            deadline=w.selection_deadline(end)
+            self.assertEqual(layout.children[1].children[1].content,
+                             f"First-place winners: claim your reward and select next week's activity below.\n-# Selection deadline: <t:{int(deadline.timestamp())}:f>")
             buttons = [item.item for item in layout.walk_children() if isinstance(item,w.discord.ui.DynamicItem)]
             self.assertEqual([b.disabled for b in buttons],[False,True,True,False])
+
+            # Round trip through real Discord component models. Returned numeric
+            # component IDs/defaults must not trigger another edit.
+            message=general.fetch_message.return_value
+            from discord.components import _component_factory
+            payload=layout.to_components()
+            def assign_ids(component):
+                component["id"]=123
+                for child in component.get("components", []):
+                    assign_ids(child)
+            for component in payload:
+                assign_ids(component)
+            message.components=[_component_factory(c) for c in payload]
+            self.assertTrue(w.winner_message_matches(message,layout))
+            edited.reset_mock()
+            await restarted.announce_winners(guild,[boss,raid],end+dt.timedelta(hours=1,minutes=15))
+            edited.assert_not_awaited()
+
+            # Exact deadline: only the unselected activity button expires.
+            await restarted.announce_winners(guild,[boss,raid],deadline)
+            edited.assert_awaited_once()
+            expired=edited.await_args.kwargs["view"]
+            buttons=[item.item for item in expired.walk_children() if isinstance(item,w.discord.ui.DynamicItem)]
+            self.assertEqual([b.label for b in buttons],
+                             ["Selection Closed","Reward Claimed","Selection Confirmed","Claim Reward"])
+            self.assertEqual([b.disabled for b in buttons],[True,True,True,False])
+            self.assertEqual(general.send.await_count,1)
 
 
 class ActivityPaginationTests(unittest.IsolatedAsyncioTestCase):
