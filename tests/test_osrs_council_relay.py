@@ -1,8 +1,9 @@
 import datetime as dt
+import io
 import sqlite3
 import unittest
 from types import SimpleNamespace as NS
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import discord
 from cogs import osrs_news_relay as relay
@@ -259,7 +260,8 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_direct_cleanup_requires_public_attachment_copy(self):
         m=message(relay.NEWS,self.when,1)
-        m.attachments=[NS(filename="image.png",size=40)]
+        file=NS(fp=io.BytesIO(b"x"*40),close=Mock())
+        m.attachments=[NS(filename="image.png",size=40,to_file=AsyncMock(return_value=file))]
         f=self.feed(m,receiver_id=relay.TRANSCRIPT_RECEIVER)
         public=self.direct_public()
         await self.cog.enqueue_council_feed(f)
@@ -267,6 +269,80 @@ class CouncilRelayTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(relay.log,level="WARNING"):
             await self.cog.cleanup_transcript_receiver(f,public)
         m.delete.assert_not_called()
+
+    async def test_direct_media_failure_retries_without_reservation_or_partial_post(self):
+        m=message(relay.NEWS,self.when,1)
+        change=message(relay.CHANGE,self.when+dt.timedelta(seconds=1),2)
+        file=NS(fp=io.BytesIO(b"valid"),close=Mock())
+        first=NS(filename="first.png",size=5,to_file=AsyncMock(return_value=file))
+        second=NS(filename="second.png",size=4,to_file=AsyncMock(side_effect=OSError("unavailable")))
+        m.attachments=[first,second]
+        f=self.feed(m,change,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        public=self.direct_public()
+        self.cog.get_public_changelog_parent=AsyncMock(return_value=NS(id=9900))
+        self.cog.changelog_thread=AsyncMock(return_value=NS(id=9901))
+        self.cog.link_changelog=AsyncMock()
+        await self.cog.enqueue_council_feed(f)
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.deliver_direct_pending(f,public,self.now)
+        self.assertIsNone(self.cog.post_id(str(m.reference.message_id)))
+        self.assertIsNone(self.cog.post_id(str(change.reference.message_id)))
+        self.cog.send_source.assert_not_awaited()
+        self.cog.get_public_changelog_parent.assert_not_awaited()
+        m.delete.assert_not_awaited()
+        file.close.assert_called_once()
+        first_file=NS(fp=io.BytesIO(b"valid"),close=Mock())
+        second_file=NS(fp=io.BytesIO(b"good"),close=Mock())
+        first.to_file.return_value=first_file
+        second.to_file.side_effect=None
+        second.to_file.return_value=second_file
+        await self.cog.deliver_direct_pending(f,public,self.now)
+        self.assertEqual([call.args[1]["source"] for call in self.cog.send_source.await_args_list],
+                         [relay.NEWS,relay.CHANGE])
+        self.assertEqual(self.cog.send_source.await_args_list[0].kwargs["prepared_files"],
+                         [first_file,second_file])
+        self.assertEqual(first_file.fp.tell(),0)
+        self.assertEqual(second_file.fp.tell(),0)
+        first_file.close.assert_called_once()
+        second_file.close.assert_called_once()
+        self.assertEqual(self.queued(),[])
+
+    async def test_direct_changelog_waits_for_known_news_in_hold_window(self):
+        change=message(relay.CHANGE,self.when,1)
+        news=message(relay.NEWS,self.when+dt.timedelta(minutes=14),2)
+        f=self.feed(change,news,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        public=self.direct_public()
+        self.cog.get_public_changelog_parent=AsyncMock(return_value=NS(id=9900))
+        self.cog.changelog_thread=AsyncMock(return_value=NS(id=9901))
+        self.cog.link_changelog=AsyncMock()
+        await self.cog.enqueue_council_feed(f)
+        await self.cog.deliver_direct_pending(f,public,self.when+dt.timedelta(minutes=15))
+        self.cog.send_source.assert_not_awaited()
+        await self.cog.deliver_direct_pending(f,public,self.now)
+        self.assertEqual([call.args[1]["source"] for call in self.cog.send_source.await_args_list],
+                         [relay.NEWS,relay.CHANGE])
+
+    async def test_direct_media_size_mismatch_never_reserves(self):
+        m=message(relay.NEWS,self.when,1)
+        file=NS(fp=io.BytesIO(b"partial"),close=Mock())
+        m.attachments=[NS(filename="image.png",size=50,to_file=AsyncMock(return_value=file))]
+        f=self.feed(m,receiver_id=relay.TRANSCRIPT_RECEIVER)
+        public=self.direct_public()
+        await self.cog.enqueue_council_feed(f)
+        with self.assertLogs(relay.log,level="WARNING"):
+            await self.cog.deliver_direct_pending(f,public,self.now)
+        self.assertIsNone(self.cog.post_id(str(m.reference.message_id)))
+        self.cog.send_source.assert_not_awaited()
+        file.close.assert_called_once()
+
+    async def test_direct_media_uses_original_url_when_proxy_fails(self):
+        error=discord.NotFound(NS(status=404,reason="Not Found"),"missing")
+        file=NS(fp=io.BytesIO(b"good"),close=Mock())
+        attachment=NS(filename="image.png",size=4,to_file=AsyncMock(side_effect=[error,file]))
+        result=await self.cog.prepare_direct_attachments(NS(attachments=[attachment]))
+        self.assertEqual(result,[file])
+        self.assertEqual([call.kwargs["use_cached"] for call in attachment.to_file.await_args_list],[True,False])
+        self.assertEqual(file.fp.tell(),0)
 
     async def test_direct_changelog_cleanup_requires_correct_public_thread_button(self):
         from unittest.mock import Mock
