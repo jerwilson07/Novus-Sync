@@ -6617,7 +6617,7 @@ class TasksCog(commands.Cog):
                 embed.add_field(
                     name="Tenure Reset to 0 Days",
                     value=", ".join(f"`{name}`" for name in reset_names)
-                    + "\nFirst verified rejoin: 48-hour grace; subsequent rejoins reset regardless of gap.",
+                    + "\nTenure resets after a verified departure and fresh in-game rejoin; name changes preserve tenure.",
                     inline=False,
                 )
 
