@@ -20,6 +20,7 @@ from trial_policy import STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, 
 from novus_logging import check, STATUS_WARNING, STATUS_X, STATUS_PENDING
 from rpp_progress import RPP_CA
 from novus_progress import load_progress_emojis, style_progress, style_trial_kc
+from static_panel_rotation import rotate_edited_static_panel
 
 ET=ZoneInfo("America/New_York")
 logger=logging.getLogger("WOMBot")
@@ -332,6 +333,23 @@ async def refresh_trial_resource_panel(hub,bot_id):
         raise RuntimeError("Trial resource panel readback failed")
     logger.info("Trial resource panel updated and verified message=%s",confirmed.id)
     return "updated"
+
+
+async def rotate_trial_resources(hub, bot_id, now):
+    """Only the distinct static resource panel; never the linked vouch guide or report."""
+    if hub.id!=HUB or hub.guild.id!=GUILD:
+        raise ValueError("Unexpected trial resource channel")
+    async def candidates():
+        return [m async for m in hub.pins(limit=None)
+                if m.content.splitlines()[:1]==["## ✦ Novus | Trial Member Resources"]]
+    def matches(message):
+        return (message.author.id==bot_id and message.content==TRIAL_RESOURCE_PANEL
+                and not message.embeds and not message.components)
+    async def send():
+        return await hub.send(TRIAL_RESOURCE_PANEL,allowed_mentions=discord.AllowedMentions.none(),
+                              silent=True,suppress_embeds=True)
+    return await rotate_edited_static_panel("wom_multi.db","trial-member-resources",hub,
+                                            candidates=candidates,matches=matches,send=send,now=now)
 
 
 async def refresh_raid_trial_guide(hub,bot_id):
@@ -787,6 +805,13 @@ class TrialProgressCog(commands.Cog):
                 except (discord.HTTPException,RuntimeError):
                     # Resource-panel maintenance must not interrupt the scheduled report.
                     logger.exception("Trial resource panel refresh pending")
+            if os.getenv("NOVUS_DATA_DIR") and now.astimezone(ET).hour==15:
+                try:
+                    result=await rotate_trial_resources(hub,self.bot.user.id,now)
+                    if result not in ("checked","not_due"):
+                        logger.info("Trial resource static panel daily rotation result=%s",result)
+                except Exception:
+                    logger.exception("Trial resource static panel rotation withheld; report unaffected")
             if not getattr(self,"_raid_trial_guide_checked",False):
                 try:
                     await refresh_raid_trial_guide(hub,self.bot.user.id)
