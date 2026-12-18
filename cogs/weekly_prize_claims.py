@@ -318,13 +318,22 @@ def announcement_row(boss_id, raid_id):
         c.row_factory = sqlite3.Row
         return c.execute("SELECT rowid AS number, * FROM weekly_winner_announcements WHERE boss_id=? AND raid_id=?", (boss_id, raid_id)).fetchone()
 
-def winner_view(boss, raid, standings=None, number=None):
+def winner_view(boss, raid, standings=None, number=None, *, now=None):
+    now = dt.datetime.now(UTC) if now is None else now
+    selection_enabled = flag("WOM_WINNER_SELECTION_ENABLED")
+    deadline = selection_deadline(parse_time(boss["end_at"])) if selection_enabled else None
     card = public_winners_card(boss, raid, standings, number)
     view = discord.ui.LayoutView(timeout=None)
     view.add_item(discord.ui.TextDisplay(f"<@&{EVENTS_ROLE_ID}>"))
     container = discord.ui.Container(accent_colour=CHAMPAGNE)
     container.add_item(discord.ui.TextDisplay(f"## {card.title}"))
-    container.add_item(discord.ui.TextDisplay("First-place winners: claim your reward and select next week\'s activity below."))
+    intro = "First-place winners: claim your reward"
+    if selection_enabled:
+        intro += " and select next week's activity below."
+        intro += f"\n-# Selection deadline: <t:{int(deadline.timestamp())}:f>"
+    else:
+        intro += " below."
+    container.add_item(discord.ui.TextDisplay(intro))
     for row, field in zip((boss, raid), card.fields):
         container.add_item(discord.ui.Separator())
         container.add_item(discord.ui.TextDisplay(f"### {field.name}\n{field.value}"))
@@ -334,12 +343,14 @@ def winner_view(boss, raid, standings=None, number=None):
         if paid and selection_confirmed(selected):
             continue
         buttons = discord.ui.ActionRow()
-        if flag("WOM_WINNER_SELECTION_ENABLED"):
+        if selection_enabled:
             button = SelectButton(row["kind"], cid)
-            selection = selection_row(cid)
-            if selection_confirmed(selection):
+            if selection_confirmed(selected):
                 button.item.disabled = True
                 button.item.label = "Selection Confirmed"
+            elif now >= deadline:
+                button.item.disabled = True
+                button.item.label = "Selection Closed"
             buttons.add_item(button)
         button = ClaimButton(cid)
         if paid:
@@ -352,6 +363,44 @@ def winner_view(boss, raid, standings=None, number=None):
         container.add_item(buttons)
     view.add_item(container)
     return view
+
+
+def canonical_winner_components(components):
+    """Compare Discord's returned component tree with the intended layout.
+
+    Discord assigns numeric component IDs and may emit optional default fields
+    on readback. Do not ignore custom IDs, labels, contents, colors or state.
+    """
+    def normalize(component):
+        value = dict(component)
+        value.pop("id", None)
+        if "components" in value:
+            value["components"] = [normalize(child) for child in value["components"]]
+        if value.get("type") == 2:
+            value.setdefault("disabled", False)
+        elif value.get("type") == 14:
+            value.setdefault("divider", True)
+            value.setdefault("spacing", 1)
+        elif value.get("type") == 17:
+            value.setdefault("spoiler", False)
+        return value
+    return [normalize(component) for component in components]
+
+
+def winner_message_matches(message, view):
+    if getattr(message, "content", None) or getattr(message, "embeds", ()):
+        return False
+    actual = [component.to_dict() for component in getattr(message, "components", ())]
+    return canonical_winner_components(actual) == canonical_winner_components(view.to_components())
+
+
+async def edit_winner_announcement_if_changed(message, view):
+    if winner_message_matches(message, view):
+        return False
+    await message.edit(content=None, embeds=[], view=view, allowed_mentions=discord.AllowedMentions.none())
+    log.info("Weekly winner announcement updated message=%s", message.id)
+    return True
+
 
 def reserve_announcement(boss_id, raid_id):
     with sqlite3.connect(DB, timeout=15) as c:
@@ -840,7 +889,7 @@ class WeeklyPrizeClaims(commands.Cog):
                 continue
             fresh = reserve_announcement(pair["BOTW"],pair["ROTW"])
             record = announcement_row(pair["BOTW"],pair["ROTW"])
-            view = winner_view(boss, raid, standings, record["number"])
+            view = winner_view(boss, raid, standings, record["number"], now=now)
             try:
                 if fresh:
                     message = await channel.send(view=view,allowed_mentions=event_announcement_mentions(guild,channel)["allowed_mentions"])
@@ -850,7 +899,7 @@ class WeeklyPrizeClaims(commands.Cog):
                     message = await channel.fetch_message(record["message_id"])
                     if message.author.id != self.bot.user.id:
                         raise ValueError("Announcement ownership mismatch")
-                    await message.edit(content=None,embeds=[],view=view,allowed_mentions=discord.AllowedMentions.none())
+                    await edit_winner_announcement_if_changed(message, view)
                 else:
                     continue
                 for row in (boss,raid):
@@ -881,9 +930,8 @@ class WeeklyPrizeClaims(commands.Cog):
             message = await channel.fetch_message(record["message_id"])
             if message.author.id != self.bot.user.id:
                 raise ValueError("Announcement ownership mismatch")
-            await message.edit(content=None, embeds=[],
-                view=winner_view(boss, raid, standings, record["number"]),
-                allowed_mentions=discord.AllowedMentions.none())
+            await edit_winner_announcement_if_changed(
+                message, winner_view(boss, raid, standings, record["number"]))
         except Exception:
             log.exception("Weekly announcement refresh failed competition=%s; scan will retry", cid)
 
