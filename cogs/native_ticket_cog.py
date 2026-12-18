@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 import discord
 from novus_artwork import novus_icon_url
 from novus_brand_palette import CHAMPAGNE
+from weekly_claim_identity import claim_topic_matches
 from discord.ext import commands
 from discord import app_commands
 import aiohttp
@@ -2358,7 +2359,7 @@ class NativeTicketCog(commands.Cog):
         owner=await guild.fetch_member(owner_id)
         if (not isinstance(channel,discord.TextChannel) or channel.guild.id!=GUILD_ID
                 or channel.category_id!=TYPES["winnings"].category
-                or channel.topic!=f"NOVUS_WEEKLY_CLAIM:{competition_id}:{owner_id}"
+                or not claim_topic_matches(channel.topic,competition_id,owner_id)
                 or not channel.permissions_for(actor).view_channel
                 or not privacy_ok(channel,owner,"winnings")):
             raise ValueError("Reward claim identity or privacy unavailable")
@@ -2378,7 +2379,7 @@ class NativeTicketCog(commands.Cog):
         if record.kind=="winnings":
             if (not self.production or competition_id is None
                     or await asyncio.to_thread(self.store.winnings_competition,record.number)!=competition_id
-                    or channel.topic!=f"NOVUS_WEEKLY_CLAIM:{competition_id}:{record.owner_id}"):
+                    or not claim_topic_matches(channel.topic,competition_id,record.owner_id)):
                 raise ValueError("Competition archive identity mismatch")
         elif competition_id is not None:
             raise ValueError("Unexpected competition archive")
@@ -2403,7 +2404,7 @@ class NativeTicketCog(commands.Cog):
         fresh=await guild.fetch_channel(channel.id)
         if record.kind=="winnings":
             identity_ok=(fresh.guild.id==GUILD_ID and fresh.category_id==TYPES["winnings"].category
-                and fresh.topic==f"NOVUS_WEEKLY_CLAIM:{competition_id}:{record.owner_id}")
+                and claim_topic_matches(fresh.topic,competition_id,record.owner_id))
         else:
             identity_ok=parse_topic(fresh.topic,guild.id,fresh.category_id)==(record.kind,record.owner_id)
         if not identity_ok:

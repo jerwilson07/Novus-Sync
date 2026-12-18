@@ -27,18 +27,36 @@ class WinnerClaimsTests(unittest.TestCase):
                           {"embeds":[SimpleNamespace(title="Nex BOTW has started!",url="https://wiseoldman.net/competitions/123")]}):
             self.assertEqual(w.ended_notice_ids(SimpleNamespace(**(vars(message)|overrides)),now),{})
 
-    def test_reward_claim_opening_card_and_scoped_notifications(self):
-        row = dict(kind="ROTW",title="TFA~ ROTW",gain=57,competition_id=123)
-        card = w.reward_claim_card(row,"<@55>")
-        self.assertIn("<:pb1:1572259759548272752>",card.title)
-        self.assertIn("**TFA**",card.description)
-        self.assertIn("**57 KC gained**",card.description)
-        self.assertIn("Staff will coordinate reward delivery here.",card.description)
-        roles = {rid:SimpleNamespace(id=rid,mentionable=True) for rid in w.REWARD_PING_STAFF}
-        guild = SimpleNamespace(me=object(),get_role=roles.get)
-        blocked = min(roles)
-        channel = SimpleNamespace(permissions_for=lambda role: SimpleNamespace(view_channel=getattr(role,"id",None)!=blocked,mention_everyone=False))
-        self.assertEqual({r.id for r in w.reward_notification_roles(guild,channel)},set(roles)-{blocked})
+    def test_reward_claim_opening_card_and_topic_compatibility(self):
+        from weekly_claim_identity import claim_topic_matches, reward_claim_topic, legacy_claim_topic
+        for category in ("BOTW", "ROTW"):
+            row = dict(kind=category,title=f"TFA~ {category}",gain=57,competition_id=123,rsn="g1msalmon",discord_id=55)
+            card = w.reward_claim_card(row)
+            self.assertEqual(card.title, f"<:pb1:1572259759548272752> {category} | Reward Claim")
+            self.assertEqual(card.description, "**TFA**\n**Winner:** g1msalmon\n1st place · **57 KC gained**\n\n[View WOM Standings](https://wiseoldman.net/competitions/123)")
+            self.assertEqual(card.color.value, w.CHAMPAGNE)
+            self.assertNotIn("<@", card.description)
+            topic = reward_claim_topic(category, 123)
+            self.assertTrue(claim_topic_matches(topic, 123, 55))
+            self.assertFalse(claim_topic_matches(topic, 456, 55))
+            self.assertTrue(claim_topic_matches(legacy_claim_topic(123, 55), 123, 55))
+            self.assertFalse(claim_topic_matches(legacy_claim_topic(123, 56), 123, 55))
+            button = SimpleNamespace(custom_id="novus:weeklypayout:123", label="Confirm Reward Delivery",
+                                     style=w.discord.ButtonStyle.success, disabled=False)
+            message = SimpleNamespace(author=SimpleNamespace(id=77), webhook_id=None, attachments=[],
+                                      embeds=[w.legacy_reward_claim_card(row,"<@55>")],
+                                      content=" ".join(f"<@&{rid}>" for rid in w.REWARD_PING_STAFF),
+                                      components=[SimpleNamespace(children=[button])])
+            self.assertTrue(w.reward_opening_matches(message,row,77))
+            self.assertFalse(w.reward_opening_matches(message,row,78))
+            message.content = "Staff conversation"
+            self.assertFalse(w.reward_opening_matches(message,row,77))
+            message.content = ""
+            message.embeds = [card]
+            button.label = "Confirm Delivery"
+            self.assertTrue(w.reward_opening_matches(message,row,77))
+            button.custom_id = "novus:weeklypayout:456"
+            self.assertFalse(w.reward_opening_matches(message,row,77))
 
     def test_weekly_announcement_branding(self):
         start = w.parse_time("2026-12-14T15:00:00Z")
@@ -457,6 +475,63 @@ class ActivityPaginationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PayoutArchiveRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_layout_migrates_unpaid_claim_once_without_payment(self):
+        class FakeChannel:
+            id = 42
+            category_id = w.CATEGORY
+            topic = w.legacy_claim_topic(123, 55)
+
+            async def history(self, **kwargs):
+                yield message
+
+            async def edit(self, **kwargs):
+                self.topic = kwargs["topic"]
+
+        channel = FakeChannel()
+        guild = SimpleNamespace(id=w.GUILD, fetch_channel=AsyncMock(return_value=channel),
+                                fetch_member=AsyncMock(return_value=SimpleNamespace(id=55)))
+        channel.guild = guild
+        channel.fetch_message = AsyncMock()
+        bot = SimpleNamespace(user=SimpleNamespace(id=77))
+        cog = w.WeeklyPrizeClaims(bot)
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                w, "DB", os.path.join(directory, "test.db")), patch.object(
+                w.discord, "TextChannel", FakeChannel), patch.object(w,"private_ticket",return_value=True):
+            w.initialize()
+            now = dt.datetime.now(w.UTC)
+            w.save_observation(123, "BOTW", "Nex BOTW", now, (10, 7, "player7"), 55, now)
+            with w.sqlite3.connect(w.DB) as db:
+                db.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=42 WHERE competition_id=123")
+            row = w.claim_row(123)
+            button = SimpleNamespace(custom_id="novus:weeklypayout:123",label="Confirm Reward Delivery",
+                                     style=w.discord.ButtonStyle.success,disabled=False)
+            message = SimpleNamespace(id=99,author=bot.user,webhook_id=None,attachments=[],
+                                      embeds=[w.legacy_reward_claim_card(row,"<@55>")],
+                                      content=" ".join(f"<@&{rid}>" for rid in w.REWARD_PING_STAFF),
+                                      components=[SimpleNamespace(children=[button])])
+            async def edit_message(**kwargs):
+                message.content = kwargs["content"] or ""
+                message.embeds = [kwargs["embed"]]
+                button.label = kwargs["view"].children[0].item.label
+            message.edit = AsyncMock(side_effect=edit_message)
+            channel.fetch_message.return_value = message
+
+            await cog.refresh_open_reward_claims(guild)
+            self.assertEqual(channel.topic,w.reward_claim_topic("BOTW",123))
+            self.assertEqual(message.content,"")
+            self.assertEqual(button.label,"Confirm Delivery")
+            self.assertIsNone(w.payout_row(123))
+            self.assertEqual(w.claim_row(123)["ticket_id"],42)
+            self.assertEqual(w.claim_row(123)["ticket_state"],"created")
+            await cog.refresh_open_reward_claims(guild)
+            message.edit.assert_awaited_once()
+            # Paid-but-not-archived tickets stay untouched even with legacy topics.
+            channel.topic = w.legacy_claim_topic(123,55)
+            with w.sqlite3.connect(w.DB) as db:
+                db.execute("INSERT INTO weekly_payouts VALUES (?,?,?)",(123,56,now.isoformat()))
+            await cog.refresh_open_reward_claims(guild)
+            message.edit.assert_awaited_once()
+
     async def test_payout_authorization_receipt_and_archive_retry(self):
         # Simulate the archive adapter failing before a verified closure.
         # Recording payment must remain idempotent and the receipt must be reused.
