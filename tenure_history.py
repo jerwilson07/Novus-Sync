@@ -15,7 +15,7 @@ UTC = datetime.timezone.utc
 NOVUS_GUILD_ID = 1532817291048124466
 EASTERN = ZoneInfo("America/New_York")
 TENURE_GRACE_PERIOD = datetime.timedelta(days=10)  # historical policy only
-REJOIN_GRACE_PERIOD = datetime.timedelta(days=2)
+REJOIN_GRACE_PERIOD = datetime.timedelta(days=2)  # CP grace only; never applied to tenure
 REJOIN_POLICY_EFFECTIVE = datetime.datetime(2026, 12, 18, tzinfo=EASTERN).astimezone(UTC)
 TENURE_POLICY_EFFECTIVE = datetime.datetime(2026, 11, 16, tzinfo=EASTERN).astimezone(UTC)
 # Council-confirmed prolonged absences predating the general policy cutoff.
@@ -334,9 +334,9 @@ def get_tenure_reset(cursor, guild_id, group_id, player_id):
 def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
     """Preserve historical rules; apply the new policy from December 18 ET.
 
-    Verified new departures are counted once per stable WOM ID. The first
-    confirmed rejoin within 48 hours preserves earned service; later rejoins
-    reset regardless of gap. A roster omission, name change, or WOM-only
+    Verified new departures are counted once per stable WOM ID. Every
+    confirmed rejoin resets tenure regardless of gap. The 48-hour first-rejoin
+    CP grace is independent. A roster omission, name change, or WOM-only
     re-add is not proof. Never reclassify pre-policy absences.
     """
     if guild_id != NOVUS_GUILD_ID or not isinstance(group_id, int):
@@ -425,11 +425,11 @@ def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
         episodes = cursor.execute("""SELECT departure_at,rejoined_at FROM tenure_rejoin_episodes
             WHERE guild_id=? AND group_id=? AND player_id=? ORDER BY departure_at""",
             (guild_id,group_id,player_id)).fetchall()
-        for index,(departure_stamp,rejoin_stamp) in enumerate(episodes):
+        for departure_stamp,rejoin_stamp in episodes:
             left,joined=map(parse_timestamp,(departure_stamp,rejoin_stamp))
             if left is None or joined is None or not REJOIN_POLICY_EFFECTIVE <= left < joined <= now:
                 continue
-            if (index > 0 or joined-left > REJOIN_GRACE_PERIOD) and (latest is None or joined > latest[0]):
+            if latest is None or joined > latest[0]:
                 latest=(joined,left)
         if latest:
             joined, left = latest

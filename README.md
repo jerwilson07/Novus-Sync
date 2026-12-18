@@ -71,7 +71,7 @@ Core Novus staff commands include:
 * `/autolink`: Match eligible Discord Member-role accounts to the Novus WOM group.
 * `/trials`: Review current in-game Trial Members and trial deadlines.
 
-Historical tenure runs automatically, without a staff command. For verified departures from December 18, 2026 (ET), the first genuine in-game rejoin within 48 hours preserves earned service; a longer first absence resets it. Every subsequent verified rejoin resets tenure regardless of duration. Only confirmed stable WOM identity, departure and fresh in-game join evidence qualify; name changes or roster omissions alone do not count. Earlier departures retain the prior rule and confirmed reset history. The bot
+Historical tenure runs automatically, without a staff command. For verified departures from December 18, 2026 (ET), every genuine in-game rejoin resets tenure immediately, regardless of absence duration. The first-rejoin 48-hour Clan Points grace is independent of tenure and is evaluated separately. Only confirmed stable WOM identity, departure and fresh in-game join evidence qualify; name changes or roster omissions alone do not count. Earlier departures retain the prior rule and confirmed reset history. The bot
 periodically imports WOM group join and leave activity in small, API-friendly
 batches and accumulates separate periods of confirmed Novus membership. Time
 spent outside Novus is not credited. The daily rank sync uses the recovered
