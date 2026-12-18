@@ -59,3 +59,21 @@ class MemberRejoinEvidenceTests(unittest.TestCase):
         self.group["memberCount"]=2
         self.assertEqual(self.scan(1)["captured"],0)
         self.assertEqual(self.receipts(),0)
+    def test_overlapping_verified_accounts_prove_member_wide_window(self):
+        self.c.execute("INSERT INTO alt_links VALUES (?,?,?,?)",(GUILD_ID,10,102,"Alt"))
+        self.scan()
+        self.episode(1,6,101)
+        self.episode(2,4,102)
+        self.assertEqual(self.scan(7),{"captured":1,"held":0})
+        row=self.c.execute("SELECT departed_at,rejoined_at FROM cp_member_rejoin_evidence").fetchone()
+        self.assertEqual(tuple(dt.datetime.fromisoformat(v) for v in row),
+            (self.start+dt.timedelta(hours=2),self.start+dt.timedelta(hours=4)))
+    def test_alt_only_departure_does_not_consume_grace_when_main_stays(self):
+        self.c.execute("INSERT INTO alt_links VALUES (?,?,?,?)",(GUILD_ID,10,102,"Alt"))
+        self.scan()
+        self.episode(1,2,102)
+        self.c.execute("INSERT INTO tenure_observed VALUES (?,?,?,?,?,?)",(
+            GUILD_ID,GROUP_ID,101,self.start.isoformat(),
+            (self.start+dt.timedelta(hours=4)).isoformat(),None))
+        self.assertEqual(self.scan(4),{"captured":0,"held":0})
+        self.assertEqual(self.receipts(),0)
