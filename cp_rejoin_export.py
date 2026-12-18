@@ -31,11 +31,15 @@ def read_document(path,nonce,now):
             ORDER BY e.discord_id,e.departed_at LIMIT ?""",(MAX_ROWS+1,)).fetchall()
         if len(rows)>MAX_ROWS:
             raise ValueError("Rejoin evidence exceeds bounded response; staff reconciliation required")
-        holds=db.execute("SELECT COUNT(*) FROM cp_rejoin_evidence_holds").fetchone()[0]
+        hold_reasons={reason:count for reason,count in db.execute(
+            "SELECT reason,COUNT(*) FROM cp_rejoin_evidence_holds GROUP BY reason")}
+        holds=sum(hold_reasons.values())
+        bindings=db.execute("SELECT COUNT(*) FROM cp_rejoin_owner_binding").fetchone()[0]
     fields=("discord_id","wom_id","departed_at","rejoined_at","evidence_ref")
-    return {"schema_version":1,"guild_id":GUILD_ID,"group_id":GROUP_ID,"nonce":nonce,
+    return {"schema_version":2,"guild_id":GUILD_ID,"group_id":GROUP_ID,"nonce":nonce,
             "generated_at":now,"captured_at":captured.isoformat(timespec="microseconds"),
-            "complete":True,"held_members":holds,"episodes":[dict(zip(fields,row)) for row in rows]}
+            "complete":True,"held_members":holds,"hold_reasons":hold_reasons,
+            "recorded_bindings":bindings,"episodes":[dict(zip(fields,row)) for row in rows]}
 
 def attach_rejoin_export(bot,app,env):
     if env.get("CP_REJOIN_EXPORT_ENABLED")!="true":
@@ -72,4 +76,5 @@ def attach_rejoin_export(bot,app,env):
         except Exception:
             return web.Response(status=503,headers=headers)
     app.router.add_get(PATH,serve,allow_head=False)
+    __import__("logging").getLogger(__name__).info("CP authenticated rejoin export registered")
     return True
