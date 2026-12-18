@@ -3,7 +3,7 @@ name: Novus Role Sync code checks
 on:
   pull_request:
   push:
-    branches: [main, feature/dink-feed, feature/ranking-system]
+    branches: [main, feature/dink-feed, feature/ranking-system, development/ranking-launch]
 
 jobs:
   python:
