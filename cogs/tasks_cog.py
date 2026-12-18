@@ -37,6 +37,12 @@ from tenure_history import (
 logger = logging.getLogger("WOMBot")
 
 
+def ranking_membership_mode(guild_id, environ=None):
+    """The legacy tenure-only writer must not compete with ranking membership."""
+    env = os.environ if environ is None else environ
+    return guild_id == NOVUS_GUILD_ID and env.get("CP_MEMBERSHIP_APPROVAL_ENABLED") == "true"
+
+
 # Informational report labels are plain text so Discord mobile does not
 # need its local user cache to resolve a mention. IDs remain internal.
 def report_member_label(guild, member_id):
@@ -2539,6 +2545,7 @@ class TasksCog(commands.Cog):
         upcoming = []
         missing_join_dates = []
         active_accounts = 0
+        ranking_mode = ranking_membership_mode(guild.id)
 
         for discord_id in discord_ids:
             member = guild.get_member(
@@ -2594,6 +2601,11 @@ class TasksCog(commands.Cog):
                             **account,
                         }
                     )
+                    continue
+
+                # A tenure date alone is not an authorized rank in ranking mode.
+                # CA evidence and missing-join diagnostics above remain available.
+                if ranking_mode:
                     continue
 
                 # Staff/special WOM ranks still contribute to Discord tenure,
@@ -3469,7 +3481,14 @@ class TasksCog(commands.Cog):
                     ]
             )
 
-        if expected_rank is not None:
+        ranking_mode = ranking_membership_mode(guild.id)
+        if ranking_mode:
+            # Keep the verified basis and tenure history, but never translate a
+            # tenure-only milestone into a Discord rank change or recommendation.
+            expected_rank = None
+            expected_role = None
+            tenure_status = "ranking_policy_pending"
+        elif expected_rank is not None:
             if expected_role is None:
                 tenure_status = "not_mapped"
             else:
@@ -3573,7 +3592,7 @@ class TasksCog(commands.Cog):
 
         wom_tenure_mismatches = []
 
-        for account in account_tenures:
+        for account in (() if ranking_mode else account_tenures):
             wom_role = account.get(
                 "wom_role"
             )
@@ -4566,6 +4585,7 @@ class TasksCog(commands.Cog):
             "retained_rank": "Existing tenure rank retained. Historical Novus service may be missing from WOM records; no demotion was made.",
             "missing_join_date": "WOM join date is missing. No tenure change was made.",
             "not_mapped": "Expected tenure rank is not mapped to a Discord role. No tenure change was made.",
+            "ranking_policy_pending": "Rank changes require verified ranking-system eligibility. Tenure history retained.",
         }
 
         if tenure_status in tenure_messages:

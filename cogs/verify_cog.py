@@ -19,7 +19,7 @@ from trial_policy import pathway_guidance, TRIAL_HUB_URL
 from rsn_spelling import remember as remember_rsn_spelling
 from cogs.tasks_cog import (
     NOVUS_GUILD_ID, NOVUS_COMMAND_ROLE_IDS,
-    NOVUS_MOD_CHAT_CHANNEL_ID,
+    NOVUS_MOD_CHAT_CHANNEL_ID, ranking_membership_mode,
 )
 
 logger = logging.getLogger("WOMBot")
@@ -692,8 +692,7 @@ class VerifyCog(commands.Cog):
             raise ValueError("You cannot approve a bot.")
         full = unique_role(guild, "Member")
         # Separate launch switch; legacy approvals remain unchanged until activation.
-        import os
-        ranking_enabled = os.getenv("CP_MEMBERSHIP_APPROVAL_ENABLED") == "true"
+        ranking_enabled = ranking_membership_mode(guild.id)
         entry_rank = unique_role(guild, "Duellist" if ranking_enabled else "Squire")
         trial = unique_role(guild, "Trial Member")
         verified = unique_role(guild, "Verified")
@@ -704,9 +703,15 @@ class VerifyCog(commands.Cog):
             member = await guild.fetch_member(member.id)
             if verified not in member.roles:
                 raise ValueError("This applicant must complete /rsn first.")
+            if ranking_enabled and (member.bot or member.id == actor.id):
+                raise ValueError("Independent staff approval of a human applicant is required.")
+            original_role_ids = {r.id for r in member.roles}
             already = full in member.roles
             was_trial = trial in member.roles
             graduation_episode=None
+            projection=None
+            if ranking_enabled and pathway_verified is True and not was_trial:
+                raise ValueError("Trial membership changed during review; refresh the application.")
             if was_trial:
                 try:
                     with sqlite3.connect("wom_multi.db",timeout=15) as conn:
@@ -742,6 +747,27 @@ class VerifyCog(commands.Cog):
             if ranking_enabled:
                 if authorize_transition is None:
                     raise ValueError("Verified application ticket approval required.")
+                # CP projection and pathway checks may involve network waits.
+                # Re-read staff authorization and the complete role set before
+                # replacing roles; never overwrite a concurrently changed role set.
+                fresh_actor, fresh_member = await asyncio.gather(
+                    guild.fetch_member(actor.id), guild.fetch_member(member.id))
+                if (not ranking_membership_mode(guild.id) or fresh_actor.bot
+                        or not any(r.id in staff_ids for r in fresh_actor.roles)
+                        or fresh_actor.id == fresh_member.id):
+                    raise ValueError("Staff approval authorization changed; refresh the application.")
+                if fresh_member.bot or {r.id for r in fresh_member.roles} != original_role_ids:
+                    raise ValueError("Applicant roles changed during approval; refresh the application.")
+                if was_trial:
+                    from trial_cp_notice import valid_projection
+                    with sqlite3.connect("wom_multi.db",timeout=15) as conn:
+                        episodes=conn.execute("SELECT episode_id FROM trial_analytics_episodes WHERE guild_id=? AND discord_id=? AND ended_at IS NULL",(guild.id,member.id)).fetchall()
+                    now=int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+                    if episodes != [(graduation_episode,)] or not valid_projection(
+                            projection,discord_id=member.id,episode_id=graduation_episode,now=now):
+                        raise ValueError("Trial episode or CP verification changed; refresh the application.")
+                member = fresh_member
+                actor = fresh_actor
                 # One Discord role edit avoids an intermediate mixed Member/Trial
                 # state that would invalidate the CP projection or close the episode.
                 target={r.id:r for r in member.roles if r.id!=guild.id and r not in remove}
