@@ -27,18 +27,36 @@ class WinnerClaimsTests(unittest.TestCase):
                           {"embeds":[SimpleNamespace(title="Nex BOTW has started!",url="https://wiseoldman.net/competitions/123")]}):
             self.assertEqual(w.ended_notice_ids(SimpleNamespace(**(vars(message)|overrides)),now),{})
 
-    def test_reward_claim_opening_card_and_scoped_notifications(self):
-        row = dict(kind="ROTW",title="TFA~ ROTW",gain=57,competition_id=123)
-        card = w.reward_claim_card(row,"<@55>")
-        self.assertIn("<:pb1:1572259759548272752>",card.title)
-        self.assertIn("**TFA**",card.description)
-        self.assertIn("**57 KC gained**",card.description)
-        self.assertIn("Staff will coordinate reward delivery here.",card.description)
-        roles = {rid:SimpleNamespace(id=rid,mentionable=True) for rid in w.REWARD_PING_STAFF}
-        guild = SimpleNamespace(me=object(),get_role=roles.get)
-        blocked = min(roles)
-        channel = SimpleNamespace(permissions_for=lambda role: SimpleNamespace(view_channel=getattr(role,"id",None)!=blocked,mention_everyone=False))
-        self.assertEqual({r.id for r in w.reward_notification_roles(guild,channel)},set(roles)-{blocked})
+    def test_reward_claim_opening_card_and_topic_compatibility(self):
+        from weekly_claim_identity import claim_topic_matches, reward_claim_topic, legacy_claim_topic
+        for category in ("BOTW", "ROTW"):
+            row = dict(kind=category,title=f"TFA~ {category}",gain=57,competition_id=123,rsn="g1msalmon",discord_id=55)
+            card = w.reward_claim_card(row)
+            self.assertEqual(card.title, f"<:pb1:1572259759548272752> {category} | Reward Claim")
+            self.assertEqual(card.description, "**TFA**\n**Winner:** g1msalmon\n1st place · **57 KC gained**\n\n[View WOM Standings](https://wiseoldman.net/competitions/123)")
+            self.assertEqual(card.color.value, w.CHAMPAGNE)
+            self.assertNotIn("<@", card.description)
+            topic = reward_claim_topic(category, 123)
+            self.assertTrue(claim_topic_matches(topic, 123, 55))
+            self.assertFalse(claim_topic_matches(topic, 456, 55))
+            self.assertTrue(claim_topic_matches(legacy_claim_topic(123, 55), 123, 55))
+            self.assertFalse(claim_topic_matches(legacy_claim_topic(123, 56), 123, 55))
+            button = SimpleNamespace(custom_id="novus:weeklypayout:123", label="Confirm Reward Delivery",
+                                     style=w.discord.ButtonStyle.success, disabled=False)
+            message = SimpleNamespace(author=SimpleNamespace(id=77), webhook_id=None, attachments=[],
+                                      embeds=[w.legacy_reward_claim_card(row,"<@55>")],
+                                      content=" ".join(f"<@&{rid}>" for rid in w.REWARD_PING_STAFF),
+                                      components=[SimpleNamespace(children=[button])])
+            self.assertTrue(w.reward_opening_matches(message,row,77))
+            self.assertFalse(w.reward_opening_matches(message,row,78))
+            message.content = "Staff conversation"
+            self.assertFalse(w.reward_opening_matches(message,row,77))
+            message.content = ""
+            message.embeds = [card]
+            button.label = "Confirm Delivery"
+            self.assertTrue(w.reward_opening_matches(message,row,77))
+            button.custom_id = "novus:weeklypayout:456"
+            self.assertFalse(w.reward_opening_matches(message,row,77))
 
     def test_weekly_announcement_branding(self):
         start = w.parse_time("2026-12-14T15:00:00Z")
