@@ -103,7 +103,7 @@ class TenureResetTests(unittest.TestCase):
         self.assertIsNone(self.reset(1))
         self.assertIsNone(self.reset(2))
 
-    def test_new_first_rejoin_48_hour_boundary(self):
+    def test_first_verified_rejoin_immediately_resets_tenure_at_all_48_hour_boundaries(self):
         self.assertEqual(REJOIN_GRACE_PERIOD,dt.timedelta(hours=48))
         left=REJOIN_POLICY_EFFECTIVE+dt.timedelta(hours=1)
         for pid,gap in enumerate((dt.timedelta(seconds=1),dt.timedelta(hours=48),
@@ -111,18 +111,30 @@ class TenureResetTests(unittest.TestCase):
             joined=left+gap
             self.events(pid,("joined",OLD),("left",left),("joined",joined))
             self.apply(member(pid,joined))
-            self.assertEqual(self.reset(pid),joined if gap>REJOIN_GRACE_PERIOD else None)
+            self.assertEqual(self.reset(pid),joined)
+            self.assertEqual(cumulative_effective_join(self.c,G,GROUP,pid,joined)[1],ZERO)
+            self.assertEqual(self.apply(member(pid,joined))[0],[])
             self.assertEqual(self.c.execute("SELECT COUNT(*) FROM tenure_rejoin_episodes WHERE player_id=?",(pid,)).fetchone()[0],1)
+
+    def test_previously_recorded_first_grace_episode_is_reconciled_idempotently(self):
+        left=REJOIN_POLICY_EFFECTIVE+dt.timedelta(hours=1)
+        joined=left+dt.timedelta(minutes=5)
+        self.c.execute("INSERT INTO tenure_rejoin_episodes VALUES (?,?,?,?,?)",
+                       (G,GROUP,1,left.isoformat(),joined.isoformat()))
+        self.assertEqual(self.apply(member(1,joined))[0],[(1,joined)])
+        self.assertEqual(self.reset(1),joined)
+        self.assertEqual(self.apply(member(1,joined))[0],[])
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM tenure_rejoin_episodes").fetchone()[0],1)
 
     def test_second_verified_rejoin_resets_even_within_minutes_and_replays(self):
         first_left=REJOIN_POLICY_EFFECTIVE+dt.timedelta(hours=1)
         first=first_left+dt.timedelta(hours=2)
         self.events(1,("joined",OLD),("left",first_left),("joined",first))
-        self.apply(member(1,first))
-        self.assertIsNone(self.reset(1))
+        self.assertEqual(self.apply(member(1,first))[0],[(1,first)])
+        self.assertEqual(self.reset(1),first)
         record_roster(self.c,G,GROUP,[member(1,first)],now=first+dt.timedelta(minutes=5))
-        self.apply(member(1,first,"Renamed"))
-        self.assertIsNone(self.reset(1))
+        self.assertEqual(self.apply(member(1,first,"Renamed"))[0],[])
+        self.assertEqual(self.reset(1),first)
         second_left=first+dt.timedelta(hours=6)
         second=second_left+dt.timedelta(minutes=5)
         self.events(1,("left",second_left),("joined",second))
@@ -132,7 +144,7 @@ class TenureResetTests(unittest.TestCase):
         self.assertEqual(self.apply(member(1,second))[0],[])
         self.assertEqual(self.c.execute("SELECT COUNT(*) FROM tenure_rejoin_episodes WHERE player_id=1").fetchone()[0],2)
 
-    def test_name_change_wom_only_readd_and_duplicate_do_not_consume_grace(self):
+    def test_name_change_wom_only_readd_and_duplicate_do_not_reset_or_create_episodes(self):
         left=REJOIN_POLICY_EFFECTIVE+dt.timedelta(hours=1)
         self.events(1,("joined",OLD),("left",left),("joined",left+dt.timedelta(minutes=5)))
         self.apply(member(1,OLD,"Renamed"))
@@ -142,10 +154,10 @@ class TenureResetTests(unittest.TestCase):
         self.events(1,("left",genuine_left),("joined",joined))
         self.apply(member(1,joined))
         self.apply(member(1,joined))
-        self.assertIsNone(self.reset(1))
+        self.assertEqual(self.reset(1),joined)
         self.assertEqual(self.c.execute("SELECT COUNT(*) FROM tenure_rejoin_episodes").fetchone()[0],1)
 
-    def test_prior_policy_departure_does_not_consume_new_grace(self):
+    def test_prior_policy_departure_does_not_create_new_policy_episode(self):
         previous_left=REJOIN_POLICY_EFFECTIVE-dt.timedelta(days=5)
         previous=previous_left+dt.timedelta(days=3)
         self.events(1,("joined",OLD),("left",previous_left),("joined",previous))
@@ -155,7 +167,7 @@ class TenureResetTests(unittest.TestCase):
         joined=left+dt.timedelta(hours=5)
         self.events(1,("left",left),("joined",joined))
         self.apply(member(1,joined))
-        self.assertIsNone(self.reset(1))
+        self.assertEqual(self.reset(1),joined)
         self.assertEqual(self.c.execute("SELECT COUNT(*) FROM tenure_rejoin_episodes").fetchone()[0],1)
 
     def test_same_day_delayed_wom_events_do_not_reset(self):
