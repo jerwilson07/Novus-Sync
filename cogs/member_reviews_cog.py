@@ -1397,6 +1397,34 @@ def matches_report_transcript(message,bot_id,embed,url):
                     for row in message.components for child in row.children))
 
 
+async def recorded_report_link_valid(thread,message_id,bot_id,embed,url):
+    """A missing message is repairable; changed or inaccessible content is not."""
+    try:
+        message=await thread.fetch_message(message_id)
+    except discord.NotFound as exc:
+        # Discord error 10008 is Unknown Message, not a missing channel.
+        if exc.code!=10008:
+            raise
+        return False
+    if not matches_report_transcript(message,bot_id,embed,url):
+        raise ValueError("Recorded conduct transcript link changed; staff review required")
+    return True
+
+
+async def find_verified_report_links(thread,bot_id,embed,url):
+    """Refuse duplicates and conflicting cards pointing to the same receipt."""
+    existing=[]
+    async for message in thread.history(limit=None):
+        if matches_report_transcript(message,bot_id,embed,url):
+            existing.append(message)
+        elif any(card.title==embed.title and card.description==embed.description
+                 for card in message.embeds):
+            raise ValueError("Conflicting conduct transcript link requires review")
+    if len(existing)>1:
+        raise ValueError("Duplicate report transcript links require review")
+    return existing
+
+
 def redundant_conduct_notes(messages,subject,bot_id):
     """Only attachment-free bot notes that repeat an already recorded status or template prompt."""
     statuses=set()
@@ -2258,14 +2286,42 @@ class MemberReviews(commands.Cog):
             except Exception as exc:
                 log.warning("Conduct historical report association blocked reason=%s",type(exc).__name__)
         routes=await asyncio.to_thread(tickets.store.report_conduct_routes,number)
+        # Recheck recorded native links on startup and once per day, not every
+        # two-minute retry. An explicit ticket reconciliation checks immediately.
+        checks=getattr(self,"_report_link_checks",None)
+        if checks is None:
+            checks=self._report_link_checks={}
         for n,member_id in routes:
             key=f"conduct_report_transcript_v1:{n}:{member_id}"
-            if self.store.legacy_status(key):
+            marker=self.store.legacy_status(key)
+            clock=asyncio.get_running_loop().time
+            if marker and number is None and key in checks and clock()-checks[key]<86400:
                 continue
             try:
                 record=await asyncio.to_thread(tickets.store.get,n)
                 if not record or record.kind!="report" or record.state!="deleted" or not record.transcript_id:
                     raise ValueError("Archived report identity changed")
+                archive=await tickets.private_archive_channel(guild)
+                receipt=await archive.fetch_message(record.transcript_id)
+                url=f"{tickets.viewer_origin}/tickets/{n}"
+                if receipt.author.id!=guild.me.id or not any(getattr(c,"url",None)==url and getattr(c,"label",None)=="View Transcript" for row in receipt.components for c in row.children):
+                    raise ValueError("Verified receipt link unavailable")
+                embed=report_transcript_card(n,receipt.jump_url)
+                thread_id=await asyncio.to_thread(self.store.member_thread,member_id)
+                thread=None
+                if thread_id:
+                    thread=await guild.fetch_channel(thread_id)
+                    if not await safe_archive_rename(chat,thread.id,thread.name):
+                        raise ValueError("Private conduct destination unavailable")
+                if marker:
+                    if thread is None or not str(marker).isdecimal():
+                        raise ValueError("Recorded report route requires review")
+                    if await recorded_report_link_valid(thread,int(marker),guild.me.id,embed,url):
+                        checks[key]=clock()
+                        log.info("Conduct report transcript marker verified ticket=%s thread=%s link=%s",n,thread.id,marker)
+                        continue
+                    # Only an explicitly missing message is repaired; an edited
+                    # or inaccessible message is not replaced or duplicated.
                 data=await tickets.viewer_archive(n)
                 if data is None:
                     raise ValueError("Archived report digest unavailable")
@@ -2274,19 +2330,7 @@ class MemberReviews(commands.Cog):
                 if (transcript.manifest.get("kind")!="report" or transcript.manifest.get("owner_id")!=record.owner_id
                         or transcript.manifest.get("channel_id")!=record.channel_id):
                     raise ValueError("Archived report manifest mismatch")
-                archive=await tickets.private_archive_channel(guild)
-                receipt=await archive.fetch_message(record.transcript_id)
-                url=f"{tickets.viewer_origin}/tickets/{n}"
-                if receipt.author.id!=guild.me.id or not any(getattr(c,"url",None)==url and getattr(c,"label",None)=="View Transcript" for row in receipt.components for c in row.children):
-                    raise ValueError("Verified receipt link unavailable")
-                thread_id=await asyncio.to_thread(self.store.member_thread,member_id)
-                if thread_id:
-                    thread=await guild.fetch_channel(thread_id)
-                    if not await safe_archive_rename(chat,thread.id,thread.name):
-                        raise ValueError("Private conduct destination unavailable")
-                    if thread.archived or thread.locked:
-                        thread=await thread.edit(archived=False,locked=False)
-                else:
+                if thread is None:
                     try:
                         member=await guild.fetch_member(member_id)
                         if member.bot:
@@ -2301,15 +2345,15 @@ class MemberReviews(commands.Cog):
                             raise ValueError("Departed report subject name unavailable")
                         name=author["display_name"]
                     thread=await member_archive_thread(self.store,chat,member_id,name)
-                embed=report_transcript_card(n,receipt.jump_url)
-                existing=[m async for m in thread.history(limit=None) if matches_report_transcript(m,guild.me.id,embed,url)]
-                if len(existing)>1:
-                    raise ValueError("Duplicate report transcript links require review")
+                existing=await find_verified_report_links(thread,guild.me.id,embed,url)
+                if not existing and (thread.archived or thread.locked):
+                    thread=await thread.edit(archived=False,locked=False)
                 sent=existing[0] if existing else await thread.send(embed=embed,view=transcript_link_view(url),allowed_mentions=NONE)
                 verified=await thread.fetch_message(sent.id)
                 if not matches_report_transcript(verified,guild.me.id,embed,url):
                     raise ValueError("Conduct transcript link readback failed")
                 self.store.legacy_status(key,verified.id)
+                checks[key]=clock()
                 log.info("Conduct report transcript linked and verified ticket=%s thread=%s receipt=%s link=%s",n,thread.id,receipt.id,verified.id)
             except Exception as exc:
                 log.warning("Conduct report transcript link pending ticket=%s subject=%s reason=%s",n,member_id,type(exc).__name__)
