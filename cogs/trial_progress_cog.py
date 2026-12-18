@@ -3,6 +3,7 @@ import asyncio
 import datetime as dt
 import json
 import logging
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -16,7 +17,8 @@ from cogs.application_cog import GUILD,EXTRAS,RAIDS
 from cogs.trial_kc_eligibility_cog import episode,kc_qualification,HUB,rpp_benchmark_icon
 from cogs.vouches_cog import is_trial,get_vouches
 from trial_policy import STANDARD_RAID_KC, ALTERNATE_RAID_KC, REQUIRED_VOUCHES, PATHWAY_NAMES
-from novus_logging import check, STATUS_WARNING
+from novus_logging import check, STATUS_WARNING, STATUS_X, STATUS_PENDING
+from rpp_progress import RPP_CA
 from novus_progress import load_progress_emojis, style_progress, style_trial_kc
 
 ET=ZoneInfo("America/New_York")
@@ -28,16 +30,40 @@ OLD_REVIEW_LINK=f"[**Apply for Staff Review**]({LINK})"
 VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/1532817291048124466/1544747251983843349/1574465292791320678)"
 
 
-REPORT_COMMANDS="-# `/rpp` My progress • `/vouches` View vouches"
-IMMEDIATE_REFRESH_KEY="2026-12-15-requested-trial-progress-refresh-v5"
+REPORT_COMMANDS="-# `/rpp` Raid prep progress • `/vouches` View vouches"
+IMMEDIATE_REFRESH_KEY="2026-12-18-trial-report-clarity-v6"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
+
+
+def rpp_report_icon(kc, minimum, upper, ca_done=None, ca_total=None):
+    """A green check requires known KC and every required CA for that row."""
+    if type(kc) is not int or kc < 0:
+        return STATUS_PENDING
+    if ca_total is not None:
+        if type(ca_total) is not int or ca_total <= 0 or type(ca_done) is not int:
+            return STATUS_PENDING
+        if ca_done < ca_total:
+            return STATUS_X
+        if ca_done != ca_total:
+            return STATUS_PENDING
+    return rpp_benchmark_icon(kc, minimum, upper)
+
+
+def required_ca_counts():
+    counts={}
+    for _,_,boss in RPP_CA:
+        name=boss.removeprefix("The ")
+        if name=="Corrupted Hunllef":
+            name="Corrupted Gauntlet"
+        counts[name]=counts.get(name,0)+1
+    return counts
 
 
 def compact_rpp_report(content):
     """Keep each RPP boss row, omit redundant totals and apply the 5 KC CG rule."""
     lines=[]
     in_rpp=False
-    ca_counts={"Mad Angel":3,"Whisperer":1,"Corrupted Gauntlet":2,"Yama":2}
+    ca_counts=required_ca_counts()
     for line in content.split("\n"):
         if line.startswith("### "):
             in_rpp=line.strip()=="### Raid Prep Program"
@@ -55,11 +81,14 @@ def compact_rpp_report(content):
             icon,name,kc,low,high,ca_done,ca_total=match.groups()
             if name=="Corrupted Gauntlet" and low=="5" and high=="10":
                 high=None
-                icon=rpp_benchmark_icon(int(kc) if kc.isdigit() else None,5,5)
             target=low+("-"+high if high else "")
+            expected=ca_counts.get(name)
+            if expected is not None and (ca_total is None or int(ca_total)!=expected):
+                ca_done,ca_total="?",str(expected)
+            done=int(ca_done) if ca_done is not None and ca_done.isdigit() else None
+            total=int(ca_total) if ca_total is not None else None
             tail=f" • {ca_done}/{ca_total} CAs" if ca_done is not None else ""
-            if not tail and name in ca_counts:
-                tail=f" • ?/{ca_counts[name]} CAs"
+            icon=rpp_report_icon(int(kc) if kc.isdigit() else None,int(low),int(high or low),done,total)
             line=f"{icon} {name}: {kc}/{target}{tail}"
         lines.append(line)
     return "\n".join(lines)
@@ -105,7 +134,9 @@ def overflow_report(content, members, footer):
         discord.utils.escape_markdown(" ".join(m.display_name.split()) or str(m.id)))
         for m in members}
     def name_label(match):
-        return "**" + names.get(match.group(1), "Unresolved member (" + match.group(1) + ")") + "**"
+        member_id=match.group(1)
+        label=names.get(member_id,"Unresolved member")
+        return f"**[{label}](https://discord.com/users/{member_id})**"
     lines = strip_report_mention_row(content).splitlines()[1:]
     body = "\n".join(lines)
     body = re.sub(r"\*\*<@!?(\d+)>\*\*", name_label, body)
@@ -292,12 +323,12 @@ def deadline_text(deadline,now):
     if not deadline:
         return "▫️ Trial start/deadline unverified"
     days=(deadline.astimezone(ET).date()-now.astimezone(ET).date()).days
-    stamp=f"<t:{int(deadline.timestamp())}:D>"
+    local=deadline.astimezone(ET)
+    stamp=f"{local:%b} {local.day}"
     if deadline<=now:
-        return f"⚠️ Deadline passed • {stamp} • Awaiting staff review"
-    if days<=3:
-        return f"⚠️ {max(0,days)} days left • {stamp}"
-    return f"{days} days left • {stamp}"
+        return f"⚠️ Deadline passed · {stamp} · Awaiting staff review"
+    remaining=f"{max(0,days)} {'day' if days==1 else 'days'} remaining · {stamp}"
+    return f"⚠️ {remaining}" if days<=3 else remaining
 
 def fresh(payload,now):
     try:
@@ -432,11 +463,14 @@ class TrialProgressCog(commands.Cog):
                     ca=[t for t in progress["ca"] if t["boss"].casefold().removeprefix("the ")==boss["name"].casefold() or (boss["name"]=="Corrupted Gauntlet" and t["boss"]=="Corrupted Hunllef")]
                     kc=boss["kc"] if payload and fresh(payload,now) else None
                     limit=str(boss["minimum"]) if boss["minimum"]==boss["upper"] else f"{boss['minimum']}-{boss['upper']}"
-                    icon=rpp_benchmark_icon(kc,boss['minimum'],boss['upper'])
+                    expected=required_ca_counts().get(boss["name"])
+                    ca_known=bool(expected and len(ca)==expected and
+                                  all(t["status"] in ("complete","incomplete") for t in ca))
+                    ca_done=sum(t["status"]=="complete" for t in ca) if ca_known else None
+                    icon=rpp_report_icon(kc,boss["minimum"],boss["upper"],ca_done,expected)
                     line=f"{icon} {boss['name']}: {kc if kc is not None else '?'}/{limit} KC"
-                    if ca:
-                        ca_known=all(t["status"] in ("complete","incomplete") for t in ca)
-                        line+=f" • {sum(t['status']=='complete' for t in ca) if ca_known else '?'}/{len(ca)} CAs"
+                    if expected is not None:
+                        line+=f" • {ca_done if ca_done is not None else '?'}/{expected} CAs"
                     detail+="\n"+line
             review=rpp_review_text(progress,payload,now) if pathway=="rpp" else None
             eligibility=review or kc_eligibility_text(pathway,payload,now)
@@ -445,15 +479,15 @@ class TrialProgressCog(commands.Cog):
         else:
             detail="⚠️ Pathway pending staff confirmation"
         from trial_cp_notice import add_trial_cp_notice,notice_enabled,PENDING_STATES
-        if notice_enabled() and eid:
+        if os.environ.get("CP_MEMBERSHIP_APPROVAL_ENABLED")=="true" and notice_enabled():
             cp_card=discord.Embed()
-            state=await add_trial_cp_notice(cp_card,self.bot,guild,member,eid)
+            state=await add_trial_cp_notice(cp_card,self.bot,guild,member,eid,include_lifetime=False)
             if state in PENDING_STATES:
                 detail=detail.replace(REVIEW_LINK,"").replace(OLD_REVIEW_LINK,"").rstrip()
             if cp_card.fields:
                 # The hub is shared: publish trial progress only, never lifetime balances.
                 text=cp_card.fields[0].value.splitlines()[0]
-                detail+=f"\n**Clan Points:** {text}"
+                detail+=f"\n{text}"
         return pathway or "unknown",place_membership_links(f"**{member.mention}**\n{detail}\n-# {end}"),eid,current_ca
 
     async def revise_sirgrotesque(self,guild,tc,hub,now):
