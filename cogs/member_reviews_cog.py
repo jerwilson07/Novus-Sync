@@ -1972,7 +1972,16 @@ async def audit_legacy_cutover(store,chat):
     # Read-only Discord reconciliation; no messages, permissions or threads are changed.
     if not store.legacy_status("verified_complete") or not store.legacy_status("member_consolidation_v2"):
         return
-    forum=await chat.guild.fetch_channel(MEMBER_REVIEWS_ID)
+    try:
+        forum=await chat.guild.fetch_channel(MEMBER_REVIEWS_ID)
+    except discord.NotFound as exc:
+        # Discord's Unknown Channel is expected after staff retire the original forum.
+        # Do not mark this as a fresh PASS, erase migration markers, or touch records.
+        # Other failures (including missing access and unknown resources) still propagate.
+        if exc.code != 10003:
+            raise
+        log.info("Legacy cutover audit skipped: original forum no longer exists; prior migration markers retained (not a new verification)")
+        return
     if not isinstance(forum,discord.ForumChannel):
         raise ValueError("Legacy audit source is not a forum")
     sources={t.id:t for t in await chat.guild.active_threads() if t.parent_id==forum.id}
