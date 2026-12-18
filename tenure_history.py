@@ -20,6 +20,10 @@ REJOIN_POLICY_EFFECTIVE = datetime.datetime(2026, 12, 18, tzinfo=EASTERN).astime
 TENURE_POLICY_EFFECTIVE = datetime.datetime(2026, 11, 16, tzinfo=EASTERN).astimezone(UTC)
 # Council-confirmed prolonged absences predating the general policy cutoff.
 CONFIRMED_LONG_ABSENCE_RSNS = frozenset({"one wise nut", "wise nut", "norain", "jbr silk", "silky"})
+# Council-confirmed later NoRain rejoin, verified against the live WOM roster.
+NORAIN_REJOIN_ID = 2697773
+NORAIN_REJOIN_AT = datetime.datetime(2026, 12, 17, tzinfo=UTC)
+NORAIN_REJOIN_KEY = "confirmed-rejoin-20261217:2697773"
 
 
 def parse_timestamp(value):
@@ -316,8 +320,9 @@ def get_tenure_reset(cursor, guild_id, group_id, player_id):
     """, (guild_id, group_id, player_id)).fetchone()
     staff = cursor.execute("""SELECT reset_at FROM tenure_staff_exceptions
         WHERE guild_id=? AND group_id=? AND player_id=?
-        AND request_key LIKE 'confirmed-long-absence-20261130:%'""",
-        (guild_id, group_id, player_id)).fetchall()
+        AND (request_key LIKE 'confirmed-long-absence-20261130:%'
+             OR (request_key=? AND player_id=? AND group_id=25802))""",
+        (guild_id, group_id, player_id, NORAIN_REJOIN_KEY, NORAIN_REJOIN_ID)).fetchall()
     valid = [stamp for (value,) in staff if (stamp := parse_timestamp(value))]
     if row:
         reset, departure = map(parse_timestamp, row)
@@ -359,6 +364,21 @@ def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
                 (guild_id,group_id,key,player_id,iso(current)))
             if cursor.rowcount:
                 log.info("Council-confirmed long absence reset player=%s rejoin=%s",player_id,iso(current))
+        # A distinct, fixed receipt for the latest staff-confirmed rejoin.
+        # Never overwrite prior receipts, infer from a name, or move this receipt
+        # forward on later roster polls. This is tenure only, not CP evidence.
+        if group_id == 25802 and player_id == NORAIN_REJOIN_ID and current == NORAIN_REJOIN_AT:
+            previous = get_tenure_reset(cursor, guild_id, group_id, player_id)
+            cursor.execute("""INSERT OR IGNORE INTO tenure_staff_exceptions
+                (guild_id,group_id,request_key,player_id,reset_at) VALUES (?,?,?,?,?)""",
+                (guild_id,group_id,NORAIN_REJOIN_KEY,player_id,iso(current)))
+            if cursor.rowcount:
+                reset = get_tenure_reset(cursor,guild_id,group_id,player_id)
+                if reset == current:
+                    if previous is None or previous < current:
+                        applied.append((player_id,current))
+                    log.info("NoRain confirmed latest tenure reset player=%s rejoin=%s previous_service=0",
+                             player_id,iso(current))
         starts = {current}
         for (stamp,) in cursor.execute("""
             SELECT joined_at FROM tenure_observed
