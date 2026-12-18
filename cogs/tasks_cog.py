@@ -2186,6 +2186,18 @@ class TasksCog(commands.Cog):
             self.reconcile_silky_rejoin(cursor, guild, group_id, memberships)
         record_roster(cursor, guild.id, group_id, memberships)
         cursor.connection.commit()
+        if guild.id == NOVUS_GUILD_ID and group_id == 25802:
+            try:
+                from cp_rejoin_evidence import capture
+                # Ownership evidence is separate; a capture failure must not
+                # roll back or interfere with confirmed legacy tenure history.
+                summary=capture(cursor, guild, group_data)
+                cursor.connection.commit()
+                if summary["captured"] or summary["held"]:
+                    logger.info("CP rejoin evidence captured=%d held=%d",summary["captured"],summary["held"])
+            except Exception:
+                cursor.connection.rollback()
+                logger.exception("CP rejoin evidence withheld; will retry")
 
     async def reconcile_pending_rejoin_roles(self, cursor, guild, group_data):
         """Retry only verified post-policy reset owners after a fresh WOM read."""
