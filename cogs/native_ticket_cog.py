@@ -150,11 +150,17 @@ async def fetch_embedded_artwork(url,limit):
             return bytes(chunks)
 
 
+class ConfirmedArtworkMismatch(ValueError):
+    """A complete readback proved the artwork is absent or differs."""
+
+
 async def verify_public_artwork(channel,message_id,panel,original,matches,*,delays=(0,1,2,4,8)):
     # Discord hides inline attachments from message.attachments. Verify the
     # original via the embed's trusted CDN reference in that case.
     reason="unknown"
+    confirmed_mismatch=False
     for delay in delays:
+        confirmed_mismatch=False
         if delay:
             await asyncio.sleep(delay)
         message=await channel.fetch_message(message_id)
@@ -177,6 +183,7 @@ async def verify_public_artwork(channel,message_id,panel,original,matches,*,dela
                 url=embedded_artwork_cdn_url(message,channel.id,filename)
                 if not url:
                     reason="hidden attachment has no matching Discord CDN embed image reference"
+                    confirmed_mismatch=not image_urls
                     continue
                 received=await fetch_embedded_artwork(url,limit)
             else:
@@ -185,12 +192,17 @@ async def verify_public_artwork(channel,message_id,panel,original,matches,*,dela
         except (discord.HTTPException,aiohttp.ClientError,asyncio.TimeoutError,ValueError) as exc:
             reason=f"artwork read unavailable ({type(exc).__name__})"
             continue
-        if not 0<len(received)<=limit or not await asyncio.to_thread(same_artwork,original,received):
+        if not 0<len(received)<=limit:
+            reason="artwork readback size outside safe bounds"
+            continue
+        if not await asyncio.to_thread(same_artwork,original,received):
             reason=f"original pixels differ (uploaded={len(original)} received={len(received)})"
+            confirmed_mismatch=True
             continue
         logger.info("Native public artwork verified panel=%s message=%s bytes=%s exact=%s inline=%s",panel,message_id,len(received),digest(original)==digest(received),not message.attachments)
         return message
-    raise ValueError(f"{panel}: published original artwork failed verification: {reason}")
+    error=ConfirmedArtworkMismatch if confirmed_mismatch else ValueError
+    raise error(f"{panel}: published original artwork failed verification: {reason}")
 
 
 async def verify_plain_application(channel,message_id,matches):
@@ -1060,8 +1072,12 @@ class NativeTicketCog(commands.Cog):
                             continue
                         try:
                             await verify_public_artwork(channel,message_id,panel,artwork,matches,delays=(0,))
-                        except ValueError:
+                        except ConfirmedArtworkMismatch:
                             logger.info("Native bound artwork needs refresh panel=%s message=%s",panel,message_id)
+                        except ValueError:
+                            results[panel]="artwork verification pending"
+                            logger.warning("Native bound artwork readback uncertain; panel left untouched panel=%s message=%s",panel,message_id)
+                            continue
                         else:
                             results[panel]="unchanged"
                             continue
