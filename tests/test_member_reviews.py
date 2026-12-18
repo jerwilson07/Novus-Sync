@@ -322,3 +322,50 @@ class OrderedConductTests(unittest.IsolatedAsyncioTestCase):
             store.record(1,10,"Strike",20,100,200,split_evidence=True)
             self.assertEqual(store.legacy_status("conduct_split_pending:1"),"200")
             self.assertEqual(store.strikes(10),1)
+
+
+class RetiredLegacySourceAuditTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_original_forum_is_not_a_fresh_pass_or_write(self):
+        import discord
+        from types import SimpleNamespace as S
+        from unittest.mock import AsyncMock, Mock
+        from cogs.member_reviews_cog import audit_legacy_cutover, MEMBER_REVIEWS_ID
+        store=Mock()
+        store.legacy_status.side_effect=lambda key: {
+            "verified_complete":"8","member_consolidation_v2":"7:0"
+        }.get(key)
+        error=discord.NotFound(S(status=404,reason="Not Found"),{"code":10003,"message":"Unknown Channel"})
+        guild=S(fetch_channel=AsyncMock(side_effect=error),active_threads=AsyncMock())
+        with self.assertLogs("WOMBot",level="INFO") as captured:
+            await audit_legacy_cutover(store,S(guild=guild))
+        self.assertIn("original forum no longer exists",captured.output[0])
+        self.assertIn("not a new verification",captured.output[0])
+        guild.fetch_channel.assert_awaited_once_with(MEMBER_REVIEWS_ID)
+        guild.active_threads.assert_not_awaited()
+        self.assertEqual([call.args for call in store.legacy_status.call_args_list],
+                         [("verified_complete",),("member_consolidation_v2",)])
+        store.completed_migrations.assert_not_called()
+
+    async def test_incomplete_migration_and_unexpected_api_errors_fail_closed(self):
+        import discord
+        from types import SimpleNamespace as S
+        from unittest.mock import AsyncMock, Mock
+        from cogs.member_reviews_cog import audit_legacy_cutover
+        store=Mock()
+        store.legacy_status.side_effect=lambda key: None
+        guild=S(fetch_channel=AsyncMock(),active_threads=AsyncMock())
+        await audit_legacy_cutover(store,S(guild=guild))
+        guild.fetch_channel.assert_not_awaited()
+        store.legacy_status.side_effect=lambda key: "1"
+        for error in (
+            discord.Forbidden(S(status=403,reason="Forbidden"),{"code":50001,"message":"Missing Access"}),
+            discord.NotFound(S(status=404,reason="Not Found"),{"code":10008,"message":"Unknown Message"}),
+        ):
+            guild.fetch_channel.side_effect=error
+            with self.assertRaises(type(error)):
+                await audit_legacy_cutover(store,S(guild=guild))
+        guild.fetch_channel.side_effect=None
+        guild.fetch_channel.return_value=S(id=1)
+        with self.assertRaisesRegex(ValueError,"not a forum"):
+            await audit_legacy_cutover(store,S(guild=guild))
+        guild.active_threads.assert_not_awaited()
