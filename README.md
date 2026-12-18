@@ -5,7 +5,7 @@ The WOM Role Sync Discord Bot is a Python-based application that automatically s
 
 ## Features
 
-*   **Automatic Role Synchronization:** Syncs current Novus members daily using the WOM API. Historical clan activity is refreshed separately every two hours.
+*   **Automatic Role Synchronization:** Syncs current Novus members daily using the WOM API. Historical clan activity and verified rejoin resets are checked hourly.
 *   **Focused Discord Commands:** Operational membership, trial, verification and ticket commands.
 *   **Nickname Enforcement:** Option to enforce member nicknames to match their RuneScape Name (RSN).
 *   **DM Notifications:** Users can opt-in to receive direct messages when their roles are changed.
@@ -71,12 +71,11 @@ Core Novus staff commands include:
 * `/autolink`: Match eligible Discord Member-role accounts to the Novus WOM group.
 * `/trials`: Review current in-game Trial Members and trial deadlines.
 
-Historical tenure runs automatically, without a staff command. Across all dates, a verified clan departure followed by an in-game rejoin more than 10 days later resets tenure; shorter absences preserve earned service (not days outside the clan). Legacy named reset exceptions are audit-only. The bot
+Historical tenure runs automatically, without a staff command. For verified departures from December 18, 2026 (ET), the first genuine in-game rejoin within 48 hours preserves earned service; a longer first absence resets it. Every subsequent verified rejoin resets tenure regardless of duration. Only confirmed stable WOM identity, departure and fresh in-game join evidence qualify; name changes or roster omissions alone do not count. Earlier departures retain the prior rule and confirmed reset history. The bot
 periodically imports WOM group join and leave activity in small, API-friendly
 batches and accumulates separate periods of confirmed Novus membership. Time
 spent outside Novus is not credited. The daily rank sync uses the recovered
-tenure to grant due promotions while never automatically demoting existing
-tenure ranks.
+tenure to grant due promotions and adjusts tenure roles only after verified resets; the hourly history pass retries affected role changes.
 
 Historical coverage depends on the events WOM actually recorded. The bot
 preserves observed periods going forward even if older activity is incomplete.
