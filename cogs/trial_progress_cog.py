@@ -225,6 +225,28 @@ class ProgressPages(discord.ui.View):
         await interaction.response.edit_message(content=self.page_label(),embeds=self.pages[self.index],view=self)
 
 
+def report_payload_unchanged(message, content, cards, view):
+    """Skip only a proven identical public report; keep its message ID and pin."""
+    def components(value):
+        if isinstance(value, list):
+            return [components(item) for item in value]
+        if isinstance(value, dict):
+            # Discord assigns numeric component IDs on delivery.
+            return {key: components(item) for key, item in value.items() if key != "id"}
+        return value
+
+    try:
+        return (
+            message.content == content
+            and not message.attachments
+            and [embed.to_dict() for embed in message.embeds] == [embed.to_dict() for embed in cards]
+            and components([item.to_dict() for item in message.components])
+                == components(view.to_components() if view is not None else [])
+        )
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 class ProgressReportView(discord.ui.View):
     """Persistent entry point, scoped to the bot's current hub report."""
     def __init__(self):
@@ -941,7 +963,9 @@ class TrialProgressCog(commands.Cog):
                 pages=[[discord.Embed(description="No active trials.",color=CHAMPAGNE)]]
             cards=pages[0]
             view=ProgressReportView() if len(pages)>1 else None
-            if existing:
+            if existing and report_payload_unchanged(existing,content,cards,view):
+                msg=existing
+            elif existing:
                 msg=await existing.edit(content=content,embeds=cards,
                     attachments=[],view=view,allowed_mentions=allowed)
             else:
