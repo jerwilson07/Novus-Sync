@@ -94,11 +94,14 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
         return Obj(id=77,author=Obj(id=author),content=content,webhook_id=None,
                    attachments=[],embeds=[],components=[],pinned=True,edit=AsyncMock())
 
-    def hub(self,*messages):
+    def hub(self,*messages,pinned=()):
         async def history(**kwargs):
             for message in messages:
                 yield message
-        return Obj(id=HUB,guild=Obj(id=GUILD),history=history,fetch_message=AsyncMock())
+        async def pins(**kwargs):
+            for message in pinned:
+                yield message
+        return Obj(id=HUB,guild=Obj(id=GUILD),history=history,pins=pins,fetch_message=AsyncMock())
 
     async def test_only_exact_unique_bot_owned_panel_updated_in_place(self):
         original=self.panel()
@@ -132,6 +135,7 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
     async def test_duplicate_missing_or_current_resources_do_not_send(self):
         original=self.panel()
         second=self.panel()
+        second.id=78
         self.assertEqual(await refresh_trial_resource_panel(self.hub(original,second),55),"ambiguous")
         self.assertEqual(await refresh_trial_resource_panel(self.hub(),55),"not_found")
         current=self.panel(TRIAL_RESOURCE_PANEL,author=99)
@@ -170,3 +174,26 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
                 hub.fetch_message.return_value=msg
                 self.assertEqual(await refresh_raid_trial_guide(hub,55),result)
                 msg.edit.assert_not_awaited()
+
+    async def test_old_pinned_panel_outside_history_is_found(self):
+        original=self.panel()
+        confirmed=self.panel(TRIAL_RESOURCE_PANEL)
+        hub=self.hub(pinned=[original])
+        hub.fetch_message.side_effect=[original,confirmed]
+        self.assertEqual(await refresh_trial_resource_panel(hub,55),"updated")
+        original.edit.assert_awaited_once()
+
+    async def test_pinned_panel_deduplicates_history_and_holds_conflicting_title(self):
+        original=self.panel()
+        confirmed=self.panel(TRIAL_RESOURCE_PANEL)
+        hub=self.hub(original,pinned=[original])
+        hub.fetch_message.side_effect=[original,confirmed]
+        self.assertEqual(await refresh_trial_resource_panel(hub,55),"updated")
+        original.edit.assert_awaited_once()
+        original.edit.reset_mock()
+        other=self.panel("## ✦ Novus | Trial Member Resources\nStaff revision")
+        other.id=78
+        hub=self.hub(original,pinned=[original,other])
+        self.assertEqual(await refresh_trial_resource_panel(hub,55),"ambiguous")
+        original.edit.assert_not_awaited()
+        hub.fetch_message.assert_not_awaited()
