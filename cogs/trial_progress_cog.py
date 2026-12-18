@@ -30,7 +30,10 @@ OLD_REVIEW_LINK=f"[**Apply for Staff Review**]({LINK})"
 VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/1532817291048124466/1544747251983843349/1574465292791320678)"
 
 
-REPORT_COMMANDS="-# `/rpp` Raid prep progress • `/vouches` View vouches"
+OLD_REPORT_COMMANDS="-# `/rpp` Raid prep progress • `/vouches` View vouches"
+REPORT_COMMANDS="-# `/rpp` Raid prep progress • `/vouches` Staff review"
+OLD_TRIAL_RESOURCE_PANEL="## ✦ Novus | Trial Member Resources\n\n**Membership & Eligibility**\n• `!reqs` Full membership requirements.\n• `!trial` Trial pathways, requirements and proof guidelines.\n\n**Trial Membership Pathways**\n• **KC Progression (1 Month):** Meet full membership requirements.\n• **Raid Prep Program (1 Month):** Complete structured PvM objectives and mentorship.\n• **Raid Trial (2 Weeks):** Obtain three unique member vouches.\n\n**Progress & Commands**\n• `/rpp` Track your individual KC, Combat Achievements and remaining RPP objectives.\n• `/vouch` Used by full members to submit vouches for Raid Trial participants.\n\n**Progress Tracking**\nAutomated trial progress reports are posted every **Sunday and Thursday at 2 PM ET**. Keep your Wise Old Man and RuneProfile profiles updated.\n\n**Ready for Full Membership?**\n[Apply for Full Membership](https://discord.com/channels/1532817291048124466/1537889319220551753/1577123551306186765)\n\n-# Contact staff for guidance, mentorship or assistance with your trial."
+TRIAL_RESOURCE_PANEL="## ✦ Novus | Trial Member Resources\n\n**Membership & Eligibility**\n• `!reqs` Full membership requirements.\n• `!trial` Trial pathways, objectives and proof guidelines.\n\n**Trial Pathways**\n• **KC Progression (1 Month):** Meet full membership KC requirements.\n• **Raid Prep Program (1 Month):** Complete the required PvM KC and Combat Achievements.\n• **Raid Trial (2 Weeks):** Obtain three unique member vouches.\n\n**Commands**\n• `/rpp` View your personal Raid Prep progress.\n• `/vouch` Full members and staff can vouch for Raid Trial participants after raiding together.\n\n**Progress Tracking**\nThe pinned trial progress report is updated daily. New reports are posted every Sunday and Thursday at 2 PM ET.\n\nKeep Wise Old Man updated and enable RuneProfile. Open Combat Achievements and Collection Log in-game to sync your progress.\n\n**Ready for Full Membership?**\n[Apply for Full Membership](https://discord.com/channels/1532817291048124466/1537889319220551753/1577123551306186765)\n\n-# Contact staff for guidance, mentorship or an extension if needed."
 IMMEDIATE_REFRESH_KEY="2026-12-18-trial-report-known-unmet-v7"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
@@ -274,6 +277,51 @@ def report_footer(day):
     date=dt.date.fromisoformat(day)
     return f"-# Last updated: {date:%B} {date.day}, {date.year}"
 
+def normalized_resource_text(content):
+    # Ignore Discord's insignificant newline/spacing differences, but not words,
+    # headings, links, or the order of the original resource panel.
+    return " ".join(content.split())
+
+
+async def refresh_trial_resource_panel(hub,bot_id):
+    """Edit only the exact known resource panel, and only when authored by Novus."""
+    if hub.id!=HUB or hub.guild.id!=GUILD:
+        raise ValueError("Unexpected trial resource channel")
+    old=normalized_resource_text(OLD_TRIAL_RESOURCE_PANEL)
+    current=normalized_resource_text(TRIAL_RESOURCE_PANEL)
+    candidates=[m async for m in hub.history(limit=300)
+                if normalized_resource_text(m.content) in (old,current)]
+    if len(candidates)!=1:
+        logger.info("Trial resource panel not changed: %s exact matches",len(candidates))
+        return "not_found" if not candidates else "ambiguous"
+    message=candidates[0]
+    if normalized_resource_text(message.content)==current:
+        logger.info("Trial resource panel already current message=%s",message.id)
+        return "current"
+    if message.author.id!=bot_id or message.webhook_id or message.attachments or message.embeds or message.components:
+        logger.info("Trial resource panel requires manual edit message=%s",message.id)
+        return "manual"
+    # Re-fetch to avoid overwriting a concurrent staff change.
+    live=await hub.fetch_message(message.id)
+    if (live.author.id!=bot_id or live.webhook_id or normalized_resource_text(live.content)!=old
+            or live.attachments or live.embeds or live.components):
+        logger.info("Trial resource panel changed before edit message=%s",message.id)
+        return "changed"
+    was_pinned=live.pinned
+    await live.edit(content=TRIAL_RESOURCE_PANEL,allowed_mentions=discord.AllowedMentions.none())
+    confirmed=await hub.fetch_message(live.id)
+    if (confirmed.id!=live.id or confirmed.author.id!=bot_id or confirmed.content!=TRIAL_RESOURCE_PANEL
+            or confirmed.pinned!=was_pinned or confirmed.attachments or confirmed.components):
+        raise RuntimeError("Trial resource panel readback failed")
+    logger.info("Trial resource panel updated and verified message=%s",confirmed.id)
+    return "updated"
+
+
+def correct_report_header(content):
+    return "\n".join(REPORT_COMMANDS if line==OLD_REPORT_COMMANDS else line
+                      for line in strip_report_mention_row(content).split("\n"))
+
+
 async def ensure_report_pin(hub,msg,bot_id):
     """Confirm exact report identity and pin before allowing retirement."""
     if msg.author.id!=bot_id or not msg.content.startswith(f"## {TITLE}\n"):
@@ -290,7 +338,7 @@ async def silence_report_header(hub,msg,bot_id):
     if (hub.id!=HUB or hub.guild.id!=GUILD or msg.author.id!=bot_id or not msg.pinned
             or not msg.content.startswith(f"## {TITLE}\n")):
         return msg
-    revised=strip_report_mention_row(msg.content)
+    revised=correct_report_header(msg.content)
     if revised!=msg.content:
         await msg.edit(content=revised,allowed_mentions=discord.AllowedMentions.none())
         confirmed=await hub.fetch_message(msg.id)
@@ -300,11 +348,11 @@ async def silence_report_header(hub,msg,bot_id):
                 or [a.id for a in confirmed.attachments]!=[a.id for a in msg.attachments]):
             raise RuntimeError("Trial report mention removal readback failed")
         msg=confirmed
-        logger.info("Trial report mention row removed and verified message=%s",msg.id)
+        logger.info("Trial report header updated and verified message=%s",msg.id)
     # Repair only the matching pagination header, including after an interrupted edit.
     with closing(db()) as c,c:
         row=c.execute("SELECT header FROM trial_progress_pages WHERE message_id=?",(msg.id,)).fetchone()
-        if row and row[0]!=msg.content and strip_report_mention_row(row[0])==msg.content:
+        if row and row[0]!=msg.content and correct_report_header(row[0])==msg.content:
             c.execute("UPDATE trial_progress_pages SET header=? WHERE message_id=? AND header=?",
                       (msg.content,msg.id,row[0]))
     return msg
@@ -686,6 +734,13 @@ class TrialProgressCog(commands.Cog):
             perms=hub.permissions_for(guild.me)
             if not (perms.send_messages and perms.read_message_history):
                 return
+            if not getattr(self,"_resource_panel_checked",False):
+                try:
+                    await refresh_trial_resource_panel(hub,self.bot.user.id)
+                    self._resource_panel_checked=True
+                except (discord.HTTPException,RuntimeError):
+                    # Resource-panel maintenance must not interrupt the scheduled report.
+                    logger.exception("Trial resource panel refresh pending")
             def owned_report(msg):
                 return msg.author.id==self.bot.user.id and msg.content.startswith(f"## {TITLE}\n")
             existing=None
