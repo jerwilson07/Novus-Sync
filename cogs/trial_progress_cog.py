@@ -324,6 +324,16 @@ async def refresh_trial_resource_panel(hub,bot_id):
             candidates[m.id]=m
         elif m.content.splitlines()[:1]==["## ✦ Novus | Trial Member Resources"]:
             pinned_title_ids.append(m.id)
+            # Read-only drift diagnosis scoped to the known pinned resource post.
+            # Do not dump unrelated posts or content authored by a member.
+            if m.id==1577557800752648303:
+                owned=m.author.id==bot_id and not m.webhook_id
+                plain=not (m.attachments or m.embeds or m.components or m.reactions
+                           or m.reference or getattr(m,"thread",None))
+                logger.info("Trial resource drift audit message=%s bot_owned=%s plain=%s edited=%s pinned=%s",
+                            m.id,owned,plain,m.edited_at is not None,m.pinned)
+                if owned and plain:
+                    logger.info("Trial resource drift audit bot-owned resource copy=%r",m.content)
     async for m in hub.history(limit=300):
         if normalized_resource_text(m.content) in (old,current):
             candidates[m.id]=m
