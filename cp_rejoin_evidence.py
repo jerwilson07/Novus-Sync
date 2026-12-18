@@ -1,0 +1,155 @@
+"""Durable, conservative member-wide rejoin evidence, independent of scoring.
+
+Capture is safe in legacy mode. Only an authenticated, separately enabled reader
+can export completed episodes. No CP or Discord roles are changed here.
+"""
+import datetime as dt
+import json
+from collections import Counter, defaultdict
+from tenure_history import REJOIN_POLICY_EFFECTIVE, parse_timestamp
+from novus_roles import GUILD_ID, ROLE_IDS
+
+GROUP_ID = 25802
+UTC = dt.timezone.utc
+
+def stamp(value):
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+def initialize(cursor):
+    cursor.execute("""CREATE TABLE IF NOT EXISTS cp_rejoin_link_generation (
+        discord_id INTEGER PRIMARY KEY, generation INTEGER NOT NULL)""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS cp_rejoin_owner_binding (
+        discord_id INTEGER PRIMARY KEY, wom_id INTEGER NOT NULL, generation INTEGER NOT NULL,
+        account_set TEXT NOT NULL, observed_at TEXT NOT NULL)""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS cp_member_rejoin_evidence (
+        discord_id INTEGER NOT NULL, wom_id INTEGER NOT NULL, departed_at TEXT NOT NULL,
+        rejoined_at TEXT NOT NULL, evidence_ref TEXT NOT NULL,
+        PRIMARY KEY(discord_id,departed_at))""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS cp_rejoin_evidence_holds (
+        discord_id INTEGER PRIMARY KEY, reason TEXT NOT NULL, observed_at TEXT NOT NULL)""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS cp_rejoin_capture_state (
+        id INTEGER PRIMARY KEY CHECK(id=1), captured_at TEXT NOT NULL)""")
+    # Observe identity/link mutations, not RSN spelling updates. Generation
+    # changes invalidate prior ownership baselines even if links later revert.
+    for table in ("links","alt_links"):
+        for op,side in (("INSERT","NEW"),("DELETE","OLD")):
+            cursor.execute(f"""CREATE TRIGGER IF NOT EXISTS cp_rejoin_{table}_{op.lower()}
+                AFTER {op} ON {table} WHEN {side}.guild_id={GUILD_ID}
+                AND {side}.discord_id IS NOT NULL BEGIN
+                INSERT INTO cp_rejoin_link_generation VALUES ({side}.discord_id,1)
+                ON CONFLICT(discord_id) DO UPDATE SET generation=generation+1; END""")
+        cursor.execute(f"""CREATE TRIGGER IF NOT EXISTS cp_rejoin_{table}_update
+            AFTER UPDATE ON {table} WHEN
+            (OLD.guild_id={GUILD_ID} OR NEW.guild_id={GUILD_ID}) AND
+            (OLD.wom_id IS NOT NEW.wom_id OR OLD.discord_id IS NOT NEW.discord_id
+             OR OLD.guild_id IS NOT NEW.guild_id) BEGIN
+            INSERT INTO cp_rejoin_link_generation SELECT OLD.discord_id,1
+              WHERE OLD.guild_id={GUILD_ID} AND OLD.discord_id IS NOT NULL
+              ON CONFLICT(discord_id) DO UPDATE SET generation=generation+1;
+            INSERT INTO cp_rejoin_link_generation SELECT NEW.discord_id,1
+              WHERE NEW.guild_id={GUILD_ID} AND NEW.discord_id IS NOT NULL
+              ON CONFLICT(discord_id) DO UPDATE SET generation=generation+1; END""")
+
+def positive(value):
+    return type(value) is int and 0 < value <= 2**63-1
+
+def capture(cursor, guild, group, *, now=None):
+    """Establish pre-departure link ownership; retain only independently proven intervals.
+
+    All linked IDs (including inactive alts) participate in the ownership check.
+    Ambiguous historical ownership and multi-account departures are held, not
+    inferred from current membership. A prior confirmed episode survives re-linking.
+    """
+    from departure_guard import roster_index
+    if guild.id!=GUILD_ID or not guild.chunked or roster_index(group,GROUP_ID) is None:
+        return {"captured":0,"held":0}
+    now=now or dt.datetime.now(UTC)
+    if now.tzinfo is None or now<REJOIN_POLICY_EFFECTIVE:
+        raise ValueError("Invalid rejoin capture time")
+    initialize(cursor)
+    at=stamp(now)
+    primary=cursor.execute("SELECT discord_id,wom_id FROM links WHERE guild_id=?",(GUILD_ID,)).fetchall()
+    alts=cursor.execute("SELECT discord_id,wom_id FROM alt_links WHERE guild_id=?",(GUILD_ID,)).fetchall()
+    by_owner=defaultdict(list)
+    for did,wid in primary+alts:
+        by_owner[did].append(wid)
+    counts=Counter(wid for _,wid in primary+alts if positive(wid))
+    roster={row["player"]["id"] for row in group["memberships"]}
+    history=defaultdict(list)
+    for wid,left,joined in cursor.execute("""SELECT player_id,departure_at,rejoined_at
+        FROM tenure_rejoin_episodes WHERE guild_id=? AND group_id=? ORDER BY departure_at""",(GUILD_ID,GROUP_ID)):
+        l,r=parse_timestamp(left),parse_timestamp(joined)
+        if l is None or r is None or not REJOIN_POLICY_EFFECTIVE<=l<r<=now:
+            raise ValueError("Invalid stored rejoin evidence")
+        history[wid].append((l,r))
+    captured=held=0
+    def hold(did,reason):
+        nonlocal held
+        cursor.execute("""INSERT INTO cp_rejoin_evidence_holds VALUES (?,?,?)
+            ON CONFLICT(discord_id) DO UPDATE SET reason=excluded.reason,observed_at=excluded.observed_at""",
+            (did,reason,at))
+        held+=1
+    for did,wid in primary:
+        if not positive(did) or not positive(wid):
+            continue
+        member=guild.get_member(did)
+        roles={r.id for r in member.roles} if member is not None and not member.bot else set()
+        eligible=ROLE_IDS["verified"] in roles and ROLE_IDS["clan friend"] not in roles and (
+            (ROLE_IDS["member"] in roles) != (ROLE_IDS["trial member"] in roles))
+        ids=by_owner[did]
+        if not eligible or wid not in roster:
+            continue
+        if not all(positive(w) and counts[w]==1 for w in ids) or len(set(ids))!=len(ids):
+            if any(history.get(w) for w in ids):
+                hold(did,"ambiguous_link_ownership")
+            continue
+        generation=cursor.execute("SELECT generation FROM cp_rejoin_link_generation WHERE discord_id=?",(did,)).fetchone()
+        gen=generation[0] if generation else 0
+        signature=json.dumps(sorted(ids),separators=(",",":"))
+        binding=cursor.execute("""SELECT wom_id,generation,account_set,observed_at
+            FROM cp_rejoin_owner_binding WHERE discord_id=?""",(did,)).fetchone()
+        if binding is None or tuple(binding[:3])!=(wid,gen,signature):
+            cursor.execute("""INSERT INTO cp_rejoin_owner_binding VALUES (?,?,?,?,?)
+                ON CONFLICT(discord_id) DO UPDATE SET wom_id=excluded.wom_id,generation=excluded.generation,
+                account_set=excluded.account_set,observed_at=excluded.observed_at""",(did,wid,gen,signature,at))
+            baseline=now
+        else:
+            baseline=parse_timestamp(binding[3])
+        prior=cursor.execute("""SELECT wom_id,departed_at,rejoined_at FROM cp_member_rejoin_evidence
+            WHERE discord_id=? ORDER BY departed_at""",(did,)).fetchall()
+        if any(p[0]!=wid for p in prior):
+            hold(did,"primary_changed_after_receipt")
+            continue
+        if len(ids)!=1:
+            if prior or any(history.get(w) for w in ids):
+                hold(did,"member_wide_multi_account_review")
+            continue
+        existing={(parse_timestamp(l),parse_timestamp(r)) for _,l,r in prior}
+        rows=history.get(wid,[])
+        # Never silently import a later departure while an earlier one is
+        # unbound, corrected, overlapping, or belongs to another owner.
+        if (baseline is None or not existing <= set(rows) or
+                any(left<baseline and (left,join) not in existing for left,join in rows) or
+                any(b[0]<=a[1] for a,b in zip(rows,rows[1:]))):
+            hold(did,"historical_ownership_or_episode_conflict")
+            continue
+        if prior and any(left<max(parse_timestamp(p[2]) for p in prior) and (left,join) not in existing for left,join in rows):
+            hold(did,"late_earlier_episode")
+            continue
+        # Do not assign the same WOM episode to a different Discord owner.
+        if any(cursor.execute("""SELECT 1 FROM cp_member_rejoin_evidence
+            WHERE wom_id=? AND departed_at=? AND discord_id<>?""",(wid,stamp(left),did)).fetchone()
+            for left,join in rows):
+            hold(did,"episode_owned_by_another_member")
+            continue
+        for left,join in rows:
+            if (left,join) in existing:
+                continue
+            proof=f"sync:wom-rejoin:{GUILD_ID}:{did}:{wid}:{stamp(left)}"
+            cursor.execute("INSERT INTO cp_member_rejoin_evidence VALUES (?,?,?,?,?)",
+                           (did,wid,stamp(left),stamp(join),proof))
+            captured+=1
+        cursor.execute("DELETE FROM cp_rejoin_evidence_holds WHERE discord_id=?",(did,))
+    cursor.execute("""INSERT INTO cp_rejoin_capture_state VALUES (1,?)
+        ON CONFLICT(id) DO UPDATE SET captured_at=excluded.captured_at""",(at,))
+    return {"captured":captured,"held":held}
