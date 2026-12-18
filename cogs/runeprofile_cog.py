@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import discord
 from discord.ext import commands, tasks
 from common import has_novus_member_role, find_primary_wom_membership, sanitize_rsn
-from cogs.tasks_cog import has_verifiable_wom_roster, NOVUS_TRIAL_WOM_RANKS, add_calendar_months
+from cogs.tasks_cog import has_verifiable_wom_roster, NOVUS_TRIAL_WOM_RANKS, add_calendar_months, ranking_membership_mode
 from cogs.application_cog import GUILD, primary_name
 from novus_logging import check
 from novus_roles import ROLE_IDS
@@ -441,7 +441,10 @@ class RuneProfileCog(commands.Cog):
         logger.info("RuneProfile daily audit day=%s coverage=%s candidates=%s",day,coverage,len(candidates))
 
     async def award_verified_roles(self,guild,day):
-        """Grant only the highest newly verified CA role. Never remove any role."""
+        """Grant legacy CA roles only when CP-based ranking is not active."""
+        if ranking_membership_mode(guild.id):
+            # Evidence collection continues; the ranking authority owns new awards.
+            return True
         complete=True
         sync=self.bot.get_cog("TasksCog")
         if not sync or not guild.me or not guild.me.guild_permissions.manage_roles:
@@ -480,6 +483,8 @@ class RuneProfileCog(commands.Cog):
                 if role.managed or role>=guild.me.top_role or member.id==guild.owner_id or member.top_role>=guild.me.top_role:
                     continue
                 # No role list replacement, tenure changes, nicknames, or removal.
+                if ranking_membership_mode(guild.id):
+                    return complete
                 await member.add_roles(role,reason="Novus: verified RuneProfile CA points threshold",atomic=True)
                 live=await guild.fetch_member(did)
                 if role.id not in {r.id for r in live.roles}:
@@ -514,6 +519,7 @@ class RuneProfileCog(commands.Cog):
                 WHERE l.guild_id=? AND s.status='tracked'""",(GUILD,)).fetchall()
         candidates=[]
         tracked=0
+        ranking_mode=ranking_membership_mode(guild.id)
         for did,rsn,wid,snapshot_rsn,tier,points,checked in rows:
             try:
                 if dt.datetime.fromisoformat(checked).astimezone(ET).date().isoformat()!=day:
@@ -530,8 +536,12 @@ class RuneProfileCog(commands.Cog):
             if not name or sanitize_rsn(name).casefold()!=sanitize_rsn(snapshot_rsn).casefold():
                 continue
             tracked+=1
-            target=candidate_tier(tier,{r.id for r in member.roles})
+            role_ids={r.id for r in member.roles}
+            target=candidate_tier(tier,role_ids)
             if tier in ("Master","Grandmaster") and type(points) is int and points>0:
+                # A verified CA tier alone is not a promotion recommendation in CP mode.
+                if ranking_mode and (GRANDMASTER if tier=="Grandmaster" else MASTER) not in role_ids:
+                    continue
                 sync=self.bot.get_cog("TasksCog")
                 with closing(db()) as conn:
                     qualified,_=tenure_gate(sync,conn.cursor(),did,memberships,dt.datetime.now(ET)) if sync else (None,None)
@@ -560,7 +570,8 @@ class RuneProfileCog(commands.Cog):
             if current not in ("squire","duellist","inquisitor","expert","knight","paladin","master"):
                 continue
             ingame.append(f"- <@{did}>: {current} → **{tier}**")
-        return lines,f"{tracked} members with verified CA data; 3-month tenure minimum applied.",ingame
+        coverage=("new rank grants require CP eligibility" if ranking_mode else "3-month tenure minimum applied")
+        return lines,f"{tracked} members with verified CA data; {coverage}.",ingame
 
     def mark_reported_awards(self,value):
         # Mark only award entries actually visible in a delivered report.
@@ -594,7 +605,7 @@ class RuneProfileCog(commands.Cog):
 
     async def correct_initial_awards(self,guild,day):
         """Council-approved one-time removal of the ten premature Nov 26 CA grants."""
-        if day!="2026-11-26" or guild.id!=GUILD or not guild.me or not guild.me.guild_permissions.manage_roles:
+        if ranking_membership_mode(guild.id) or day!="2026-11-26" or guild.id!=GUILD or not guild.me or not guild.me.guild_permissions.manage_roles:
             return
         sync=self.bot.get_cog("TasksCog")
         if not sync:

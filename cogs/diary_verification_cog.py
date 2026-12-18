@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 from common import has_novus_member_role, find_primary_wom_membership
 from cogs.tasks_cog import (
     get_membership_joined_at, add_calendar_months, has_verifiable_wom_roster,
-    NOVUS_TRIAL_WOM_RANKS,
+    NOVUS_TRIAL_WOM_RANKS, ranking_membership_mode,
 )
 
 GUILD=1532817291048124466
@@ -31,6 +31,12 @@ FILENAME="apex-membership.json"
 ET=ZoneInfo("America/New_York")
 logger=logging.getLogger("WOMBot")
 DB=os.path.join(os.getenv("NOVUS_DATA_DIR") or os.path.dirname(os.path.dirname(__file__)),"wom_multi.db")
+
+def bridge_payload(members, *, environ=None):
+    """Publish the authoritative legacy-grant mode without exporting credentials."""
+    return {"version":1,"guild":GUILD,"generated":dt.datetime.now(dt.timezone.utc).isoformat(),
+            "members":members,"ranking_membership_mode":ranking_membership_mode(GUILD,environ)}
+
 
 def connect():
     return sqlite3.connect(DB,timeout=15)
@@ -149,7 +155,7 @@ class DiaryVerificationCog(commands.Cog):
                 return
             if private_parent(guild)!=parent:
                 return
-            payload={"version":1,"guild":GUILD,"generated":dt.datetime.now(dt.timezone.utc).isoformat(),"members":result}
+            payload=bridge_payload(result)
             file=discord.File(io.BytesIO(json.dumps(payload,separators=(",",":")).encode()),filename=FILENAME)
             # Discord exempts messages explicitly mentioning the receiving app
             # from message-content redaction; Apex does not need privileged intent.
