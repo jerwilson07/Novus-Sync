@@ -392,6 +392,32 @@ class OSRSNewsRelay(commands.Cog):
         self.setting(day_key, str(posted.id))
         return posted
 
+    async def prepare_direct_attachments(self, message):
+        """Download and verify all source attachments before reserving a public send."""
+        files=[]
+        try:
+            for attachment in message.attachments:
+                try:
+                    file=await asyncio.wait_for(attachment.to_file(use_cached=True),timeout=30)
+                except (discord.HTTPException,TimeoutError):
+                    file=await asyncio.wait_for(attachment.to_file(use_cached=False),timeout=30)
+                files.append(file)
+                if file.fp.seek(0,2)!=attachment.size:
+                    raise ValueError("OSRS direct relay: attachment size mismatch")
+                file.fp.seek(0)
+            return files
+        except BaseException:
+            for file in files:
+                file.close()
+            raise
+
+    def pending_direct_news(self,day):
+        """A known same-day news item must be delivered before its changelog."""
+        return any(dt.datetime.fromisoformat(published).astimezone(NY).date()==day
+                   for (published,) in self.db.execute(
+                       "SELECT published_at FROM council_relay_pending WHERE feed_channel_id=? AND source_channel=?",
+                       (TRANSCRIPT_RECEIVER,NEWS)))
+
     async def deliver_direct_pending(self, receiver, public, now=None):
         """Publish authenticated originals directly from transcripts; no Council dependency."""
         if receiver.id != TRANSCRIPT_RECEIVER or public.id != LEGACY_DEST:
@@ -426,17 +452,26 @@ class OSRSNewsRelay(commands.Cog):
                 key = item["key"]
                 if self.post_id(key) is not None:
                     continue
-                with self.db:
-                    self.db.execute("INSERT INTO relayed VALUES (?, -1)",(key,))
+                if item["source"]==CHANGE and self.pending_direct_news(day):
+                    # Includes known news still in the hold window or awaiting a safe retry.
+                    continue
                 try:
+                    files=await self.prepare_direct_attachments(item["message"])
+                except (discord.HTTPException,OSError,ValueError,TimeoutError):
+                    log.warning("OSRS direct relay: source media unavailable source=%s; will retry before publication",key)
+                    continue
+                try:
+                    # No public write occurs before every attachment is available.
+                    with self.db:
+                        self.db.execute("INSERT INTO relayed VALUES (?, -1)",(key,))
                     thread = None
                     if item["source"] == NEWS:
-                        parts = await self.send_source(public,item,return_parts=True)
+                        parts = await self.send_source(public,item,return_parts=True,prepared_files=files)
                         parent = parts[0]
                     else:
                         parent = await self.get_public_changelog_parent(public,day)
                         thread = await self.changelog_thread(public,parent,changelog_title(day))
-                        parts = await self.send_source(thread,item,changelog=True,return_parts=True)
+                        parts = await self.send_source(thread,item,changelog=True,return_parts=True,prepared_files=files)
                         await self.link_changelog(parent,thread)
                     if not parts:
                         raise RuntimeError("OSRS direct relay: no public delivery parts")
@@ -452,6 +487,9 @@ class OSRSNewsRelay(commands.Cog):
                 except Exception:
                     log.exception("OSRS direct relay: delivery uncertain source=%s; original retained",key)
                     return
+                finally:
+                    for file in files:
+                        file.close()
 
     @staticmethod
     def matches_daily_changelog(message, bot_id, title, url):
@@ -751,6 +789,14 @@ class OSRSNewsRelay(commands.Cog):
         if legacy_pending or old_pending:
             log.warning("OSRS direct relay: legacy queue retained, pending=%s old=%s",legacy_pending,old_pending)
         await self.verify_existing_public_changelog(public)
+        pending,reserved=self.db.execute("""SELECT COUNT(*),COUNT(CASE WHEN r.post_id=-1 THEN 1 END)
+            FROM council_relay_pending p LEFT JOIN relayed r ON p.source_key=r.source_key
+            WHERE p.feed_channel_id=?""",(TRANSCRIPT_RECEIVER,)).fetchone()
+        cleanup=self.db.execute("SELECT COUNT(*) FROM council_receiver_cleanup").fetchone()[0]
+        queue_state=(pending,reserved,cleanup)
+        if queue_state!=getattr(self,"last_direct_queue_state",None):
+            log.info("OSRS direct relay queue: pending=%s uncertain=%s cleanup_pending=%s",*queue_state)
+            self.last_direct_queue_state=queue_state
 
     async def verify_existing_public_changelog(self, public):
         """Read-only check of the exact surviving December 16 public button."""
@@ -1160,7 +1206,7 @@ class OSRSNewsRelay(commands.Cog):
         raw = dict(item, body=source_body(item["message"], sanitize=False))
         return await self.send_source(channel, raw, intake=True)
 
-    async def send_source(self, channel, item, changelog=False, heading=None, intake=False, return_parts=False):
+    async def send_source(self, channel, item, changelog=False, heading=None, intake=False, return_parts=False, prepared_files=None):
         body = item["body"]
         if heading:
             body = f"# {heading}\n\n{body}"
@@ -1170,13 +1216,14 @@ class OSRSNewsRelay(commands.Cog):
             suffix = "th" if 11 <= day % 100 <= 13 else {1:"st",2:"nd",3:"rd"}.get(day % 10,"th")
             body = f"# Update | {date:%B} {day}{suffix}\n\n" + body
         msg = item["message"]
-        files, embeds = [], []
+        files, embeds = (prepared_files if prepared_files is not None else []), []
         try:
-            for attachment in msg.attachments:
-                try:
-                    files.append(await attachment.to_file(use_cached=True))
-                except discord.HTTPException:
-                    body += f"\n[{attachment.filename}]({attachment.url})"
+            if prepared_files is None:
+                for attachment in msg.attachments:
+                    try:
+                        files.append(await attachment.to_file(use_cached=True))
+                    except discord.HTTPException:
+                        body += f"\n[{attachment.filename}]({attachment.url})"
             for embed in msg.embeds:
                 if embed.type == "rich":
                     copied = discord.Embed.from_dict(embed.to_dict())
@@ -1226,8 +1273,9 @@ class OSRSNewsRelay(commands.Cog):
                     posted_parts.append(await channel.send(part, allowed_mentions=discord.AllowedMentions.none()))
             return posted_parts if intake or return_parts else posted
         finally:
-            for f in files:
-                f.close()
+            if prepared_files is None:
+                for f in files:
+                    f.close()
 
     async def deliver(self, dest, roles, group):
         change_parents = {self.post_id(r["key"]) for r in group if r["source"] == CHANGE} - {None}
