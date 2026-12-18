@@ -53,12 +53,60 @@ def initialize(cursor):
 def positive(value):
     return type(value) is int and 0 < value <= 2**63-1
 
+def member_gaps(cursor, ids, history):
+    """Intersect independently proven account absences.
+
+    A member-wide absence begins when the last linked account leaves and ends
+    when any returns. A nonoverlapping account-only gap can be dismissed only
+    when another linked account has documented continuous in-game service
+    covering that whole gap. Otherwise hold the whole owner history.
+    """
+    accounts=[history.get(wid,[]) for wid in ids]
+    if any(any(b[0]<=a[1] for a,b in zip(rows,rows[1:])) for rows in accounts):
+        raise ValueError("Overlapping account history")
+    if len(ids)==1:
+        return list(accounts[0])
+    result=list(accounts[0])
+    for gaps in accounts[1:]:
+        both=[]
+        i=j=0
+        while i<len(result) and j<len(gaps):
+            left=max(result[i][0],gaps[j][0])
+            joined=min(result[i][1],gaps[j][1])
+            if left<joined:
+                both.append((left,joined))
+            if result[i][1]<=gaps[j][1]:
+                i+=1
+            else:
+                j+=1
+        result=both
+    # A proven interval in another account prevents an alt-only exit being
+    # mistaken for a member departure. Use observed in-game starts and readback
+    # through the entire gap, never a mere roster absence or a username.
+    observed=defaultdict(list)
+    for wid,start,last,closed in cursor.execute("""SELECT player_id,joined_at,last_seen_at,closed_at
+        FROM tenure_observed WHERE guild_id=? AND group_id=?""",(GUILD_ID,GROUP_ID)):
+        if wid not in ids:
+            continue
+        l,r=parse_timestamp(start),parse_timestamp(closed or last)
+        if l is not None and r is not None and l<=r:
+            observed[wid].append((l,r))
+    for wid,gaps in zip(ids,accounts):
+        for left,joined in gaps:
+            if any(left<=l<r<=joined for l,r in result):
+                continue
+            if not any(l<=left<joined<=r for other in ids if other!=wid
+                       and not any(a<joined and left<b for a,b in history.get(other,[]))
+                       for l,r in observed[other]):
+                raise ValueError("Unresolved multi-account absence")
+    return result
+
 def capture(cursor, guild, group, *, now=None):
     """Establish pre-departure link ownership; retain only independently proven intervals.
 
     All linked IDs (including inactive alts) participate in the ownership check.
-    Ambiguous historical ownership and multi-account departures are held, not
-    inferred from current membership. A prior confirmed episode survives re-linking.
+    Ambiguous historical ownership or incomplete multi-account evidence is held,
+    not inferred from current membership. A prior confirmed episode survives re-linking.
     """
     from departure_guard import roster_index
     if guild.id!=GUILD_ID or not guild.chunked or roster_index(group,GROUP_ID) is None:
@@ -120,12 +168,19 @@ def capture(cursor, guild, group, *, now=None):
         if any(p[0]!=wid for p in prior):
             hold(did,"primary_changed_after_receipt")
             continue
-        if len(ids)!=1:
-            if prior or any(history.get(w) for w in ids):
-                hold(did,"member_wide_multi_account_review")
-            continue
         existing={(parse_timestamp(l),parse_timestamp(r)) for _,l,r in prior}
-        rows=history.get(wid,[])
+        try:
+            rows=member_gaps(cursor,ids,history)
+        except ValueError:
+            hold(did,"member_wide_multi_account_review")
+            continue
+        # Before an ownership baseline, an account-only gap cannot be
+        # attributed to this member or used to consume the first grace.
+        if baseline is None or any(left<baseline and not any(
+                left<=old_left<old_join<=join for old_left,old_join in existing)
+                for w in ids for left,join in history.get(w,[])):
+            hold(did,"historical_ownership_or_episode_conflict")
+            continue
         # Never silently import a later departure while an earlier one is
         # unbound, corrected, overlapping, or belongs to another owner.
         if (baseline is None or not existing <= set(rows) or
