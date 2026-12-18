@@ -8,6 +8,7 @@ from cogs.trial_progress_cog import (
     REPORT_COMMANDS, OLD_REPORT_COMMANDS, TITLE, TrialProgressCog, compact_rpp_report, deadline_text,
     overflow_report, required_ca_counts, rpp_report_icon, correct_report_header,
     refresh_trial_resource_panel, OLD_TRIAL_RESOURCE_PANEL, TRIAL_RESOURCE_PANEL, HUB, GUILD,
+    refresh_raid_trial_guide, OLD_VOUCH_GUIDE, VOUCH_GUIDE, VOUCH_GUIDE_MESSAGE_ID,
 )
 from novus_logging import STATUS_PENDING, STATUS_X, check
 
@@ -137,3 +138,35 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await refresh_trial_resource_panel(self.hub(current),55),"current")
         for message in (original,second,current):
             message.edit.assert_not_awaited()
+
+    async def test_exact_pinned_raid_trial_guide_updated_and_verified(self):
+        old=self.panel(OLD_VOUCH_GUIDE)
+        old.id=VOUCH_GUIDE_MESSAGE_ID
+        confirmed=self.panel(VOUCH_GUIDE)
+        confirmed.id=VOUCH_GUIDE_MESSAGE_ID
+        hub=self.hub()
+        hub.fetch_message.side_effect=[old,confirmed]
+        self.assertEqual(await refresh_raid_trial_guide(hub,55),"updated")
+        old.edit.assert_awaited_once()
+        self.assertEqual(old.edit.await_args.kwargs["content"],VOUCH_GUIDE)
+        self.assertEqual(hub.fetch_message.await_count,2)
+        for call in hub.fetch_message.await_args_list:
+            self.assertEqual(call.args,(VOUCH_GUIDE_MESSAGE_ID,))
+        self.assertIn("full Novus members or staff",VOUCH_GUIDE)
+        self.assertNotIn("300 CP",VOUCH_GUIDE)
+
+    async def test_raid_trial_guide_preserves_unowned_unpinned_or_changed_message(self):
+        for author,pinned,content,result in (
+            (99,True,OLD_VOUCH_GUIDE,"manual"),
+            (55,False,OLD_VOUCH_GUIDE,"manual"),
+            (55,True,OLD_VOUCH_GUIDE+" Staff edit","changed"),
+            (55,True,VOUCH_GUIDE,"current"),
+        ):
+            with self.subTest(result=result):
+                msg=self.panel(content,author)
+                msg.id=VOUCH_GUIDE_MESSAGE_ID
+                msg.pinned=pinned
+                hub=self.hub()
+                hub.fetch_message.return_value=msg
+                self.assertEqual(await refresh_raid_trial_guide(hub,55),result)
+                msg.edit.assert_not_awaited()

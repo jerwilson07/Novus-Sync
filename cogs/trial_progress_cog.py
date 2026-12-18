@@ -34,6 +34,9 @@ OLD_REPORT_COMMANDS="-# `/rpp` Raid prep progress • `/vouches` View vouches"
 REPORT_COMMANDS="-# `/rpp` Raid prep progress • `/vouches` Staff review"
 OLD_TRIAL_RESOURCE_PANEL="## ✦ Novus | Trial Member Resources\n\n**Membership & Eligibility**\n• `!reqs` Full membership requirements.\n• `!trial` Trial pathways, requirements and proof guidelines.\n\n**Trial Membership Pathways**\n• **KC Progression (1 Month):** Meet full membership requirements.\n• **Raid Prep Program (1 Month):** Complete structured PvM objectives and mentorship.\n• **Raid Trial (2 Weeks):** Obtain three unique member vouches.\n\n**Progress & Commands**\n• `/rpp` Track your individual KC, Combat Achievements and remaining RPP objectives.\n• `/vouch` Used by full members to submit vouches for Raid Trial participants.\n\n**Progress Tracking**\nAutomated trial progress reports are posted every **Sunday and Thursday at 2 PM ET**. Keep your Wise Old Man and RuneProfile profiles updated.\n\n**Ready for Full Membership?**\n[Apply for Full Membership](https://discord.com/channels/1532817291048124466/1537889319220551753/1577123551306186765)\n\n-# Contact staff for guidance, mentorship or assistance with your trial."
 TRIAL_RESOURCE_PANEL="## ✦ Novus | Trial Member Resources\n\n**Membership & Eligibility**\n• `!reqs` Full membership requirements.\n• `!trial` Trial pathways, objectives and proof guidelines.\n\n**Trial Pathways**\n• **KC Progression (1 Month):** Meet full membership KC requirements.\n• **Raid Prep Program (1 Month):** Complete the required PvM KC and Combat Achievements.\n• **Raid Trial (2 Weeks):** Obtain three unique member vouches.\n\n**Commands**\n• `/rpp` View your personal Raid Prep progress.\n• `/vouch` Full members and staff can vouch for Raid Trial participants after raiding together.\n\n**Progress Tracking**\nThe pinned trial progress report is updated daily. New reports are posted every Sunday and Thursday at 2 PM ET.\n\nKeep Wise Old Man updated and enable RuneProfile. Open Combat Achievements and Collection Log in-game to sync your progress.\n\n**Ready for Full Membership?**\n[Apply for Full Membership](https://discord.com/channels/1532817291048124466/1537889319220551753/1577123551306186765)\n\n-# Contact staff for guidance, mentorship or an extension if needed."
+VOUCH_GUIDE_MESSAGE_ID=1574465292791320678
+OLD_VOUCH_GUIDE="## ✦ Raid Trial Vouches\n\nFor applicants on the **Raid Trial** pathway (see `!trial`):\n\n• Earn **3 unique vouches** from Novus members you've raided with within **2 weeks**.\n• Have each member use `/vouch` and select your Discord name.\n• At **3/3 vouches**, staff is automatically notified to review your trial.\n\n-# Vouches do not guarantee full membership approval."
+VOUCH_GUIDE="## ✦ Raid Trial Vouches\n\nFor applicants on the **Raid Trial** pathway (see `!trial`):\n\n• Earn **3 unique vouches** from full Novus members or staff you've raided with during your **2-week trial**.\n• Ask each person to use `/vouch` and select your Discord name.\n• Track your vouches in the pinned trial progress report.\n• At **3/3 vouches**, staff is automatically notified for review.\n\n-# Vouches do not guarantee full membership approval."
 IMMEDIATE_REFRESH_KEY="2026-12-18-trial-report-known-unmet-v7"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
@@ -314,6 +317,35 @@ async def refresh_trial_resource_panel(hub,bot_id):
             or confirmed.pinned!=was_pinned or confirmed.attachments or confirmed.components):
         raise RuntimeError("Trial resource panel readback failed")
     logger.info("Trial resource panel updated and verified message=%s",confirmed.id)
+    return "updated"
+
+
+async def refresh_raid_trial_guide(hub,bot_id):
+    """Maintain the explicitly requested pinned Novus guide without replacing it."""
+    if hub.id!=HUB or hub.guild.id!=GUILD:
+        raise ValueError("Unexpected raid trial guide channel")
+    try:
+        message=await hub.fetch_message(VOUCH_GUIDE_MESSAGE_ID)
+    except discord.NotFound:
+        logger.info("Raid trial guide not found message=%s",VOUCH_GUIDE_MESSAGE_ID)
+        return "not_found"
+    if (message.id!=VOUCH_GUIDE_MESSAGE_ID or not message.pinned or message.author.id!=bot_id
+            or message.webhook_id or message.attachments or message.embeds or message.components):
+        logger.info("Raid trial guide requires manual edit message=%s",message.id)
+        return "manual"
+    if message.content==VOUCH_GUIDE:
+        logger.info("Raid trial guide already current message=%s",message.id)
+        return "current"
+    if normalized_resource_text(message.content)!=normalized_resource_text(OLD_VOUCH_GUIDE):
+        logger.info("Raid trial guide content differs from supplied copy message=%s",message.id)
+        return "changed"
+    await message.edit(content=VOUCH_GUIDE,allowed_mentions=discord.AllowedMentions.none())
+    confirmed=await hub.fetch_message(VOUCH_GUIDE_MESSAGE_ID)
+    if (confirmed.id!=VOUCH_GUIDE_MESSAGE_ID or not confirmed.pinned or confirmed.author.id!=bot_id
+            or confirmed.content!=VOUCH_GUIDE or confirmed.webhook_id
+            or confirmed.attachments or confirmed.embeds or confirmed.components):
+        raise RuntimeError("Raid trial guide readback failed")
+    logger.info("Raid trial guide updated and verified message=%s",confirmed.id)
     return "updated"
 
 
@@ -741,6 +773,12 @@ class TrialProgressCog(commands.Cog):
                 except (discord.HTTPException,RuntimeError):
                     # Resource-panel maintenance must not interrupt the scheduled report.
                     logger.exception("Trial resource panel refresh pending")
+            if not getattr(self,"_raid_trial_guide_checked",False):
+                try:
+                    await refresh_raid_trial_guide(hub,self.bot.user.id)
+                    self._raid_trial_guide_checked=True
+                except (discord.HTTPException,RuntimeError):
+                    logger.exception("Raid trial guide refresh pending")
             def owned_report(msg):
                 return msg.author.id==self.bot.user.id and msg.content.startswith(f"## {TITLE}\n")
             existing=None
