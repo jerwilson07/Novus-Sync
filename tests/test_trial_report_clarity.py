@@ -5,8 +5,9 @@ from types import SimpleNamespace as Obj
 from unittest.mock import AsyncMock, patch
 
 from cogs.trial_progress_cog import (
-    REPORT_COMMANDS, TITLE, TrialProgressCog, compact_rpp_report, deadline_text,
-    overflow_report, required_ca_counts, rpp_report_icon,
+    REPORT_COMMANDS, OLD_REPORT_COMMANDS, TITLE, TrialProgressCog, compact_rpp_report, deadline_text,
+    overflow_report, required_ca_counts, rpp_report_icon, correct_report_header,
+    refresh_trial_resource_panel, OLD_TRIAL_RESOURCE_PANEL, TRIAL_RESOURCE_PANEL, HUB, GUILD,
 )
 from novus_logging import STATUS_PENDING, STATUS_X, check
 
@@ -79,3 +80,60 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("50/300 CP",line)
                 self.assertNotIn("Private lifetime balance",line)
                 lookup.assert_awaited_once()
+
+    def test_staff_only_vouches_label_preserves_members_and_footer(self):
+        old=f"## {TITLE}\n\n{OLD_REPORT_COMMANDS}\n\n-# Last updated: December 18, 2026"
+        revised=correct_report_header(old)
+        self.assertIn(REPORT_COMMANDS,revised)
+        self.assertIn("Staff review",revised)
+        self.assertNotIn("View vouches",revised)
+        self.assertEqual(correct_report_header(revised),revised)
+
+    def panel(self,content=OLD_TRIAL_RESOURCE_PANEL,author=55):
+        return Obj(id=77,author=Obj(id=author),content=content,webhook_id=None,
+                   attachments=[],embeds=[],components=[],pinned=True,edit=AsyncMock())
+
+    def hub(self,*messages):
+        async def history(**kwargs):
+            for message in messages:
+                yield message
+        return Obj(id=HUB,guild=Obj(id=GUILD),history=history,fetch_message=AsyncMock())
+
+    async def test_only_exact_unique_bot_owned_panel_updated_in_place(self):
+        original=self.panel()
+        confirmed=self.panel(TRIAL_RESOURCE_PANEL)
+        other=self.panel("Another unrelated announcement")
+        hub=self.hub(original,other)
+        hub.fetch_message.side_effect=[original,confirmed]
+        self.assertEqual(await refresh_trial_resource_panel(hub,55),"updated")
+        original.edit.assert_awaited_once()
+        self.assertEqual(original.edit.await_args.kwargs["content"],TRIAL_RESOURCE_PANEL)
+        other.edit.assert_not_awaited()
+        self.assertEqual(hub.fetch_message.await_count,2)
+        self.assertIn("updated daily",TRIAL_RESOURCE_PANEL)
+        self.assertNotIn("300 CP",TRIAL_RESOURCE_PANEL)
+
+    async def test_unowned_or_changed_panel_not_replaced(self):
+        unowned=self.panel(author=99)
+        hub=self.hub(unowned)
+        self.assertEqual(await refresh_trial_resource_panel(hub,55),"manual")
+        unowned.edit.assert_not_awaited()
+        hub.fetch_message.assert_not_awaited()
+
+        original=self.panel()
+        changed=self.panel(OLD_TRIAL_RESOURCE_PANEL+"\nStaff update")
+        hub=self.hub(original)
+        hub.fetch_message.return_value=changed
+        self.assertEqual(await refresh_trial_resource_panel(hub,55),"changed")
+        original.edit.assert_not_awaited()
+        changed.edit.assert_not_awaited()
+
+    async def test_duplicate_missing_or_current_resources_do_not_send(self):
+        original=self.panel()
+        second=self.panel()
+        self.assertEqual(await refresh_trial_resource_panel(self.hub(original,second),55),"ambiguous")
+        self.assertEqual(await refresh_trial_resource_panel(self.hub(),55),"not_found")
+        current=self.panel(TRIAL_RESOURCE_PANEL,author=99)
+        self.assertEqual(await refresh_trial_resource_panel(self.hub(current),55),"current")
+        for message in (original,second,current):
+            message.edit.assert_not_awaited()
