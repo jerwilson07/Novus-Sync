@@ -31,21 +31,19 @@ VOUCH_GUIDE_LINK="[Raid Trial Vouch Guide](https://discord.com/channels/15328172
 
 
 REPORT_COMMANDS="-# `/rpp` Raid prep progress • `/vouches` View vouches"
-IMMEDIATE_REFRESH_KEY="2026-12-18-trial-report-clarity-v6"
+IMMEDIATE_REFRESH_KEY="2026-12-18-trial-report-known-unmet-v7"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
 
 def rpp_report_icon(kc, minimum, upper, ca_done=None, ca_total=None):
-    """A green check requires known KC and every required CA for that row."""
-    if type(kc) is not int or kc < 0:
+    """A known unmet requirement wins over missing evidence; checks require both."""
+    kc_known=type(kc) is int and kc>=0
+    ca_known=(type(ca_total) is int and ca_total>0 and
+              type(ca_done) is int and 0<=ca_done<=ca_total)
+    if (kc_known and kc<minimum) or (ca_known and ca_done<ca_total):
+        return STATUS_X
+    if not kc_known or (ca_total is not None and not ca_known):
         return STATUS_PENDING
-    if ca_total is not None:
-        if type(ca_total) is not int or ca_total <= 0 or type(ca_done) is not int:
-            return STATUS_PENDING
-        if ca_done < ca_total:
-            return STATUS_X
-        if ca_done != ca_total:
-            return STATUS_PENDING
     return rpp_benchmark_icon(kc, minimum, upper)
 
 

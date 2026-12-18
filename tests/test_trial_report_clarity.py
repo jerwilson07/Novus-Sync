@@ -16,10 +16,14 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(required_ca_counts(), {
             "Mad Angel":3,"Whisperer":2,"Leviathan":2,"Corrupted Gauntlet":2,"Yama":2})
         self.assertEqual(rpp_report_icon(50,25,25,None,3), STATUS_PENDING)
-        self.assertEqual(rpp_report_icon(0,25,25,None,3), STATUS_PENDING)
+        self.assertEqual(rpp_report_icon(0,25,25,None,3), STATUS_X)
         self.assertEqual(rpp_report_icon(50,25,25,1,3), STATUS_X)
         self.assertEqual(rpp_report_icon(1,25,25,3,3), STATUS_X)
         self.assertEqual(rpp_report_icon(None,25,25,3,3), STATUS_PENDING)
+        self.assertEqual(rpp_report_icon(None,25,25,1,3), STATUS_X)
+        self.assertEqual(rpp_report_icon(None,25,25,None,3), STATUS_PENDING)
+        self.assertEqual(rpp_report_icon(25,25,25,-1,3), STATUS_PENDING)
+        self.assertEqual(rpp_report_icon(25,25,25,4,3), STATUS_PENDING)
         self.assertEqual(rpp_report_icon(50,25,25,3,3), check())
         self.assertEqual(rpp_report_icon(5,5,5), check())
 
@@ -29,12 +33,14 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
                f"{check()} Whisperer: 10/10 • 1/1 CAs\n"
                f"{check()} Leviathan: 100/20 KC\n"
                f"{check()} Corrupted Gauntlet: 24/5-10 • 0/2 CAs\n"
+               f"{check()} Yama: 0/10 • ?/2 CAs\n"
                f"{check()} CoX: 5/5 KC")
         result = compact_rpp_report(raw)
         self.assertIn(f"{STATUS_PENDING} Mad Angel: 50/25 • ?/3 CAs",result)
         self.assertIn(f"{STATUS_PENDING} Whisperer: 10/10 • ?/2 CAs",result)
         self.assertIn(f"{STATUS_PENDING} Leviathan: 100/20 • ?/2 CAs",result)
         self.assertIn(f"{STATUS_X} Corrupted Gauntlet: 24/5 • 0/2 CAs",result)
+        self.assertIn(f"{STATUS_X} Yama: 0/10 • ?/2 CAs",result)
         self.assertIn(f"{check()} CoX: 5/5",result)
         self.assertEqual(compact_rpp_report(result),result)
 
