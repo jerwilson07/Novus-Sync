@@ -292,12 +292,26 @@ async def refresh_trial_resource_panel(hub,bot_id):
         raise ValueError("Unexpected trial resource channel")
     old=normalized_resource_text(OLD_TRIAL_RESOURCE_PANEL)
     current=normalized_resource_text(TRIAL_RESOURCE_PANEL)
-    candidates=[m async for m in hub.history(limit=300)
-                if normalized_resource_text(m.content) in (old,current)]
+    # Pinned resources may be older than the bounded history window. Check both
+    # sources and deduplicate by message ID, never by title or approximate text.
+    candidates={}
+    pinned_title_ids=[]
+    async for m in hub.pins(limit=None):
+        if normalized_resource_text(m.content) in (old,current):
+            candidates[m.id]=m
+        elif m.content.splitlines()[:1]==["## ✦ Novus | Trial Member Resources"]:
+            pinned_title_ids.append(m.id)
+    async for m in hub.history(limit=300):
+        if normalized_resource_text(m.content) in (old,current):
+            candidates[m.id]=m
     if len(candidates)!=1:
-        logger.info("Trial resource panel not changed: %s exact matches",len(candidates))
+        logger.info("Trial resource panel not changed: %s exact matches; other pinned title IDs=%s",
+                    len(candidates),pinned_title_ids)
         return "not_found" if not candidates else "ambiguous"
-    message=candidates[0]
+    if pinned_title_ids:
+        logger.info("Trial resource panel not changed: additional pinned title IDs=%s",pinned_title_ids)
+        return "ambiguous"
+    message=next(iter(candidates.values()))
     if normalized_resource_text(message.content)==current:
         logger.info("Trial resource panel already current message=%s",message.id)
         return "current"
