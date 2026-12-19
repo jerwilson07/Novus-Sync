@@ -184,3 +184,64 @@ def start(bot,root,path,load,env):
         log.warning("CP migration audit invalid run scope")
         return
     asyncio.create_task(run(bot,root,path,load,run_id),name="cp-migration-evidence-audit")
+
+def read_report(root,run_id,now):
+    """Read one explicitly selected, fresh private diagnostic; never follow links."""
+    if not re.fullmatch(r"[a-z0-9-]{8,48}",run_id):
+        raise ValueError("Invalid audit run")
+    folder=root/"cp_migration_audit"
+    if folder.is_symlink() or not folder.is_dir() or folder.stat().st_mode&0o077:
+        raise ValueError("Private audit directory unavailable")
+    target=folder/(run_id+".json")
+    fd=os.open(target,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        import stat
+        info=os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077 or info.st_size>512*1024:
+            raise ValueError("Unsafe report")
+        doc=json.loads(f.read(512*1024+1))
+    if (not isinstance(doc,dict) or set(doc)!={"policy_commit","diagnostic_only","started_at","roster_revalidated_at","summary","members","unlinked_members"}
+            or doc["diagnostic_only"] is not True or doc["policy_commit"]!=POLICY_COMMIT
+            or type(doc["roster_revalidated_at"]) is not int or not 0<=now-doc["roster_revalidated_at"]<=86400
+            or not isinstance(doc["members"],list) or not isinstance(doc["unlinked_members"],list)
+            or len(doc["members"])+len(doc["unlinked_members"])>500
+            or doc["summary"].get("authorized_role_changes")!=0 or doc["summary"].get("final_placements")!=0):
+        raise ValueError("Stale or invalid diagnostic report")
+    return doc
+
+def attach_readback(bot,app,root,token,env):
+    """Council-only readback of the selected diagnostic, disabled by default."""
+    run_id=env.get("CP_MIGRATION_READBACK_RUN_ID","")
+    if not run_id or env.get("CP_COUNCIL_RANK_PILOT_ENABLED")!="true":
+        return
+    if not re.fullmatch(r"[a-z0-9-]{8,48}",run_id):
+        raise ValueError("Invalid migration readback scope")
+    from aiohttp import web
+    import hmac
+    import time
+    from cp_cohort_pilot import fresh_council_member
+    from novus_roles import GUILD_ID
+    lock=asyncio.Lock()
+    async def serve(request):
+        headers={"Cache-Control":"no-store"}
+        auth=request.headers.get("Authorization","")
+        nonce=request.headers.get("X-Novus-Probe-Nonce","")
+        raw=request.headers.get("X-Novus-Council-User","")
+        if (not hmac.compare_digest(auth.encode(),("Bearer "+token).encode())
+                or request.query or not re.fullmatch(r"[0-9a-f]{32}",nonce)
+                or not re.fullmatch(r"[0-9]{17,20}",raw)):
+            return web.Response(status=404,headers=headers)
+        guild=bot.get_guild(GUILD_ID)
+        if not await fresh_council_member(guild,int(raw)):
+            return web.Response(status=404,headers=headers)
+        if lock.locked():
+            return web.Response(status=503,headers=headers)
+        try:
+            async with lock:
+                doc=await asyncio.to_thread(read_report,root,run_id,int(time.time()))
+                if not await fresh_council_member(guild,int(raw)):
+                    return web.Response(status=404,headers=headers)
+                return web.json_response({"nonce":nonce,"generated_at":int(time.time()),"report":doc},headers=headers)
+        except Exception:
+            return web.Response(status=503,headers=headers)
+    app.router.add_get("/contributions/council-migration-preview",serve,allow_head=False)

@@ -54,3 +54,22 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result["candidate_rank"],"inquisitor")
         self.assertEqual(len(cog.calls),3)
         self.assertEqual(asyncio.run(gather_member(cog,"Vecs",None,None)),{"status":"rank_or_tenure_missing"})
+
+class ReadbackStorageTests(unittest.TestCase):
+    def test_readback_scope_stale_and_permissions(self):
+        from cp_migration_audit import read_report,POLICY_COMMIT
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            doc={"policy_commit":POLICY_COMMIT,"diagnostic_only":True,"started_at":1,
+                 "roster_revalidated_at":2,"summary":{"authorized_role_changes":0,"final_placements":0},
+                 "members":[],"unlinked_members":[]}
+            store_report(root,"20261219-audit1",doc)
+            self.assertEqual(read_report(root,"20261219-audit1",2),doc)
+            with self.assertRaises(ValueError):
+                read_report(root,"20261219-audit1",90000)
+            with self.assertRaises(ValueError):
+                read_report(root,"../invalid",2)
+            file=root/"cp_migration_audit"/"20261219-audit1.json"
+            file.chmod(0o644)
+            with self.assertRaises(ValueError):
+                read_report(root,"20261219-audit1",2)
