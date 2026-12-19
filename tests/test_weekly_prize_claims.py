@@ -171,8 +171,10 @@ class WinnerClaimsTests(unittest.TestCase):
     def test_selection_deadline_and_duplicate_guard(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
         self.assertEqual(w.selection_deadline(end).isoformat(),"2026-12-13T09:00:00-05:00")
+        self.assertEqual(w.creation_time(end).isoformat(),"2026-12-12T09:00:00-05:00")
         summer = w.parse_time("2027-07-09T19:00:00Z")
         self.assertEqual(w.selection_deadline(summer).isoformat(),"2027-07-11T09:00:00-04:00")
+        self.assertEqual(w.creation_time(summer).isoformat(),"2027-07-10T09:00:00-04:00")
         with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
             w.initialize()
             self.assertTrue(w.reserve_selection(123,55,"nex",end))
@@ -283,6 +285,9 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await cog.combined_selection_handoffs(guild,now)
             channel.send.assert_awaited_once()
             card=channel.send.await_args.kwargs["embed"]
+            self.assertNotIn(f"<@{w.HOKAGE_ID}>",channel.send.await_args.kwargs["content"])
+            self.assertFalse(channel.send.await_args.kwargs["allowed_mentions"].users)
+            guild.fetch_member.assert_not_awaited()
             self.assertIn("Nex",card.fields[0].value)
             self.assertIn("Theatre of Blood",card.fields[1].value)
             self.assertEqual(w.selection_row(123)["message_id"],999)
@@ -290,6 +295,34 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             w.initialize()
             await cog.combined_selection_handoffs(guild,now)
             self.assertEqual(channel.send.await_count,1)
+
+    async def test_saturday_creation_only_with_both_selections_and_existing_reconciliation(self):
+        end=w.parse_time("2026-12-18T20:00:00Z")
+        due=w.creation_time(end)
+        start,finish=w.next_competition_window(end)
+        rows=[dict(competition_id=123,kind="BOTW",end_at=end.isoformat(),discord_id=55),
+              dict(competition_id=456,kind="ROTW",end_at=end.isoformat(),discord_id=66)]
+        selections=[dict(discord_id=55,metric="nex",post_state="recorded"),
+                    dict(discord_id=66,metric="theatre_of_blood",post_state="recorded")]
+        candidates=[dict(id=1001,title="BOTW | Nex",groupId=w.GROUP,type="classic",startsAt=start.isoformat(),
+                         endsAt=finish.isoformat(),metrics=[{"metric":"nex"}]),
+                    dict(id=1002,title="ROTW | Theatre of Blood",groupId=w.GROUP,type="classic",
+                         startsAt=start.isoformat(),endsAt=finish.isoformat(),metrics=[{"metric":"theatre_of_blood"}])]
+        bot=SimpleNamespace(http_session=SimpleNamespace(post=Mock()))
+        cog=w.WeeklyPrizeClaims(bot)
+        cog.get=AsyncMock(side_effect=lambda path,*args: candidates if "/groups/" in path else
+                          next(c for c in candidates if path.endswith(str(c["id"]))))
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")), patch.dict(os.environ,{"WOM_AUTO_CREATE_ENABLED":"true","WOM_WINNER_PREFLIGHT_ONLY":"false","WOM_GROUP_VERIFICATION_CODE":"test-only"}):
+            w.initialize()
+            self.assertEqual(await cog.ensure_next_wom(rows,selections,due-dt.timedelta(seconds=1)),{})
+            self.assertEqual(await cog.ensure_next_wom(rows,[selections[0],None],due),{})
+            self.assertEqual(await cog.ensure_next_wom([],[],due),{})
+            cog.get.assert_not_awaited()
+            self.assertEqual(await cog.ensure_next_wom(rows,selections,due),{"BOTW":1001,"ROTW":1002})
+            self.assertEqual(await cog.ensure_next_wom(rows,selections,due+dt.timedelta(hours=1)),{"BOTW":1001,"ROTW":1002})
+            bot.http_session.post.assert_not_called()
+            with w.sqlite3.connect(w.DB) as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM weekly_wom_creation WHERE state='verified'").fetchone()[0],2)
 
     async def test_combined_selection_deadline_and_legacy_edit(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
