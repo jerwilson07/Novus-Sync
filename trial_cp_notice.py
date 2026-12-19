@@ -123,7 +123,7 @@ async def add_trial_cp_notice(embed,bot,guild,member,episode_id,*,include_lifeti
 def deadline_review_status(state,pathway_completed):
     """Expired review guidance is not a promotion or extension authorization."""
     if state=="remaining" and pathway_completed is True:
-        return "Pathway requirements met; CP requirement pending. Retain trial status and review a staff-approved extension."
+        return "CP requirement pending. Retain trial status and review a staff-approved extension if pathway completion is confirmed."
     if state=="unverified":
         return "CP verification pending. Retain trial status while staff review the evidence."
     if state=="met":
