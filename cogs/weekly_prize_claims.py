@@ -980,14 +980,23 @@ class WeeklyPrizeClaims(commands.Cog):
 
     async def ensure_next_wom(self, rows, selections, now):
         """Reconcile existing competitions before any write; never retry uncertain POSTs."""
-        if not flag("WOM_AUTO_CREATE_ENABLED") or not all(selection_confirmed(s) for s in selections):
+        if not flag("WOM_AUTO_CREATE_ENABLED") or flag("WOM_WINNER_PREFLIGHT_ONLY"):
+            return {}
+        if (len(rows)!=2 or len(selections)!=2 or {r["kind"] for r in rows}!={"BOTW","ROTW"}
+                or len({r["competition_id"] for r in rows})!=2
+                or parse_time(rows[0]["end_at"])!=parse_time(rows[1]["end_at"])
+                or not all(selection_confirmed(s) for s in selections)):
+            return {}
+        if any(s["discord_id"]!=r["discord_id"] or is_raid(s["metric"])!=(r["kind"]=="ROTW")
+               for r,s in zip(rows,selections)):
+            raise ValueError("Conflicting persisted winner selections")
+        end = parse_time(rows[0]["end_at"])
+        start, finish = next_competition_window(end)
+        if now < weekly_creation_at(end) or now >= min(finish, start+dt.timedelta(days=1)):
             return {}
         code = os.getenv("WOM_GROUP_VERIFICATION_CODE")
-        if not code:
+        if not code and now < start:
             raise ValueError("WOM group verification credential unavailable")
-        start, finish = next_competition_window(parse_time(rows[0]["end_at"]))
-        if now < weekly_creation_at(parse_time(rows[0]["end_at"])) or now >= min(finish, start+dt.timedelta(days=1)):
-            return {}
         # A late restart can reconcile existing WOM competitions, never create them.
         created = {}
         for row, selection in zip(rows, selections):
@@ -1194,6 +1203,15 @@ class WeeklyPrizeClaims(commands.Cog):
                     continue
                 if not all(selection_confirmed(s) for s in selections) and now < selection_deadline(end):
                     continue
+                # The persisted pair is authoritative. Missing or uncertain staff
+                # messages must not block WOM creation or public reconciliation.
+                created, event_id = {}, None
+                if now >= weekly_creation_at(end) and all(selection_confirmed(s) for s in selections):
+                    try:
+                        created = await self.ensure_next_wom(rows,selections,now)
+                        event_id = await self.publish_next_week(guild,rows,selections,created,now)
+                    except Exception:
+                        log.exception("Weekly automation needs review boss=%s raid=%s",boss_id,raid_id)
                 with sqlite3.connect(DB, timeout=15) as c:
                     handoff = c.execute("SELECT state,message_id FROM weekly_selection_handoffs WHERE boss_id=? AND raid_id=?",(boss_id,raid_id)).fetchone()
                     if handoff and (handoff[0] != "sent" or not handoff[1]):
@@ -1214,20 +1232,14 @@ class WeeklyPrizeClaims(commands.Cog):
                             if message.content != pending:
                                 await message.edit(content=pending,allowed_mentions=discord.AllowedMentions.none())
                         continue
-                    created, event_id = {}, None
-                    try:
-                        created = await self.ensure_next_wom(rows,selections,now)
-                        event_id = await self.publish_next_week(guild,rows,selections,created,now)
-                    except Exception:
-                        log.exception("Weekly automation needs review boss=%s raid=%s",boss_id,raid_id)
                     if (late_handoff or message.content == "Upcoming WOM competitions verified.") and (len(created)!=2 or not event_id):
                         # Keep a previously verified handoff intact on incomplete evidence.
                         continue
                     card = combined_selection_card(rows,selections,guild,created,event_id)
                     existing = message.embeds[0]
                     content = ("Upcoming WOM competitions verified." if event_id else
-                               f"<@{HOKAGE_ID}> Weekly automation requires staff review. Check existing WOM competitions before creating any."
-                               if all(selection_confirmed(s) for s in selections) else message.content)
+                               "Weekly automation requires staff review. Check existing WOM competitions before creating any."
+                               if all(selection_confirmed(s) for s in selections) else "A weekly selection is missing. Please review the upcoming WOM competitions.")
                     if existing.to_dict() != card.to_dict() or message.content != content:
                         await message.edit(content=content,embed=card,allowed_mentions=discord.AllowedMentions.none())
                         log.info("Combined weekly planning card refreshed in place message=%s",message.id)
@@ -1263,32 +1275,18 @@ class WeeklyPrizeClaims(commands.Cog):
                                 or message.embeds[0].url!=f"{BASE}{row['competition_id']}"
                                 or message.content!=f"<@{HOKAGE_ID}> Please create the upcoming WOM competition."):
                             raise ValueError("Legacy selection handoff identity mismatch")
-                # Only alert staff after attempting automation, or at the missing-choice deadline.
-                created, event_id = {}, None
-                if all(selection_confirmed(s) for s in selections):
-                    try:
-                        created = await self.ensure_next_wom(rows,selections,now)
-                        event_id = await self.publish_next_week(guild,rows,selections,created,now)
-                    except Exception:
-                        log.exception("Weekly automation needs review boss=%s raid=%s",boss_id,raid_id)
                 card = combined_selection_card(rows,selections,guild,created,event_id)
-                recipient = None
-                if not event_id:
-                    recipient = await guild.fetch_member(HOKAGE_ID)
-                    if not channel.permissions_for(recipient).view_channel:
-                        raise ValueError("Hokage cannot view event planning")
                 if not reserve_selection_handoff(boss_id,raid_id):
                     continue
                 if event_id:
                     content = "Upcoming WOM competitions verified."
                 elif all(selection_confirmed(s) for s in selections):
-                    content = f"<@{HOKAGE_ID}> Weekly automation requires staff review. Check existing WOM competitions before creating any."
+                    content = "Weekly automation requires staff review. Check existing WOM competitions before creating any."
                 else:
-                    content = f"<@{HOKAGE_ID}> A weekly selection is missing. Please review the upcoming WOM competitions."
+                    content = "A weekly selection is missing. Please review the upcoming WOM competitions."
                 if message is None:
                     message = await channel.send(content=content,embed=card,
-                        allowed_mentions=(discord.AllowedMentions.none() if event_id else
-                            discord.AllowedMentions(users=[recipient],roles=False,everyone=False,replied_user=False)))
+                        allowed_mentions=discord.AllowedMentions.none())
                 else:
                     # Preserve this week's already-delivered notification and its replies.
                     await message.edit(content=content,embed=card,allowed_mentions=discord.AllowedMentions.none())

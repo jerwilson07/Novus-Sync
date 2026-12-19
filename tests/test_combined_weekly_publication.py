@@ -19,7 +19,7 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(w,"selection_confirmed",return_value=True))
         w.initialize()
         end=w.parse_time("2026-12-11T20:00:00Z")
-        self.now=w.selection_deadline(end)
+        self.now=w.weekly_creation_at(end)
         self.rows=[{"kind":kind,"end_at":end.isoformat()} for kind in ("BOTW","ROTW")]
         self.selections=[{"metric":"nex"},{"metric":"the_fractured_archive"}]
         self.created={"BOTW":123,"ROTW":456}
@@ -71,7 +71,7 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(conn.execute("SELECT wom_id,stage,object_id FROM weekly_publication ORDER BY wom_id,stage").fetchall(),
                 [(123,"event",111),(123,"post",222),(456,"event",111),(456,"post",222)])
 
-    async def test_no_publication_before_submission_deadline(self):
+    async def test_no_publication_before_saturday_creation_time(self):
         self.now -= dt.timedelta(seconds=1)
         await self.publish()
         self.guild.create_scheduled_event.assert_not_awaited()
