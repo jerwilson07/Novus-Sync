@@ -73,3 +73,29 @@ class ReadbackStorageTests(unittest.TestCase):
             file.chmod(0o644)
             with self.assertRaises(ValueError):
                 read_report(root,"20261219-audit1",2)
+
+class WebsiteScopeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_website_token_and_nonce_scope(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient,TestServer
+        from cp_migration_audit import attach_website_readback,POLICY_COMMIT
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);now=int(time.time())
+            doc={"policy_commit":POLICY_COMMIT,"diagnostic_only":True,"started_at":now,
+                 "roster_revalidated_at":now,"summary":{"authorized_role_changes":0,"final_placements":0},
+                 "members":[],"unlinked_members":[]}
+            store_report(root,"20261219-audit1",doc)
+            app=web.Application()
+            attach_website_readback(app,root,{"CP_MIGRATION_WEB_RUN_ID":"20261219-audit1","CP_MIGRATION_WEB_TOKEN":"a"*64})
+            async with TestClient(TestServer(app)) as c:
+                path="/contributions/council-migration-website"
+                self.assertEqual((await c.get(path)).status,404)
+                self.assertEqual((await c.get(path,headers={"Authorization":"Bearer "+"b"*64,"X-Novus-Probe-Nonce":"c"*32})).status,404)
+                self.assertEqual((await c.get(path,headers={"Authorization":"Bearer "+"a"*64})).status,404)
+                headers={"Authorization":"Bearer "+"a"*64,"X-Novus-Probe-Nonce":"c"*32}
+                response=await c.get(path,headers=headers)
+                self.assertEqual(response.status,200)
+                self.assertEqual(response.headers["Cache-Control"],"no-store")
+                self.assertEqual((await response.json())["report"],doc)
+                self.assertEqual((await c.get(path+"?run=other",headers=headers)).status,404)
