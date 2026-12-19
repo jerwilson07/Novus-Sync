@@ -281,15 +281,65 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(w.selection_confirmed(w.selection_row(456)))
             w.reserve_selection(123,55,"nex",now,recorded=True)
             await cog.combined_selection_handoffs(guild,now)
+            channel.send.assert_not_awaited()
+            saturday = w.weekly_creation_at(end)
+            self.assertEqual(saturday, w.parse_time("2026-12-12T14:00:00Z"))
+            cog.ensure_next_wom = AsyncMock(return_value={"BOTW":1001,"ROTW":1002})
+            cog.publish_next_week = AsyncMock(return_value=1003)
+            await cog.combined_selection_handoffs(guild,saturday-dt.timedelta(seconds=1))
+            channel.send.assert_not_awaited()
+            cog.ensure_next_wom.assert_not_awaited()
+            guild.id = w.GUILD
+            await cog.combined_selection_handoffs(guild,saturday)
             channel.send.assert_awaited_once()
+            cog.ensure_next_wom.assert_awaited_once()
+            cog.publish_next_week.assert_awaited_once()
+            self.assertEqual(channel.send.await_args.kwargs["content"],"Upcoming WOM competitions verified.")
+            self.assertEqual(channel.send.await_args.kwargs["allowed_mentions"].users,False)
             card=channel.send.await_args.kwargs["embed"]
             self.assertIn("Nex",card.fields[0].value)
             self.assertIn("Theatre of Blood",card.fields[1].value)
             self.assertEqual(w.selection_row(123)["message_id"],999)
             self.assertEqual(w.selection_row(456)["message_id"],999)
             w.initialize()
-            await cog.combined_selection_handoffs(guild,now)
+            cog.bot.user.id = 77
+            channel.fetch_message = AsyncMock(return_value=SimpleNamespace(id=999,author=SimpleNamespace(id=77),
+                embeds=[card],content="Upcoming WOM competitions verified.",edit=AsyncMock()))
+            await cog.combined_selection_handoffs(guild,saturday)
             self.assertEqual(channel.send.await_count,1)
+            channel.fetch_message.return_value.edit.assert_not_awaited()
+
+    async def test_failed_automatic_creation_pings_staff_once(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        now = w.weekly_creation_at(end)
+        recipient = SimpleNamespace(id=w.HOKAGE_ID)
+        channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=999)),
+            permissions_for=lambda member:SimpleNamespace(view_channel=True))
+        guild = SimpleNamespace(id=w.GUILD,fetch_member=AsyncMock(return_value=recipient))
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            for cid,kind,pid,uid,metric in ((123,"BOTW",7,55,"nex"),(456,"ROTW",8,66,"theatre_of_blood")):
+                w.save_observation(cid,kind,kind,end,(30,pid,"player"),uid,end)
+                w.reserve_selection(cid,uid,metric,end,recorded=True)
+            w.reserve_announcement(123,456)
+            w.announcement_posted(123,456,777)
+            cog = w.WeeklyPrizeClaims(SimpleNamespace(user=SimpleNamespace(id=77)))
+            cog.planning_channel = AsyncMock(return_value=channel)
+            cog.ensure_next_wom = AsyncMock(side_effect=RuntimeError("test upstream failure"))
+            cog.publish_next_week = AsyncMock()
+            await cog.combined_selection_handoffs(guild,now-dt.timedelta(seconds=1))
+            channel.send.assert_not_awaited()
+            await cog.combined_selection_handoffs(guild,now)
+            channel.send.assert_awaited_once()
+            sent = channel.send.await_args.kwargs
+            self.assertIn(f"<@{w.HOKAGE_ID}>",sent["content"])
+            self.assertIn("Check existing WOM competitions",sent["content"])
+            cog.publish_next_week.assert_not_awaited()
+            channel.fetch_message = AsyncMock(return_value=SimpleNamespace(id=999,
+                author=SimpleNamespace(id=77),embeds=[sent["embed"]],content=sent["content"],edit=AsyncMock()))
+            await cog.combined_selection_handoffs(guild,now+dt.timedelta(minutes=15))
+            self.assertEqual(channel.send.await_count,1)
+            channel.fetch_message.return_value.edit.assert_not_awaited()
 
     async def test_combined_selection_deadline_and_legacy_edit(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
