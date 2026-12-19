@@ -308,8 +308,12 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await cog.combined_selection_handoffs(guild,saturday)
             self.assertEqual(channel.send.await_count,1)
             channel.fetch_message.return_value.edit.assert_not_awaited()
+            cog.ensure_next_wom.reset_mock()
+            cog.planning_channel.side_effect=RuntimeError("planning channel unavailable")
+            await cog.combined_selection_handoffs(guild,saturday+dt.timedelta(minutes=15))
+            cog.ensure_next_wom.assert_awaited_once()
 
-    async def test_failed_automatic_creation_pings_staff_once(self):
+    async def test_failed_automatic_creation_posts_silent_review_once(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
         now = w.weekly_creation_at(end)
         recipient = SimpleNamespace(id=w.HOKAGE_ID)
@@ -332,7 +336,9 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await cog.combined_selection_handoffs(guild,now)
             channel.send.assert_awaited_once()
             sent = channel.send.await_args.kwargs
-            self.assertIn(f"<@{w.HOKAGE_ID}>",sent["content"])
+            self.assertNotIn(f"<@{w.HOKAGE_ID}>",sent["content"])
+            self.assertFalse(sent["allowed_mentions"].users)
+            guild.fetch_member.assert_not_awaited()
             self.assertIn("Check existing WOM competitions",sent["content"])
             cog.publish_next_week.assert_not_awaited()
             channel.fetch_message = AsyncMock(return_value=SimpleNamespace(id=999,
@@ -340,6 +346,34 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await cog.combined_selection_handoffs(guild,now+dt.timedelta(minutes=15))
             self.assertEqual(channel.send.await_count,1)
             channel.fetch_message.return_value.edit.assert_not_awaited()
+
+    async def test_saturday_creation_only_with_both_selections_and_existing_reconciliation(self):
+        end=w.parse_time("2026-12-18T20:00:00Z")
+        due=w.weekly_creation_at(end)
+        start,finish=w.next_competition_window(end)
+        rows=[dict(competition_id=123,kind="BOTW",end_at=end.isoformat(),discord_id=55),
+              dict(competition_id=456,kind="ROTW",end_at=end.isoformat(),discord_id=66)]
+        selections=[dict(discord_id=55,metric="nex",post_state="recorded"),
+                    dict(discord_id=66,metric="theatre_of_blood",post_state="recorded")]
+        candidates=[dict(id=1001,title="BOTW | Nex",groupId=w.GROUP,type="classic",startsAt=start.isoformat(),
+                         endsAt=finish.isoformat(),metrics=[{"metric":"nex"}]),
+                    dict(id=1002,title="ROTW | Theatre of Blood",groupId=w.GROUP,type="classic",
+                         startsAt=start.isoformat(),endsAt=finish.isoformat(),metrics=[{"metric":"theatre_of_blood"}])]
+        bot=SimpleNamespace(http_session=SimpleNamespace(post=Mock()))
+        cog=w.WeeklyPrizeClaims(bot)
+        cog.get=AsyncMock(side_effect=lambda path,*args: candidates if "/groups/" in path else
+                          next(c for c in candidates if path.endswith(str(c["id"]))))
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")), patch.dict(os.environ,{"WOM_AUTO_CREATE_ENABLED":"true","WOM_WINNER_PREFLIGHT_ONLY":"false","WOM_GROUP_VERIFICATION_CODE":"test-only"}):
+            w.initialize()
+            self.assertEqual(await cog.ensure_next_wom(rows,selections,due-dt.timedelta(seconds=1)),{})
+            self.assertEqual(await cog.ensure_next_wom(rows,[selections[0],None],due),{})
+            self.assertEqual(await cog.ensure_next_wom([],[],due),{})
+            cog.get.assert_not_awaited()
+            self.assertEqual(await cog.ensure_next_wom(rows,selections,due),{"BOTW":1001,"ROTW":1002})
+            self.assertEqual(await cog.ensure_next_wom(rows,selections,due+dt.timedelta(hours=1)),{"BOTW":1001,"ROTW":1002})
+            bot.http_session.post.assert_not_called()
+            with w.sqlite3.connect(w.DB) as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM weekly_wom_creation WHERE state='verified'").fetchone()[0],2)
 
     async def test_combined_selection_deadline_and_legacy_edit(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
