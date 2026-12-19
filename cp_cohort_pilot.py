@@ -415,5 +415,6 @@ def attach_cohort(bot,app,env):
         __import__("logging").getLogger(__name__).info("Council-only ranking evidence audit route registered")
 
     # Explicit one-shot diagnostic only; no new public endpoint or role writer.
-    from cp_migration_audit import start as start_migration_audit
+    from cp_migration_audit import start as start_migration_audit, attach_website_readback
     start_migration_audit(bot,root,path,load,env)
+    attach_website_readback(app,root,env)

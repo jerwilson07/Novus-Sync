@@ -184,3 +184,57 @@ def start(bot,root,path,load,env):
         log.warning("CP migration audit invalid run scope")
         return
     asyncio.create_task(run(bot,root,path,load,run_id),name="cp-migration-evidence-audit")
+
+def read_report(root,run_id,now,*,max_age=86400):
+    """Read one explicitly selected, fresh private diagnostic; never follow links."""
+    if not re.fullmatch(r"[a-z0-9-]{8,48}",run_id):
+        raise ValueError("Invalid audit run")
+    folder=root/"cp_migration_audit"
+    if folder.is_symlink() or not folder.is_dir() or folder.stat().st_mode&0o077:
+        raise ValueError("Private audit directory unavailable")
+    target=folder/(run_id+".json")
+    fd=os.open(target,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        import stat
+        info=os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077 or info.st_size>512*1024:
+            raise ValueError("Unsafe report")
+        doc=json.loads(f.read(512*1024+1))
+    if (not isinstance(doc,dict) or set(doc)!={"policy_commit","diagnostic_only","started_at","roster_revalidated_at","summary","members","unlinked_members"}
+            or doc["diagnostic_only"] is not True or doc["policy_commit"]!=POLICY_COMMIT
+            or type(doc["roster_revalidated_at"]) is not int or not 0<=now-doc["roster_revalidated_at"]<=max_age
+            or not isinstance(doc["members"],list) or not isinstance(doc["unlinked_members"],list)
+            or len(doc["members"])+len(doc["unlinked_members"])>500
+            or doc["summary"].get("authorized_role_changes")!=0 or doc["summary"].get("final_placements")!=0):
+        raise ValueError("Stale or invalid diagnostic report")
+    return doc
+
+def attach_website_readback(app,root,env):
+    """Dedicated server-to-server scope; never exposes a reusable Council API key."""
+    run_id=env.get("CP_MIGRATION_WEB_RUN_ID","")
+    if not run_id:
+        return
+    token=env.get("CP_MIGRATION_WEB_TOKEN","")
+    if (not re.fullmatch(r"[a-z0-9-]{8,48}",run_id) or not re.fullmatch(r"[0-9a-f]{64}",token)
+            or token in (env.get("CP_COHORT_PILOT_TOKEN"),env.get("CP_CONNECTIVITY_PILOT_TOKEN"),
+                  env.get("DINK_REGISTRY_KEY"),env.get("CP_REJOIN_EXPORT_TOKEN"))):
+        raise ValueError("Independent migration website credential required")
+    import hmac
+    import time
+    from aiohttp import web
+    lock=asyncio.Lock()
+    async def serve(request):
+        headers={"Cache-Control":"no-store"}
+        nonce=request.headers.get("X-Novus-Probe-Nonce","")
+        if (request.query or not re.fullmatch(r"[0-9a-f]{32}",nonce)
+                or not hmac.compare_digest(request.headers.get("Authorization","").encode(),("Bearer "+token).encode())):
+            return web.Response(status=404,headers=headers)
+        if lock.locked():
+            return web.Response(status=503,headers=headers)
+        try:
+            async with lock:
+                doc=await asyncio.to_thread(read_report,root,run_id,int(time.time()),max_age=7*86400)
+                return web.json_response({"nonce":nonce,"generated_at":int(time.time()),"report":doc},headers=headers)
+        except Exception:
+            return web.Response(status=503,headers=headers)
+    app.router.add_get("/contributions/council-migration-website",serve,allow_head=False)
