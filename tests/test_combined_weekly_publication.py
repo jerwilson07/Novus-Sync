@@ -39,10 +39,10 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
             for post in self.posts:
                 yield post
         async def send(**kwargs):
-            post=SimpleNamespace(id=222,author=SimpleNamespace(id=77),webhook_id=None,content=kwargs.get("content") or "",embeds=[kwargs["embed"]])
+            post=SimpleNamespace(id=222,author=SimpleNamespace(id=77),webhook_id=None,content=kwargs.get("content") or "",embeds=[kwargs["embed"]] if "embed" in kwargs else [])
             async def edit(**changes):
                 post.content = changes.get("content", post.content)
-                post.embeds = [changes["embed"]] if "embed" in changes else post.embeds
+                post.embeds = changes.get("embeds", [changes["embed"]] if "embed" in changes else post.embeds)
                 return post
             post.edit = AsyncMock(side_effect=edit)
             self.posts.append(post)
@@ -71,7 +71,11 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs['allowed_mentions'].to_dict(),{'roles':[EVENTS_ROLE_ID],'parse':[]})
         self.assertEqual(self.events[0].name,"BOTW & ROTW")
         self.assertEqual(self.events[0].location,"W346")
-        self.assertEqual(len(self.posts[0].embeds[0].fields),2)
+        self.assertEqual(self.posts[0].embeds, [])
+        self.assertTrue(self.events[0].description.endswith(w.WEEKLY_EVENT_END_LINE))
+        self.assertIn("**[Nex]",self.events[0].description)
+        self.assertIn(w.BASE+"123",self.events[0].description)
+        self.assertIn(w.BASE+"456",self.events[0].description)
         with w.sqlite3.connect(w.DB) as conn:
             self.assertEqual(conn.execute("SELECT wom_id,stage,object_id FROM weekly_publication ORDER BY wom_id,stage").fetchall(),
                 [(123,"event",111),(123,"post",222),(456,"event",111),(456,"post",222)])
@@ -81,6 +85,8 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         post = self.posts[0]
         event_url = f"https://discord.com/events/{self.guild.id}/111"
         post.content = f"{self.role.mention}\nMark **Interested** before Monday's launch: {event_url}"
+        start,finish=w.next_competition_window(w.parse_time(self.rows[0]["end_at"]))
+        post.embeds = [w.weekly_announcement_card(self.guild,111,start,finish,{"BOTW":"nex","ROTW":"the_fractured_archive"},(w.BASE+"123",w.BASE+"456"))]
         post.embeds[0].title = w.LEGACY_WEEKLY_ANNOUNCEMENT_TITLE
         post.embeds[0].description += f"\n[View Event]({event_url})"
         await self.publish()
@@ -90,8 +96,34 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         post.edit.assert_awaited_once()
         self.assertEqual(post.edit.await_args.kwargs["allowed_mentions"].to_dict(), {"parse":[]})
         self.assertEqual(post.content, w.weekly_announcement_content(self.guild,111,self.role.mention))
-        self.assertEqual(post.embeds[0].title, "NOVUS | BOTW & ROTW")
-        self.assertNotIn("View Event", post.embeds[0].description)
+        self.assertEqual(post.embeds, [])
+        self.assertEqual(post.edit.await_args.kwargs["embeds"], [])
+
+    async def test_old_native_event_description_migrates_in_place(self):
+        await self.publish()
+        event = self.events[0]
+        event.description = ("**Boss of the Week:** [Nex](https://wiseoldman.net/competitions/123)\n\n"
+                             "**Raid of the Week:** [The Fractured Archive](https://wiseoldman.net/competitions/456)")
+        async def edit(**kwargs):
+            event.description=kwargs["description"]
+            return event
+        event.edit=AsyncMock(side_effect=edit)
+        await self.publish()
+        await self.publish()
+        event.edit.assert_awaited_once()
+        self.assertEqual(set(event.edit.await_args.kwargs),{"description"})
+        self.assertTrue(event.description.endswith(w.WEEKLY_EVENT_END_LINE))
+        self.guild.create_scheduled_event.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+
+    async def test_native_post_conflict_not_edited_or_reposted(self):
+        await self.publish()
+        self.posts[0].content = "Unrelated message"
+        with self.assertRaises(ValueError):
+            await self.publish()
+        self.posts[0].edit.assert_not_awaited()
+        self.channel.send.assert_awaited_once()
+        self.guild.create_scheduled_event.assert_awaited_once()
 
     async def test_no_publication_before_saturday_creation_time(self):
         self.now -= dt.timedelta(seconds=1)
