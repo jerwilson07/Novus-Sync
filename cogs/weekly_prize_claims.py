@@ -45,7 +45,8 @@ PLANNING_STAFF = STAFF_IDS | {ROLE_IDS["event coordinator"], ROLE_IDS["raid elde
 
 REWARD_PING_STAFF = frozenset(ROLE_IDS[n] for n in ("council", "moderator", "trial moderator"))
 
-WEEKLY_ANNOUNCEMENT_TITLE = "Novus | BOTW & ROTW"
+LEGACY_WEEKLY_ANNOUNCEMENT_TITLE = "Novus | BOTW & ROTW"
+WEEKLY_ANNOUNCEMENT_TITLE = "NOVUS | BOTW & ROTW"
 WEEKLY_EVENT_LOCATION = "W346"
 LEGACY_WEEKLY_EVENT_LOCATION = "Gielinor"
 
@@ -126,15 +127,23 @@ async def polish_weekly_event_location(event,ids,now,bot_id):
     return edited
 
 
+def weekly_schedule_text(start, finish):
+    return (f"**Start:** <t:{int(start.timestamp())}:f>\n"
+            f"**End:** <t:{int(finish.timestamp())}:f>")
+
+
+def weekly_announcement_content(guild, event_id, mention=None):
+    event_url = f"https://discord.com/events/{guild.id}/{event_id}"
+    return "\n".join(filter(None, (mention, f"Mark **Interested** before [Monday's launch]({event_url}).")))
+
+
 def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
     card = discord.Embed(title=WEEKLY_ANNOUNCEMENT_TITLE, color=CHAMPAGNE,
-        description=f"**Start:** <t:{int(start.timestamp())}:F>\n"
-                    f"**End:** <t:{int(finish.timestamp())}:F>\n"
-                    f"[View Event](https://discord.com/events/{guild.id}/{event_id})")
+        description=weekly_schedule_text(start, finish))
     for category, url in zip(("BOTW", "ROTW"), urls):
         metric = metrics[category]
         card.add_field(name="Boss of the Week" if category == "BOTW" else "Raid of the Week",
-            value=weekly_activity_text(guild, metric, url) + ("\n\u200b" if category == "BOTW" else ""),
+            value=weekly_activity_text(guild, metric, url),
             inline=False)
     return card
 
@@ -481,9 +490,7 @@ def combined_selection_card(rows, selections, guild=None, created=None, event_id
     start, finish = next_competition_window(parse_time(rows[0]["end_at"]))
     destination = (f"[View Event](https://discord.com/events/{guild.id}/{event_id})"
                    if event_id else f"[Open Novus on WOM](https://wiseoldman.net/groups/{GROUP})")
-    card.description = (f"**Start:** <t:{int(start.timestamp())}:F>\n"
-                        f"**End:** <t:{int(finish.timestamp())}:F>\n"
-                        f"{destination}")
+    card.description = f"{weekly_schedule_text(start, finish)}\n{destination}"
     for row, selected in zip(rows, selections):
         category = row["kind"]
         label = "Boss of the Week" if category == "BOTW" else "Raid of the Week"
@@ -1117,8 +1124,8 @@ class WeeklyPrizeClaims(commands.Cog):
         def verify_post(message,event_id):
             if (message.author.id!=bot_id or getattr(message,"webhook_id",None)
                     or post_refs(message)!=set(ids)
-                    or len(message.embeds)!=1 or message.embeds[0].title not in (title, WEEKLY_ANNOUNCEMENT_TITLE)
-                    or f"https://discord.com/events/{guild.id}/{event_id}" not in (message.embeds[0].description or "")):
+                    or len(message.embeds)!=1 or message.embeds[0].title not in (title, LEGACY_WEEKLY_ANNOUNCEMENT_TITLE, WEEKLY_ANNOUNCEMENT_TITLE)
+                    or f"https://discord.com/events/{guild.id}/{event_id}" not in ((message.content or "") + "\n" + (message.embeds[0].description or ""))):
                 raise ValueError("Existing weekly announcement is split or conflicts; staff review")
 
         events=await guild.fetch_scheduled_events()
@@ -1161,10 +1168,17 @@ class WeeklyPrizeClaims(commands.Cog):
         if posts:
             message=posts[0]
             verify_post(message,event.id)
-            if message.embeds[0].to_dict() != card.to_dict():
-                await message.edit(embed=card,allowed_mentions=discord.AllowedMentions.none())
+            mention = f"<@&{EVENTS_ROLE_ID}>"
+            if not (message.content or "").startswith(mention + "\n"):
+                mention = None
+            content = weekly_announcement_content(guild, event.id, mention)
+            if message.embeds[0].to_dict() != card.to_dict() or message.content != content:
+                await message.edit(content=content,embed=card,allowed_mentions=discord.AllowedMentions.none())
                 message=await channel.fetch_message(message.id)
                 verify_post(message,event.id)
+                if message.content != content or message.embeds[0].to_dict() != card.to_dict():
+                    raise ValueError("Weekly announcement polish readback mismatch")
+                log.info("Combined weekly announcement polished in place message=%s",message.id)
         else:
             if reconcile_only:
                 return event.id
@@ -1174,9 +1188,7 @@ class WeeklyPrizeClaims(commands.Cog):
             announcement = event_announcement_mentions(guild,channel)
             # The native event link in the message lets members open the upcoming
             # event and mark Interested before Monday, without another ping/post.
-            event_url = f"https://discord.com/events/{guild.id}/{event.id}"
-            announcement["content"] = "\n".join(filter(None, (
-                announcement["content"], f"Mark **Interested** before Monday's launch: {event_url}")))
+            announcement["content"] = weekly_announcement_content(guild, event.id, announcement["content"])
             sent=await channel.send(embed=card,**announcement)
             message=await channel.fetch_message(sent.id)
             verify_post(message,event.id)
