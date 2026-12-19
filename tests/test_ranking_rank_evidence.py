@@ -85,7 +85,7 @@ class RankEvidenceTests(unittest.TestCase):
 
     def test_trial_cp_window_is_role_scoped_and_respects_matching_extension(self):
         import sqlite3
-        from ranking_rank_evidence import trial_window_evidence
+        from ranking_rank_evidence import trial_window_evidence,rank_trial_window_evidence
         db=sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.executescript("""CREATE TABLE trial_analytics_episodes(episode_id INTEGER,guild_id INTEGER,discord_id INTEGER,wom_id INTEGER,started_at TEXT,entry_source TEXT,ended_at TEXT);
@@ -103,7 +103,13 @@ class RankEvidenceTests(unittest.TestCase):
         expected["trial_deadline"]="2026-12-29T15:00:00+00:00"
         self.assertEqual(trial_window_evidence(db.cursor(),20,3,now),expected)
         self.assertEqual(trial_window_evidence(db.cursor(),20,99,now),{})
-        self.assertEqual(trial_window_evidence(db.cursor(),20,3,datetime(2026,12,29,15,tzinfo=timezone.utc)),{})
+        expired=datetime(2026,12,29,15,tzinfo=timezone.utc)
+        self.assertEqual(trial_window_evidence(db.cursor(),20,3,expired),{})
+        self.assertEqual(rank_trial_window_evidence(db.cursor(),20,3,expired),{
+            "trial_review_episode_id":1,"trial_review_started_at":expected["trial_started_at"],
+            "trial_review_deadline":expected["trial_deadline"]})
+        self.assertEqual(rank_trial_window_evidence(db.cursor(),20,99,expired),{})
+        self.assertEqual(rank_trial_window_evidence(db.cursor(),20,3,now),expected)
         db.execute("UPDATE trial_analytics_episodes SET entry_source='late'")
         self.assertEqual(trial_window_evidence(db.cursor(),20,3,now),{})
         db.execute("UPDATE trial_analytics_episodes SET entry_source='role_event',ended_at='2026-12-13T15:00:00+00:00'")

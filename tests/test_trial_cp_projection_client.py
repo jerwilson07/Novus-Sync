@@ -32,15 +32,18 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 projection_provider(dict(self.env,**overrides))
 
-    async def fetch(self,raw,status=200):
+    async def fetch(self,raw,status=200,review_deadline=None):
         response=Obj(status=status,content_type="application/json",content=Stream(raw))
         calls=[]
         def post(url,**kwargs):
             calls.append((url,kwargs))
             return AsyncContext(response)
         with patch("trial_cp_projection_client.aiohttp.ClientSession",return_value=AsyncContext(Obj(post=post))),patch("trial_cp_projection_client.time.time",return_value=1000):
-            result=await projection_provider(self.env)(20,7)
-        self.assertEqual(calls[0][1]["json"],{"discord_id":20,"episode_id":7})
+            result=await projection_provider(self.env)(20,7,review_deadline=review_deadline)
+        expected={"discord_id":20,"episode_id":7}
+        if review_deadline is not None:
+            expected["review_deadline"]=review_deadline
+        self.assertEqual(calls[0][1]["json"],expected)
         self.assertFalse(calls[0][1]["allow_redirects"])
         return result
 
@@ -55,3 +58,11 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             await self.fetch(b"x"*4097)
         with self.assertRaises(ValueError):
             await self.fetch(b'{"episode_id":7,"episode_id":8}')
+
+    async def test_expired_review_requires_exact_deadline(self):
+        expired=dict(self.data,deadline=999)
+        self.assertEqual(await self.fetch(json.dumps(expired).encode(),review_deadline=999),expired)
+        with self.assertRaises(ValueError):
+            await self.fetch(json.dumps(expired).encode())
+        with self.assertRaises(ValueError):
+            await self.fetch(json.dumps(expired).encode(),review_deadline=998)

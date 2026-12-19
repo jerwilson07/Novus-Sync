@@ -557,7 +557,7 @@ class TrialProgressCog(commands.Cog):
         self.run.cancel()
         self.report_view.stop()
 
-    async def entry(self,tc,guild,member,now):
+    async def entry(self,tc,guild,member,now,*,include_cp=True):
         pathway,start,deadline=await tc.trial_timing(guild,member)
         row=episode(member.id)
         eid=row["episode_id"] if row else None
@@ -621,7 +621,7 @@ class TrialProgressCog(commands.Cog):
         else:
             detail="⚠️ Pathway pending staff confirmation"
         from trial_cp_notice import add_trial_cp_notice,notice_enabled,PENDING_STATES
-        if os.environ.get("CP_MEMBERSHIP_APPROVAL_ENABLED")=="true" and notice_enabled():
+        if include_cp and os.environ.get("CP_MEMBERSHIP_APPROVAL_ENABLED")=="true" and notice_enabled():
             cp_card=discord.Embed()
             state=await add_trial_cp_notice(cp_card,self.bot,guild,member,eid,include_lifetime=False)
             if state in PENDING_STATES:

@@ -198,7 +198,7 @@ class RankingRegistryCog(commands.Cog):
         if "rank_evidence" not in snapshot or not snapshot["trial_discord_ids"]:
             return True
         from contextlib import closing
-        from ranking_rank_evidence import trial_window_evidence,TRIAL_WINDOW_FIELDS
+        from ranking_rank_evidence import rank_trial_window_evidence,RANK_TRIAL_WINDOW_FIELDS
         now=dt.datetime.now(dt.timezone.utc)
         primary={r["discord_id"]:r["wom_id"] for r in snapshot["links"] if r["primary"]}
         trials=set(snapshot["trial_discord_ids"])
@@ -209,9 +209,9 @@ class RankingRegistryCog(commands.Cog):
                 did=row["discord_id"]
                 if did not in trials:
                     continue
-                expected={key:row[key] for key in TRIAL_WINDOW_FIELDS if key in row}
+                expected={key:row[key] for key in RANK_TRIAL_WINDOW_FIELDS if key in row}
                 try:
-                    current=trial_window_evidence(db.cursor(),did,primary[did],now)
+                    current=rank_trial_window_evidence(db.cursor(),did,primary[did],now)
                 except sqlite3.OperationalError:
                     current={}
                 if expected!=current:

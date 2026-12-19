@@ -72,7 +72,7 @@ def build_rank_evidence(snapshot, guild, group, tasks, cursor):
                 trial_months,pathway=None,None
             extra.update(trial_completed_months=trial_months,trial_pathway=pathway)
             try:
-                extra.update(trial_window_evidence(cursor,did,primary[did],now))
+                extra.update(rank_trial_window_evidence(cursor,did,primary[did],now))
             except sqlite3.OperationalError:
                 # Older databases may not have the lifecycle tables yet.
                 pass
@@ -111,7 +111,8 @@ def trial_evidence(cursor,did,primary_wid,now):
         months=None
     return months,PATHWAYS.get(pathway)
 
-from cp_trial_window_evidence import TRIAL_WINDOW_FIELDS, trial_window_evidence
+from cp_trial_window_evidence import (TRIAL_WINDOW_FIELDS, trial_window_evidence,
+    RANK_TRIAL_WINDOW_FIELDS, rank_trial_window_evidence)
 
 
 def ca_evidence(cursor,primary_wid,username,now):

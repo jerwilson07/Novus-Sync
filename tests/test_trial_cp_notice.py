@@ -75,3 +75,19 @@ class TrialCPNoticeTests(unittest.IsolatedAsyncioTestCase):
         raw["thumbnail"]["proxy_url"]="https://example.com/proxy.png"
         raw["thumbnail"]["width"]=512
         self.assertEqual(notice_content_key(card),notice_content_key(discord.Embed.from_dict(raw)))
+
+    async def test_expired_review_does_not_satisfy_normal_projection(self):
+        from trial_cp_notice import deadline_review_status
+        data=dict(self.data,deadline=999)
+        self.assertFalse(valid_projection(data,discord_id=20,episode_id=7,now=1000))
+        self.assertTrue(valid_projection(data,discord_id=20,episode_id=7,now=1000,review_deadline=999))
+        self.assertFalse(valid_projection(data,discord_id=20,episode_id=7,now=1000,review_deadline=998))
+        bot=Obj(trial_cp_notice_provider=AsyncMock(return_value=data))
+        card=discord.Embed()
+        with patch("trial_cp_notice.notice_enabled",return_value=True),patch("trial_cp_notice.time.time",return_value=1000):
+            state=await add_trial_cp_notice(card,bot,self.guild,self.member,7,include_lifetime=False,review_deadline=999)
+        bot.trial_cp_notice_provider.assert_awaited_once_with(20,7,review_deadline=999)
+        self.assertEqual(state,"remaining")
+        self.assertNotIn("Lifetime",card.fields[0].value)
+        self.assertIn("staff-approved extension",deadline_review_status(state,True))
+        self.assertNotIn("Pathway requirements met",deadline_review_status(state,False))

@@ -7,7 +7,10 @@ PATHWAYS=PATHWAY_NAMES
 
 TRIAL_WINDOW_FIELDS=frozenset(("trial_episode_id","trial_started_at","trial_deadline"))
 
-def inspect_trial_window(cursor,did,primary_wid,now):
+TRIAL_REVIEW_FIELDS=frozenset(("trial_review_episode_id","trial_review_started_at","trial_review_deadline"))
+RANK_TRIAL_WINDOW_FIELDS=TRIAL_WINDOW_FIELDS | TRIAL_REVIEW_FIELDS
+
+def inspect_trial_window(cursor,did,primary_wid,now,*,include_deadline_review=False):
     """Export CP timing only for the exact active, role-observed trial episode.
 
     A staff-adjusted pathway start may be based on earlier WOM history. It
@@ -49,6 +52,10 @@ def inspect_trial_window(cursor,did,primary_wid,now):
         if deadline.tzinfo is None or deadline.utcoffset() is None or deadline<base:
             return {}, "trial_deadline_unverified"
         if not start<=now<deadline:
+            if include_deadline_review and start<deadline<=now:
+                # Distinct fields: expired windows never constitute current CP eligibility.
+                return {"trial_review_episode_id":episode_id,"trial_review_started_at":stamp(start),
+                        "trial_review_deadline":stamp(deadline)}, None
             return {}, "trial_window_expired" if now>=deadline else "trial_timestamp_invalid"
         return {"trial_episode_id":episode_id,"trial_started_at":stamp(start),
                 "trial_deadline":stamp(deadline)}, None
@@ -60,3 +67,7 @@ def trial_window_evidence(cursor,did,primary_wid,now):
     """Keep the existing evidence-only interface; reason codes are diagnostic."""
     return inspect_trial_window(cursor,did,primary_wid,now)[0]
 
+
+def rank_trial_window_evidence(cursor,did,primary_wid,now):
+    """Rank evidence includes a separately named expired window for staff review only."""
+    return inspect_trial_window(cursor,did,primary_wid,now,include_deadline_review=True)[0]

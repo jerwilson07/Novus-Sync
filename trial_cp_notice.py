@@ -51,7 +51,7 @@ def positive(value):
 def notice_enabled():
     return os.getenv("CP_TRIAL_NOTICE_ENABLED","").lower()=="true"
 
-def valid_projection(data, *, discord_id, episode_id, now):
+def valid_projection(data, *, discord_id, episode_id, now, review_deadline=None):
     if not isinstance(data,dict) or set(data)!=FIELDS:
         return False
     if not all(positive(data[k]) for k in ("guild_id","discord_id","episode_id",
@@ -62,7 +62,8 @@ def valid_projection(data, *, discord_id, episode_id, now):
             or not 0<=now-data["observed_at"]<=120
             or not 0<=now-data["membership_observed_at"]<=120
             or data["membership_observed_at"]>data["observed_at"]
-            or data["deadline"]<=now):
+            or (data["deadline"]<=now if review_deadline is None else
+                not positive(review_deadline) or data["deadline"]!=review_deadline or review_deadline>now)):
         return False
     trial,lifetime=data["trial_points"],data["lifetime_points"]
     return (type(trial) is int and type(lifetime) is int
@@ -87,7 +88,7 @@ def notice_content_key(embed):
             tuple((f.name,f.value,f.inline) for f in embed.fields),
             embed.footer.text,embed.thumbnail.url)
 
-async def add_trial_cp_notice(embed,bot,guild,member,episode_id,*,include_lifetime=True):
+async def add_trial_cp_notice(embed,bot,guild,member,episode_id,*,include_lifetime=True,review_deadline=None):
     """Append one field only when the draft notice feature is enabled.
 
     Preserve the existing message identity and review workflow. No new posts,
@@ -103,8 +104,9 @@ async def add_trial_cp_notice(embed,bot,guild,member,episode_id,*,include_lifeti
             and ROLE_IDS["member"] not in roles and ROLE_IDS["clan friend"] not in roles
             and positive(episode_id) and callable(provider)):
         try:
-            candidate=await asyncio.wait_for(provider(member.id,episode_id),timeout=3)
-            if valid_projection(candidate,discord_id=member.id,episode_id=episode_id,now=int(time.time())):
+            options={} if review_deadline is None else {"review_deadline":review_deadline}
+            candidate=await asyncio.wait_for(provider(member.id,episode_id,**options),timeout=3)
+            if valid_projection(candidate,discord_id=member.id,episode_id=episode_id,now=int(time.time()),review_deadline=review_deadline):
                 data=candidate
         except Exception:
             pass
@@ -116,3 +118,14 @@ async def add_trial_cp_notice(embed,bot,guild,member,episode_id,*,include_lifeti
     else:
         embed.add_field(name="Clan Points",value=value,inline=False)
     return "unverified" if data is None else "met" if data["trial_points"]>=data["required_trial_points"] else "remaining"
+
+
+def deadline_review_status(state,pathway_completed):
+    """Expired review guidance is not a promotion or extension authorization."""
+    if state=="remaining" and pathway_completed is True:
+        return "Pathway requirements met; CP requirement pending. Retain trial status and review a staff-approved extension."
+    if state=="unverified":
+        return "CP verification pending. Retain trial status while staff review the evidence."
+    if state=="met":
+        return "CP requirement met in the expired window. Staff must review the pathway and effective deadline before graduation."
+    return "Awaiting staff review. Full membership must be approved in the application ticket."

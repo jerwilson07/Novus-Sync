@@ -34,12 +34,17 @@ def projection_provider(environ=None):
             or token in (env.get("CP_APEX_EVIDENCE_HTTPS_TOKEN"),env.get("CP_MEMBERSHIP_HTTPS_TOKEN"),env.get("RANKING_REGISTRY_TOKEN"))):
         raise ValueError("Dedicated projection host and credential required")
 
-    async def load(discord_id,episode_id):
+    async def load(discord_id,episode_id,*,review_deadline=None):
         if not positive(discord_id) or not positive(episode_id):
             raise ValueError("Invalid projection identity")
+        body={"discord_id":discord_id,"episode_id":episode_id}
+        if review_deadline is not None:
+            if not positive(review_deadline) or review_deadline>int(time.time()):
+                raise ValueError("Exact expired review deadline required")
+            body["review_deadline"]=review_deadline
         timeout=aiohttp.ClientTimeout(total=2.5)
         async with aiohttp.ClientSession(timeout=timeout,trust_env=False) as session:
-            async with session.post(url,json={"discord_id":discord_id,"episode_id":episode_id},
+            async with session.post(url,json=body,
                 headers={"Authorization":"Bearer "+token,"Accept":"application/json","Cache-Control":"no-store"},
                 allow_redirects=False) as response:
                 if response.status!=200 or response.content_type!="application/json":
@@ -50,7 +55,7 @@ def projection_provider(environ=None):
                     if len(raw)>MAX_RESPONSE:
                         raise ValueError("Projection response too large")
                 data=json.loads(raw,object_pairs_hook=unique_object,parse_constant=reject_constant)
-        if not valid_projection(data,discord_id=discord_id,episode_id=episode_id,now=int(time.time())):
+        if not valid_projection(data,discord_id=discord_id,episode_id=episode_id,now=int(time.time()),review_deadline=review_deadline):
             raise ValueError("Projection evidence unavailable")
         return data
     return load

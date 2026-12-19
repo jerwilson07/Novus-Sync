@@ -454,11 +454,50 @@ class TrialLifecycleCog(commands.Cog):
         embed.set_thumbnail(url=novus_icon_url(guild))
         return embed
 
+    async def add_deadline_cp_review(self,embed,guild,member,row):
+        from trial_cp_notice import add_trial_cp_notice,notice_enabled,deadline_review_status
+        if not notice_enabled() or row["decision"]:
+            return
+        deadline=store.parse(row["deadline"])
+        if deadline>utcnow():
+            return
+        state=await add_trial_cp_notice(embed,self.bot,guild,member,row["episode_id"],
+            include_lifetime=False,review_deadline=int(deadline.timestamp()))
+        if state is not None:
+            for i,field in enumerate(embed.fields):
+                if field.name=="Status":
+                    embed.set_field_at(i,name="Status",value=deadline_review_status(state,row["eligible"]==1),inline=False)
+                    break
+
+    async def refresh_deadline_cp_review(self,guild,member,row):
+        """Update the existing private review, only if verified visible content changed."""
+        from trial_cp_notice import notice_enabled,notice_content_key
+        if not notice_enabled() or not row["staff_message"] or row["decision"]:
+            return
+        channel=guild.get_channel(MOD_CHAT_ID)
+        if not isinstance(channel,discord.TextChannel) or channel.permissions_for(guild.default_role).view_channel:
+            return
+        msg=await channel.fetch_message(row["staff_message"])
+        if msg.author.id!=self.bot.user.id or not msg.embeds:
+            return
+        old=msg.embeds[0]
+        if (old.footer.text!=FOOTER or old.description!=member.mention
+                or old.title not in (f"{STATUS_WARNING} Trial Expired",f"{STATUS_WARNING} Trial Expiring")
+                or not any(f.name=="Deadline" and f.value==deadline_tag(store.parse(row["deadline"])) for f in old.fields)):
+            return
+        embed=old.copy()
+        await self.add_deadline_cp_review(embed,guild,member,row)
+        if notice_content_key(old)!=notice_content_key(embed):
+            await msg.edit(embed=embed,allowed_mentions=discord.AllowedMentions.none())
+
     async def post_review(self,guild,member,row,line):
         channel=guild.get_channel(MOD_CHAT_ID)
         if not isinstance(channel,discord.TextChannel):
             return
         embed=self.review_embed(guild,member,row,line)
+        from trial_cp_notice import notice_enabled
+        if notice_enabled() and not channel.permissions_for(guild.default_role).view_channel:
+            await self.add_deadline_cp_review(embed,guild,member,row)
         # Recover an already delivered review after a crash between send and
         # SQLite commit. Deadline and member together identify this review.
         async for msg in channel.history(limit=100):
@@ -844,7 +883,10 @@ class TrialLifecycleCog(commands.Cog):
         line=None
         if need_progress:
             try:
-                _,line,_,_=await progress.entry(tc,guild,member,now)
+                from trial_cp_notice import notice_enabled
+                # Deadline review requires pathway evidence independently of CP.
+                options={"include_cp":False} if due and notice_enabled() else {}
+                _,line,_,_=await progress.entry(tc,guild,member,now,**options)
                 eligible=REVIEW_LINK in line
                 if row["eligible"]!=int(eligible):
                     store.patch(row,eligible=int(eligible))
@@ -962,6 +1004,7 @@ class TrialLifecycleCog(commands.Cog):
             row=store.event(eid,deadline)
             if row["staff_message"]:
                 await self.refresh_staff_review_layout(guild,member,row)
+                await self.refresh_deadline_cp_review(guild,member,row)
                 await self.sync_status_request(guild,row)
             if row["staff_message"] and not row["followup"] and now>=deadline+dt.timedelta(hours=48):
                 # Give staff a full 48 hours from the actual review delivery,
