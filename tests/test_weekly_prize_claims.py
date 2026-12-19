@@ -27,18 +27,36 @@ class WinnerClaimsTests(unittest.TestCase):
                           {"embeds":[SimpleNamespace(title="Nex BOTW has started!",url="https://wiseoldman.net/competitions/123")]}):
             self.assertEqual(w.ended_notice_ids(SimpleNamespace(**(vars(message)|overrides)),now),{})
 
-    def test_reward_claim_opening_card_and_scoped_notifications(self):
-        row = dict(kind="ROTW",title="TFA~ ROTW",gain=57,competition_id=123)
-        card = w.reward_claim_card(row,"<@55>")
-        self.assertIn("<:pb1:1572259759548272752>",card.title)
-        self.assertIn("**TFA**",card.description)
-        self.assertIn("**57 KC gained**",card.description)
-        self.assertIn("Staff will coordinate reward delivery here.",card.description)
-        roles = {rid:SimpleNamespace(id=rid,mentionable=True) for rid in w.REWARD_PING_STAFF}
-        guild = SimpleNamespace(me=object(),get_role=roles.get)
-        blocked = min(roles)
-        channel = SimpleNamespace(permissions_for=lambda role: SimpleNamespace(view_channel=getattr(role,"id",None)!=blocked,mention_everyone=False))
-        self.assertEqual({r.id for r in w.reward_notification_roles(guild,channel)},set(roles)-{blocked})
+    def test_reward_claim_opening_card_and_topic_compatibility(self):
+        from weekly_claim_identity import claim_topic_matches, reward_claim_topic, legacy_claim_topic
+        for category in ("BOTW", "ROTW"):
+            row = dict(kind=category,title=f"TFA~ {category}",gain=57,competition_id=123,rsn="g1msalmon",discord_id=55)
+            card = w.reward_claim_card(row)
+            self.assertEqual(card.title, f"<:pb1:1572259759548272752> {category} | Reward Claim")
+            self.assertEqual(card.description, "**TFA**\n**Winner:** g1msalmon\n1st place · **57 KC gained**\n\n[View WOM Standings](https://wiseoldman.net/competitions/123)")
+            self.assertEqual(card.color.value, w.CHAMPAGNE)
+            self.assertNotIn("<@", card.description)
+            topic = reward_claim_topic(category, 123)
+            self.assertTrue(claim_topic_matches(topic, 123, 55))
+            self.assertFalse(claim_topic_matches(topic, 456, 55))
+            self.assertTrue(claim_topic_matches(legacy_claim_topic(123, 55), 123, 55))
+            self.assertFalse(claim_topic_matches(legacy_claim_topic(123, 56), 123, 55))
+            button = SimpleNamespace(custom_id="novus:weeklypayout:123", label="Confirm Reward Delivery",
+                                     style=w.discord.ButtonStyle.success, disabled=False)
+            message = SimpleNamespace(author=SimpleNamespace(id=77), webhook_id=None, attachments=[],
+                                      embeds=[w.legacy_reward_claim_card(row,"<@55>")],
+                                      content=" ".join(f"<@&{rid}>" for rid in w.REWARD_PING_STAFF),
+                                      components=[SimpleNamespace(children=[button])])
+            self.assertTrue(w.reward_opening_matches(message,row,77))
+            self.assertFalse(w.reward_opening_matches(message,row,78))
+            message.content = "Staff conversation"
+            self.assertFalse(w.reward_opening_matches(message,row,77))
+            message.content = ""
+            message.embeds = [card]
+            button.label = "Confirm Delivery"
+            self.assertTrue(w.reward_opening_matches(message,row,77))
+            button.custom_id = "novus:weeklypayout:456"
+            self.assertFalse(w.reward_opening_matches(message,row,77))
 
     def test_weekly_announcement_branding(self):
         start = w.parse_time("2026-12-14T15:00:00Z")
@@ -263,15 +281,99 @@ class WinnerWorkflowIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(w.selection_confirmed(w.selection_row(456)))
             w.reserve_selection(123,55,"nex",now,recorded=True)
             await cog.combined_selection_handoffs(guild,now)
+            channel.send.assert_not_awaited()
+            saturday = w.weekly_creation_at(end)
+            self.assertEqual(saturday, w.parse_time("2026-12-12T14:00:00Z"))
+            cog.ensure_next_wom = AsyncMock(return_value={"BOTW":1001,"ROTW":1002})
+            cog.publish_next_week = AsyncMock(return_value=1003)
+            await cog.combined_selection_handoffs(guild,saturday-dt.timedelta(seconds=1))
+            channel.send.assert_not_awaited()
+            cog.ensure_next_wom.assert_not_awaited()
+            guild.id = w.GUILD
+            await cog.combined_selection_handoffs(guild,saturday)
             channel.send.assert_awaited_once()
+            cog.ensure_next_wom.assert_awaited_once()
+            cog.publish_next_week.assert_awaited_once()
+            self.assertEqual(channel.send.await_args.kwargs["content"],"Upcoming WOM competitions verified.")
+            self.assertEqual(channel.send.await_args.kwargs["allowed_mentions"].users,False)
             card=channel.send.await_args.kwargs["embed"]
             self.assertIn("Nex",card.fields[0].value)
             self.assertIn("Theatre of Blood",card.fields[1].value)
             self.assertEqual(w.selection_row(123)["message_id"],999)
             self.assertEqual(w.selection_row(456)["message_id"],999)
             w.initialize()
-            await cog.combined_selection_handoffs(guild,now)
+            cog.bot.user.id = 77
+            channel.fetch_message = AsyncMock(return_value=SimpleNamespace(id=999,author=SimpleNamespace(id=77),
+                embeds=[card],content="Upcoming WOM competitions verified.",edit=AsyncMock()))
+            await cog.combined_selection_handoffs(guild,saturday)
             self.assertEqual(channel.send.await_count,1)
+            channel.fetch_message.return_value.edit.assert_not_awaited()
+            cog.ensure_next_wom.reset_mock()
+            cog.planning_channel.side_effect=RuntimeError("planning channel unavailable")
+            await cog.combined_selection_handoffs(guild,saturday+dt.timedelta(minutes=15))
+            cog.ensure_next_wom.assert_awaited_once()
+
+    async def test_failed_automatic_creation_posts_silent_review_once(self):
+        end = w.parse_time("2026-12-11T20:00:00Z")
+        now = w.weekly_creation_at(end)
+        recipient = SimpleNamespace(id=w.HOKAGE_ID)
+        channel = SimpleNamespace(send=AsyncMock(return_value=SimpleNamespace(id=999)),
+            permissions_for=lambda member:SimpleNamespace(view_channel=True))
+        guild = SimpleNamespace(id=w.GUILD,fetch_member=AsyncMock(return_value=recipient))
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")):
+            w.initialize()
+            for cid,kind,pid,uid,metric in ((123,"BOTW",7,55,"nex"),(456,"ROTW",8,66,"theatre_of_blood")):
+                w.save_observation(cid,kind,kind,end,(30,pid,"player"),uid,end)
+                w.reserve_selection(cid,uid,metric,end,recorded=True)
+            w.reserve_announcement(123,456)
+            w.announcement_posted(123,456,777)
+            cog = w.WeeklyPrizeClaims(SimpleNamespace(user=SimpleNamespace(id=77)))
+            cog.planning_channel = AsyncMock(return_value=channel)
+            cog.ensure_next_wom = AsyncMock(side_effect=RuntimeError("test upstream failure"))
+            cog.publish_next_week = AsyncMock()
+            await cog.combined_selection_handoffs(guild,now-dt.timedelta(seconds=1))
+            channel.send.assert_not_awaited()
+            await cog.combined_selection_handoffs(guild,now)
+            channel.send.assert_awaited_once()
+            sent = channel.send.await_args.kwargs
+            self.assertNotIn(f"<@{w.HOKAGE_ID}>",sent["content"])
+            self.assertFalse(sent["allowed_mentions"].users)
+            guild.fetch_member.assert_not_awaited()
+            self.assertIn("Check existing WOM competitions",sent["content"])
+            cog.publish_next_week.assert_not_awaited()
+            channel.fetch_message = AsyncMock(return_value=SimpleNamespace(id=999,
+                author=SimpleNamespace(id=77),embeds=[sent["embed"]],content=sent["content"],edit=AsyncMock()))
+            await cog.combined_selection_handoffs(guild,now+dt.timedelta(minutes=15))
+            self.assertEqual(channel.send.await_count,1)
+            channel.fetch_message.return_value.edit.assert_not_awaited()
+
+    async def test_saturday_creation_only_with_both_selections_and_existing_reconciliation(self):
+        end=w.parse_time("2026-12-18T20:00:00Z")
+        due=w.weekly_creation_at(end)
+        start,finish=w.next_competition_window(end)
+        rows=[dict(competition_id=123,kind="BOTW",end_at=end.isoformat(),discord_id=55),
+              dict(competition_id=456,kind="ROTW",end_at=end.isoformat(),discord_id=66)]
+        selections=[dict(discord_id=55,metric="nex",post_state="recorded"),
+                    dict(discord_id=66,metric="theatre_of_blood",post_state="recorded")]
+        candidates=[dict(id=1001,title="BOTW | Nex",groupId=w.GROUP,type="classic",startsAt=start.isoformat(),
+                         endsAt=finish.isoformat(),metrics=[{"metric":"nex"}]),
+                    dict(id=1002,title="ROTW | Theatre of Blood",groupId=w.GROUP,type="classic",
+                         startsAt=start.isoformat(),endsAt=finish.isoformat(),metrics=[{"metric":"theatre_of_blood"}])]
+        bot=SimpleNamespace(http_session=SimpleNamespace(post=Mock()))
+        cog=w.WeeklyPrizeClaims(bot)
+        cog.get=AsyncMock(side_effect=lambda path,*args: candidates if "/groups/" in path else
+                          next(c for c in candidates if path.endswith(str(c["id"]))))
+        with tempfile.TemporaryDirectory() as directory, patch.object(w,"DB",os.path.join(directory,"test.db")), patch.dict(os.environ,{"WOM_AUTO_CREATE_ENABLED":"true","WOM_WINNER_PREFLIGHT_ONLY":"false","WOM_GROUP_VERIFICATION_CODE":"test-only"}):
+            w.initialize()
+            self.assertEqual(await cog.ensure_next_wom(rows,selections,due-dt.timedelta(seconds=1)),{})
+            self.assertEqual(await cog.ensure_next_wom(rows,[selections[0],None],due),{})
+            self.assertEqual(await cog.ensure_next_wom([],[],due),{})
+            cog.get.assert_not_awaited()
+            self.assertEqual(await cog.ensure_next_wom(rows,selections,due),{"BOTW":1001,"ROTW":1002})
+            self.assertEqual(await cog.ensure_next_wom(rows,selections,due+dt.timedelta(hours=1)),{"BOTW":1001,"ROTW":1002})
+            bot.http_session.post.assert_not_called()
+            with w.sqlite3.connect(w.DB) as c:
+                self.assertEqual(c.execute("SELECT COUNT(*) FROM weekly_wom_creation WHERE state='verified'").fetchone()[0],2)
 
     async def test_combined_selection_deadline_and_legacy_edit(self):
         end = w.parse_time("2026-12-11T20:00:00Z")
@@ -457,6 +559,63 @@ class ActivityPaginationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PayoutArchiveRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_layout_migrates_unpaid_claim_once_without_payment(self):
+        class FakeChannel:
+            id = 42
+            category_id = w.CATEGORY
+            topic = w.legacy_claim_topic(123, 55)
+
+            async def history(self, **kwargs):
+                yield message
+
+            async def edit(self, **kwargs):
+                self.topic = kwargs["topic"]
+
+        channel = FakeChannel()
+        guild = SimpleNamespace(id=w.GUILD, fetch_channel=AsyncMock(return_value=channel),
+                                fetch_member=AsyncMock(return_value=SimpleNamespace(id=55)))
+        channel.guild = guild
+        channel.fetch_message = AsyncMock()
+        bot = SimpleNamespace(user=SimpleNamespace(id=77))
+        cog = w.WeeklyPrizeClaims(bot)
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                w, "DB", os.path.join(directory, "test.db")), patch.object(
+                w.discord, "TextChannel", FakeChannel), patch.object(w,"private_ticket",return_value=True):
+            w.initialize()
+            now = dt.datetime.now(w.UTC)
+            w.save_observation(123, "BOTW", "Nex BOTW", now, (10, 7, "player7"), 55, now)
+            with w.sqlite3.connect(w.DB) as db:
+                db.execute("UPDATE weekly_prize_claims SET ticket_state='created',ticket_id=42 WHERE competition_id=123")
+            row = w.claim_row(123)
+            button = SimpleNamespace(custom_id="novus:weeklypayout:123",label="Confirm Reward Delivery",
+                                     style=w.discord.ButtonStyle.success,disabled=False)
+            message = SimpleNamespace(id=99,author=bot.user,webhook_id=None,attachments=[],
+                                      embeds=[w.legacy_reward_claim_card(row,"<@55>")],
+                                      content=" ".join(f"<@&{rid}>" for rid in w.REWARD_PING_STAFF),
+                                      components=[SimpleNamespace(children=[button])])
+            async def edit_message(**kwargs):
+                message.content = kwargs["content"] or ""
+                message.embeds = [kwargs["embed"]]
+                button.label = kwargs["view"].children[0].item.label
+            message.edit = AsyncMock(side_effect=edit_message)
+            channel.fetch_message.return_value = message
+
+            await cog.refresh_open_reward_claims(guild)
+            self.assertEqual(channel.topic,w.reward_claim_topic("BOTW",123))
+            self.assertEqual(message.content,"")
+            self.assertEqual(button.label,"Confirm Delivery")
+            self.assertIsNone(w.payout_row(123))
+            self.assertEqual(w.claim_row(123)["ticket_id"],42)
+            self.assertEqual(w.claim_row(123)["ticket_state"],"created")
+            await cog.refresh_open_reward_claims(guild)
+            message.edit.assert_awaited_once()
+            # Paid-but-not-archived tickets stay untouched even with legacy topics.
+            channel.topic = w.legacy_claim_topic(123,55)
+            with w.sqlite3.connect(w.DB) as db:
+                db.execute("INSERT INTO weekly_payouts VALUES (?,?,?)",(123,56,now.isoformat()))
+            await cog.refresh_open_reward_claims(guild)
+            message.edit.assert_awaited_once()
+
     async def test_payout_authorization_receipt_and_archive_retry(self):
         # Simulate the archive adapter failing before a verified closure.
         # Recording payment must remain idempotent and the receipt must be reused.
