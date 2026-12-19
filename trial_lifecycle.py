@@ -79,8 +79,22 @@ def unfinished():
             WHERE decision IS NULL OR decision_dm IS NULL OR staff_final IS NULL""").fetchall()
 
 def extend(row, base, now, days, actor):
-    deadline = extension_deadline(parse(row["deadline"]), now, days)
+    if (base is None or type(actor) is not int or actor<=0 or
+            now.tzinfo is None or base.tzinfo is None):
+        raise ValueError("Current staff and verified trial deadline required.")
+    previous = parse(row["deadline"])
+    if previous>now:
+        raise ValueError("The trial deadline has not expired.")
+    deadline = extension_deadline(previous, now, days)
     with closing(db()) as c,c:
+        # Serialize the deadline check and update even if another staff
+        # request arrived through a different review card/process.
+        c.execute("BEGIN IMMEDIATE")
+        saved = c.execute("SELECT base_deadline,deadline FROM trial_deadline_extensions WHERE episode_id=?",
+                          (row["episode_id"],)).fetchone()
+        effective = saved["deadline"] if saved and saved["base_deadline"]==stamp(base) else stamp(base)
+        if row["deadline"]!=effective:
+            raise ValueError("The trial deadline changed. Use the current review.")
         changed = c.execute("""UPDATE trial_lifecycle_events SET decision='extended',actor=?,decided_at=?,new_deadline=?
             WHERE episode_id=? AND deadline=? AND decision IS NULL""",
             (actor,stamp(now),stamp(deadline),row["episode_id"],row["deadline"])).rowcount
@@ -121,3 +135,4 @@ def concluded_review(member_id,actor,deadline_start,deadline_end):
             AND deadline>=? AND deadline<?""",
             (member_id,actor,stamp(deadline_start),stamp(deadline_end))).fetchall()
     return rows[0] if len(rows)==1 else None
+

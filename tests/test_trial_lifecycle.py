@@ -31,6 +31,22 @@ class TrialLifecycleTests(unittest.TestCase):
             store.extend(self.row,self.deadline,now,7,789)
         self.assertEqual(store.ensure_event(1,123,"raidtrial",new)["decision"],None)
 
+    def test_stale_and_early_extension_cannot_replace_current_deadline(self):
+        with self.assertRaisesRegex(ValueError,"not expired"):
+            store.extend(self.row,self.deadline,self.deadline-dt.timedelta(seconds=1),3,456)
+        # A stale review with a wrong base must not create an override.
+        with self.assertRaisesRegex(ValueError,"deadline changed"):
+            store.extend(self.row,self.deadline-dt.timedelta(days=1),self.deadline,3,456)
+        self.assertIsNone(store.event(1,self.deadline)["decision"])
+        new=store.extend(self.row,self.deadline,self.deadline,3,456)
+        current=store.ensure_event(1,123,"raidtrial",new)
+        next_deadline=store.extend(current,self.deadline,new,7,789)
+        self.assertEqual(store.effective_deadline(1,self.deadline),next_deadline)
+        self.assertEqual(next_deadline,new+dt.timedelta(days=7))
+        with self.assertRaises(ValueError):
+            store.extend(self.row,self.deadline,next_deadline,3,456)
+        self.assertEqual(store.effective_deadline(1,self.deadline),next_deadline)
+
     def test_deliveries_survive_reinitialization(self):
         store.patch(self.row,reminder="sent",expired_dm="blocked",staff_message=42)
         store.init()
@@ -125,3 +141,53 @@ class DeadlineCPReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Lifetime",card.fields[1].value)
         self.assertEqual(len(card.fields),2)
         bot.trial_cp_notice_provider.assert_awaited_with(20,7,review_deadline=int(deadline.timestamp()))
+
+
+class TrialDecisionAuthorizationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_revoked_staff_cannot_extend_and_fresh_staff_can(self):
+        import asyncio
+        from types import SimpleNamespace as Obj
+        from unittest.mock import AsyncMock,Mock
+        from cogs.trial_lifecycle_cog import TrialLifecycleCog
+        from novus_roles import GUILD_ID,MOD_CHAT_ID,ROLE_IDS,STAFF_IDS
+        now=dt.datetime(2026,12,19,20,tzinfo=UTC)
+        start=now-dt.timedelta(days=15)
+        from trial_policy import trial_deadline
+        deadline=trial_deadline(start,"raidtrial")
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with patch.object(store,"DB",str(Path(tmp.name)/"trial.sqlite")):
+            store.init()
+            row=store.ensure_event(7,20,"raidtrial",deadline)
+            store.patch(row,staff_message=42)
+            member=Obj(id=20,bot=False,roles=[Obj(id=ROLE_IDS[x]) for x in ("verified","trial member")],
+                       remove_roles=AsyncMock())
+            staff_actor=Obj(id=99,bot=False,roles=[Obj(id=next(iter(STAFF_IDS)))])
+            revoked=Obj(id=99,bot=False,roles=[])
+            live_actor=revoked
+            async def fetch_member(did):
+                return member if did==20 else live_actor
+            guild=Obj(id=GUILD_ID,fetch_member=AsyncMock(side_effect=fetch_member))
+            interaction=Obj(guild_id=GUILD_ID,channel_id=MOD_CHAT_ID,guild=guild,
+                            user=staff_actor,response=Obj(defer=AsyncMock()))
+            tc=Obj(trial_timing=AsyncMock(return_value=("raidtrial",start,deadline)))
+            verify=Obj(lock=Mock(side_effect=lambda *_:asyncio.Lock()))
+            analytics=Obj(lock=Mock(side_effect=lambda *_:asyncio.Lock()))
+            cogs={"TrialKCEligibilityCog":tc,"VerifyCog":verify,"TrialAnalyticsCog":analytics}
+            cog=Obj(bot=Obj(get_cog=cogs.get),lock=asyncio.Lock(),
+                    finish_decision=AsyncMock(),refresh_report=AsyncMock())
+            with patch("cogs.trial_lifecycle_cog.episode",return_value={"episode_id":7}),patch(
+                    "cogs.trial_lifecycle_cog.utcnow",return_value=now),patch(
+                    "cogs.trial_lifecycle_cog.notice",new_callable=AsyncMock) as notice:
+                await TrialLifecycleCog.decide(cog,interaction,42,3)
+                self.assertIsNone(store.event(7,deadline)["decision"])
+                self.assertIn("Staff authorization changed",notice.await_args.args[2])
+                cog.finish_decision.assert_not_awaited()
+                live_actor=staff_actor
+                await TrialLifecycleCog.decide(cog,interaction,42,3)
+                record=store.event(7,deadline)
+                self.assertEqual(record["decision"],"extended")
+                self.assertEqual(record["actor"],99)
+                self.assertEqual(store.effective_deadline(7,deadline),now+dt.timedelta(days=3))
+                member.remove_roles.assert_not_awaited()
+                cog.finish_decision.assert_awaited_once()

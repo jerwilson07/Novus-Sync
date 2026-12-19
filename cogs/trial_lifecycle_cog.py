@@ -385,35 +385,41 @@ class TrialLifecycleCog(commands.Cog):
                 current=episode(member.id)
                 if not tc or not verify or not analytics or not current or current["episode_id"]!=row["episode_id"] or not is_trial(member):
                     raise ValueError("The member's active trial no longer matches this review.")
-                pathway,start,deadline=await tc.trial_timing(guild,member)
-                if not deadline or store.stamp(deadline)!=row["deadline"] or pathway!=row["pathway"] or deadline>utcnow():
-                    raise ValueError("The trial deadline changed. Use the current review.")
-                if action in (3,7):
-                    new=store.extend(row,trial_deadline(start,pathway),utcnow(),action,interaction.user.id)
-                    response=f"{check()} Trial extended to {deadline_tag(new)}."
-                elif action=="conclude":
-                    trial_role=guild.get_role(ROLE_IDS["trial member"])
-                    if trial_role is None:
-                        raise ValueError("Trial Member role unavailable.")
-                    # Use the same per-member role lock as /approve; never remove a
-                    # full member's roles or change the verified status.
-                    async with verify.lock(member):
-                        async with analytics.lock(member.id):
-                            member=await guild.fetch_member(member.id)
-                            current=episode(member.id)
-                            if not current or current["episode_id"]!=row["episode_id"] or not is_trial(member) or any(r.id==ROLE_IDS["member"] for r in member.roles):
-                                raise ValueError("Member roles changed; no trial role was removed.")
-                            await member.remove_roles(trial_role,reason=f"Trial concluded by {interaction.user.id}")
+                # Both decisions share the role-transition and analytics locks.
+                # A stale review must not extend or conclude a graduated trial.
+                async with verify.lock(member):
+                    async with analytics.lock(member.id):
+                        member=await guild.fetch_member(member.id)
+                        current=episode(member.id)
+                        if (member.bot or not current or current["episode_id"]!=row["episode_id"]
+                                or not is_trial(member) or any(r.id==ROLE_IDS["member"] for r in member.roles)):
+                            raise ValueError("Member roles changed; no trial decision was recorded.")
+                        pathway,start,deadline=await tc.trial_timing(guild,member)
+                        if not deadline or store.stamp(deadline)!=row["deadline"] or pathway!=row["pathway"] or deadline>utcnow():
+                            raise ValueError("The trial deadline changed. Use the current review.")
+                        # The interaction snapshot can predate a staff demotion.
+                        # Recheck after timing I/O, immediately before mutation.
+                        actor=await guild.fetch_member(interaction.user.id)
+                        if actor.id!=interaction.user.id or actor.bot or not staff(actor) or actor.id==member.id:
+                            raise ValueError("Staff authorization changed. No trial decision was recorded.")
+                        if action in (3,7):
+                            new=store.extend(row,trial_deadline(start,pathway),utcnow(),action,actor.id)
+                            response=f"{check()} Trial extended to {deadline_tag(new)}."
+                        elif action=="conclude":
+                            trial_role=guild.get_role(ROLE_IDS["trial member"])
+                            if trial_role is None:
+                                raise ValueError("Trial Member role unavailable.")
+                            await member.remove_roles(trial_role,reason=f"Trial concluded by {actor.id}")
                             member=await guild.fetch_member(member.id)
                             if is_trial(member):
                                 raise RuntimeError("Trial role removal not confirmed")
                             from cogs.trial_analytics_cog import close_episode
-                            close_episode(current,"concluded",f"staff:{interaction.user.id}")
-                            store.patch(row,decision="concluded",actor=interaction.user.id,decided_at=store.stamp(utcnow()),conclusion_reason=reason)
+                            close_episode(current,"concluded",f"staff:{actor.id}")
+                            store.patch(row,decision="concluded",actor=actor.id,decided_at=store.stamp(utcnow()),conclusion_reason=reason)
                             store.mark_dirty()
-                    response=f"{check()} Trial concluded. Verified and other roles preserved."
-                else:
-                    raise ValueError("Unknown trial action.")
+                            response=f"{check()} Trial concluded. Verified and other roles preserved."
+                        else:
+                            raise ValueError("Unknown trial action.")
                 await notice(interaction,True,response,ephemeral=True)
             except ValueError as exc:
                 await notice(interaction,True,str(exc),ephemeral=True)
@@ -1102,3 +1108,4 @@ async def setup(bot):
     bot.add_view(ReviewView(cog))
     bot.add_view(StatusResponseView(cog))
     bot.add_view(TrialActionView(cog))
+
