@@ -77,27 +77,35 @@ WEEKLY_PLANNING_TITLE = "Novus | Next BOTW & ROTW"
 LEGACY_WEEKLY_PLANNING_TITLE = "Next Weekly Competitions"
 
 
-def weekly_activity_text(guild, metric, url=None):
+def weekly_activity_text(guild, metric, url=None, *, bold_link=False):
     name = discord.utils.escape_markdown(metric.replace("_", " ").title().replace(" Of ", " of "))
     activity = f"[{name}]({url})" if url else f"**{name}**"
+    if url and bold_link:
+        activity = f"**{activity}**"
     return weekly_activity_icon(guild, metric) + activity
 
 
+WEEKLY_EVENT_END_LINE = "**Ends:** Friday at 2 PM ET"
+
+
 def weekly_event_description(guild, metrics, urls):
-    """Compact native event description with the same verified links as the public card."""
+    """Native event card carries the full weekly details and clickable standings."""
     return "\n\n".join(
-        f"**{label}:** {weekly_activity_text(guild, metrics[category], url)}"
-        for category, label, url in zip(
-            ("BOTW", "ROTW"), ("Boss of the Week", "Raid of the Week"), urls))
+        [f"**{label}:** {weekly_activity_text(guild, metrics[category], url, bold_link=True)}"
+         for category, label, url in zip(
+            ("BOTW", "ROTW"), ("Boss of the Week", "Raid of the Week"), urls)]
+        + [WEEKLY_EVENT_END_LINE])
 
 
 def weekly_event_activities(description, ids):
     """Recognise exactly the old or new two-competition description."""
     legacy = r"\*\*(Boss of the Week|Raid of the Week):\*\* ([^\n]+)\n(https://wiseoldman\.net/competitions/([1-9][0-9]*))"
     linked = r"\*\*(Boss of the Week|Raid of the Week):\*\* (?:<a?:[A-Za-z0-9_]+:\d+> )?\[([^\]\n]+)\]\((https://wiseoldman\.net/competitions/([1-9][0-9]*))\)"
+    bold_linked = linked.replace(r"\[", r"\*\*\[", 1) + r"\*\*"
     text = description or ""
-    for pattern in (legacy, linked):
-        match = re.fullmatch(pattern + r"\n\n" + pattern, text)
+    for pattern in (legacy, linked, bold_linked):
+        suffix = r"\n\n" + re.escape(WEEKLY_EVENT_END_LINE) if pattern == bold_linked else ""
+        match = re.fullmatch(pattern + r"\n\n" + pattern + suffix, text)
         if match:
             rows = (match.groups()[:4], match.groups()[4:])
             result = {label: (name, url, int(cid)) for label, name, url, cid in rows}
@@ -138,6 +146,7 @@ def weekly_announcement_content(guild, event_id, mention=None):
 
 
 def weekly_announcement_card(guild, event_id, start, finish, metrics, urls):
+    """Legacy rich card retained for recognizing/testing prior announcements."""
     card = discord.Embed(title=WEEKLY_ANNOUNCEMENT_TITLE, color=CHAMPAGNE,
         description=weekly_schedule_text(start, finish))
     for category, url in zip(("BOTW", "ROTW"), urls):
@@ -1121,9 +1130,19 @@ class WeeklyPrizeClaims(commands.Cog):
                     or getattr(event,"status",None)==discord.EventStatus.cancelled):
                 raise ValueError("Existing weekly event is split or conflicts; staff review")
 
+        def native_post_content(message,event_id):
+            return message.content in {
+                weekly_announcement_content(guild,event_id),
+                weekly_announcement_content(guild,event_id,f"<@&{EVENTS_ROLE_ID}>"),
+            }
+
         def verify_post(message,event_id):
-            if (message.author.id!=bot_id or getattr(message,"webhook_id",None)
-                    or post_refs(message)!=set(ids)
+            if message.author.id!=bot_id or getattr(message,"webhook_id",None):
+                raise ValueError("Existing weekly announcement author conflicts; staff review")
+            if not message.embeds and native_post_content(message,event_id):
+                return
+            # Migrate only a legacy, paired rich card linked to this exact event.
+            if (post_refs(message)!=set(ids)
                     or len(message.embeds)!=1 or message.embeds[0].title not in (title, LEGACY_WEEKLY_ANNOUNCEMENT_TITLE, WEEKLY_ANNOUNCEMENT_TITLE)
                     or f"https://discord.com/events/{guild.id}/{event_id}" not in ((message.content or "") + "\n" + (message.embeds[0].description or ""))):
                 raise ValueError("Existing weekly announcement is split or conflicts; staff review")
@@ -1138,11 +1157,16 @@ class WeeklyPrizeClaims(commands.Cog):
         if len(matching)>1:
             raise ValueError("Multiple weekly events already exist; staff review")
         # Check posts before creating anything, including split legacy posts.
+        with sqlite3.connect(DB,timeout=15) as conn:
+            known_posts = {row[0] for row in conn.execute(
+                "SELECT object_id FROM weekly_publication WHERE wom_id IN (?,?) AND stage='post' AND object_id IS NOT NULL",ids)}
         posts=[]
         async for message in channel.history(limit=None,after=selection_deadline(end)-dt.timedelta(days=2)):
-            if post_refs(message):
+            if (message.id in known_posts or post_refs(message)
+                    or (matching and native_post_content(message,matching[0].id))):
                 posts.append(message)
-        if len(posts)>1 or (posts and (post_refs(posts[0])!=set(ids) or posts[0].author.id!=bot_id)):
+        if (len(posts)>1 or len(known_posts)>1
+                or (posts and (posts[0].author.id!=bot_id or (known_posts and posts[0].id not in known_posts)))):
             raise ValueError("Conflicting weekly announcements; staff review")
         if matching:
             event=matching[0]
@@ -1164,7 +1188,23 @@ class WeeklyPrizeClaims(commands.Cog):
             if event.creator_id!=bot_id:
                 raise ValueError("Created weekly event author mismatch")
         record("event",event.id)
-        card=weekly_announcement_card(guild,event.id,start,finish,metrics,urls)
+        desired_description = weekly_event_description(guild, metrics, urls)
+        if event.description != desired_description:
+            activities = weekly_event_activities(event.description, ids)
+            if (not activities or activities["Boss of the Week"][2] != ids[0]
+                    or activities["Raid of the Week"][2] != ids[1]
+                    or any(normalize_metric(activities[label][0]) != normalize_metric(metrics[category])
+                           for category,label in zip(("BOTW","ROTW"),("Boss of the Week","Raid of the Week")))):
+                raise ValueError("Weekly event description identity mismatch; staff review")
+            before = (event.id, event.creator_id, event.name, event.start_time, event.end_time,
+                      event.status, event.location)
+            await event.edit(description=desired_description)
+            event = await guild.fetch_scheduled_event(event.id)
+            verify_event(event)
+            if before != (event.id,event.creator_id,event.name,event.start_time,event.end_time,
+                          event.status,event.location) or event.description != desired_description:
+                raise ValueError("Weekly event description readback mismatch")
+            log.info("Weekly native event description polished in place event=%s",event.id)
         if posts:
             message=posts[0]
             verify_post(message,event.id)
@@ -1172,13 +1212,15 @@ class WeeklyPrizeClaims(commands.Cog):
             if not (message.content or "").startswith(mention + "\n"):
                 mention = None
             content = weekly_announcement_content(guild, event.id, mention)
-            if message.embeds[0].to_dict() != card.to_dict() or message.content != content:
-                await message.edit(content=content,embed=card,allowed_mentions=discord.AllowedMentions.none())
+            if message.embeds or message.content != content:
+                # Remove only the authored rich embed, not the native event
+                # link preview or the event itself. Do not notify the role again.
+                await message.edit(content=content,embeds=[],allowed_mentions=discord.AllowedMentions.none())
                 message=await channel.fetch_message(message.id)
                 verify_post(message,event.id)
-                if message.content != content or message.embeds[0].to_dict() != card.to_dict():
-                    raise ValueError("Weekly announcement polish readback mismatch")
-                log.info("Combined weekly announcement polished in place message=%s",message.id)
+                if message.content != content or message.embeds:
+                    raise ValueError("Native-only weekly announcement readback mismatch")
+                log.info("Combined weekly announcement native-only verified in place message=%s",message.id)
         else:
             if reconcile_only:
                 return event.id
@@ -1189,7 +1231,7 @@ class WeeklyPrizeClaims(commands.Cog):
             # The native event link in the message lets members open the upcoming
             # event and mark Interested before Monday, without another ping/post.
             announcement["content"] = weekly_announcement_content(guild, event.id, announcement["content"])
-            sent=await channel.send(embed=card,**announcement)
+            sent=await channel.send(**announcement)
             message=await channel.fetch_message(sent.id)
             verify_post(message,event.id)
         record("post",message.id)
