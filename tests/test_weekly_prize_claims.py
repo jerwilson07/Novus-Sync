@@ -73,10 +73,10 @@ class WinnerClaimsTests(unittest.TestCase):
         metrics = {"BOTW": "corrupted_gauntlet", "ROTW": "theatre_of_blood"}
         urls = (w.BASE + "123", w.BASE + "456")
         card = w.weekly_announcement_card(guild, 999, start, end, metrics, urls)
-        self.assertEqual(card.title, "Novus | BOTW & ROTW")
-        self.assertIn("[View Event]", card.description)
-        self.assertIn(f"<t:{int(start.timestamp())}:F>", card.description)
-        self.assertIn(f"<t:{int(end.timestamp())}:F>", card.description)
+        self.assertEqual(card.title, "NOVUS | BOTW & ROTW")
+        self.assertNotIn("[View Event]", card.description)
+        self.assertIn(f"<t:{int(start.timestamp())}:f>", card.description)
+        self.assertIn(f"<t:{int(end.timestamp())}:f>", card.description)
         self.assertNotIn("<:cg:123>", card.fields[0].value)
         self.assertIn("<:tob:456>", card.fields[1].value)
         self.assertIn(urls[0], card.fields[0].value)
@@ -109,7 +109,7 @@ class WinnerClaimsTests(unittest.TestCase):
         public = w.weekly_announcement_card(guild,999,start,finish,
             {"BOTW":selections[0]["metric"],"ROTW":selections[1]["metric"]},
             (w.BASE+"123",w.BASE+"456"))
-        self.assertEqual(final.description,public.description)
+        self.assertEqual(final.description,public.description + f"\n[View Event](https://discord.com/events/{guild.id}/999)")
         self.assertEqual(final.colour,public.colour)
         self.assertEqual(public.colour.value,w.CHAMPAGNE)
         for private_field,public_field in zip(final.fields,public.fields):
