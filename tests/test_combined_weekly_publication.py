@@ -40,6 +40,11 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
                 yield post
         async def send(**kwargs):
             post=SimpleNamespace(id=222,author=SimpleNamespace(id=77),webhook_id=None,content=kwargs.get("content") or "",embeds=[kwargs["embed"]])
+            async def edit(**changes):
+                post.content = changes.get("content", post.content)
+                post.embeds = [changes["embed"]] if "embed" in changes else post.embeds
+                return post
+            post.edit = AsyncMock(side_effect=edit)
             self.posts.append(post)
             return post
         self.channel=SimpleNamespace(history=history,send=AsyncMock(side_effect=send),
@@ -70,6 +75,23 @@ class CombinedPublicationTests(unittest.IsolatedAsyncioTestCase):
         with w.sqlite3.connect(w.DB) as conn:
             self.assertEqual(conn.execute("SELECT wom_id,stage,object_id FROM weekly_publication ORDER BY wom_id,stage").fetchall(),
                 [(123,"event",111),(123,"post",222),(456,"event",111),(456,"post",222)])
+
+    async def test_legacy_announcement_polished_without_reping_or_new_event(self):
+        await self.publish()
+        post = self.posts[0]
+        event_url = f"https://discord.com/events/{self.guild.id}/111"
+        post.content = f"{self.role.mention}\nMark **Interested** before Monday's launch: {event_url}"
+        post.embeds[0].title = w.LEGACY_WEEKLY_ANNOUNCEMENT_TITLE
+        post.embeds[0].description += f"\n[View Event]({event_url})"
+        await self.publish()
+        await self.publish()
+        self.channel.send.assert_awaited_once()
+        self.guild.create_scheduled_event.assert_awaited_once()
+        post.edit.assert_awaited_once()
+        self.assertEqual(post.edit.await_args.kwargs["allowed_mentions"].to_dict(), {"parse":[]})
+        self.assertEqual(post.content, w.weekly_announcement_content(self.guild,111,self.role.mention))
+        self.assertEqual(post.embeds[0].title, "NOVUS | BOTW & ROTW")
+        self.assertNotIn("View Event", post.embeds[0].description)
 
     async def test_no_publication_before_saturday_creation_time(self):
         self.now -= dt.timedelta(seconds=1)
