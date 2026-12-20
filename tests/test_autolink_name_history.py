@@ -2,9 +2,10 @@
 
 import asyncio
 import sqlite3
+import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import patch, AsyncMock
 
 from cogs.config_cog import (
     ConfigCog,
@@ -197,6 +198,51 @@ class HistoricalAutolinkTests(unittest.TestCase):
         self.assertEqual(result["history_links"][0][3], "alt")
         self.assertEqual(result["linked_members"], [])
         self.assertEqual(unclaimed, [])
+
+
+class SubmittedAutolinkTests(unittest.TestCase):
+    def reconcile(self, submitted_name, roster, existing=None, role="Member"):
+        account = member(22, "StaleNickname")
+        account.roles[0].name = role
+        guild = SimpleNamespace(id=1, members=[account], get_member=lambda mid: account if mid == 22 else None)
+        with tempfile.TemporaryDirectory() as directory:
+            db = directory + "/test.db"
+            real_connect = sqlite3.connect
+            with real_connect(db) as conn:
+                conn.execute("CREATE TABLE links (guild_id INTEGER, discord_id INTEGER, rsn TEXT, wom_id INTEGER, PRIMARY KEY(guild_id,discord_id))")
+                conn.execute("CREATE TABLE alt_links (guild_id INTEGER, discord_id INTEGER, rsn TEXT, wom_id INTEGER, PRIMARY KEY(guild_id,discord_id,rsn))")
+                if existing:
+                    conn.execute("INSERT INTO links VALUES (1,22,?,?)", existing)
+            cog = ConfigCog(SimpleNamespace())
+            with patch("cogs.config_cog.sqlite3.connect", side_effect=lambda *_: real_connect(db)), patch("cogs.config_cog.has_verifiable_wom_roster", return_value=True), patch.object(cog, "match_renamed_wom_accounts", new=AsyncMock()):
+                asyncio.run(cog.run_autolink_for_guild(
+                    guild, {"memberships": roster}, submitted_member=account, submitted_nickname=submitted_name
+                ))
+            with real_connect(db) as conn:
+                return (conn.execute("SELECT rsn,wom_id FROM links").fetchall(),
+                        conn.execute("SELECT rsn,wom_id FROM alt_links").fetchall())
+
+    def test_submitted_name_links_even_with_stale_discord_nickname(self):
+        primary, alts = self.reconcile("FMJordan", [wom(71, "fmjordan")])
+        self.assertEqual(primary, [("fmjordan", 71)])
+        self.assertEqual(alts, [])
+
+    def test_submitted_alt_links_with_primary(self):
+        primary, alts = self.reconcile("Main | Alt", [wom(71, "main"), wom(72, "alt")])
+        self.assertEqual(primary, [("main", 71)])
+        self.assertEqual(alts, [("alt", 72)])
+
+    def test_existing_wom_id_survives_confirmed_rename(self):
+        primary, _ = self.reconcile("disciplining", [wom(71, "disciplining")], ("8DE", 71))
+        self.assertEqual(primary, [("disciplining", 71)])
+
+    def test_missing_stable_id_cannot_be_replaced(self):
+        primary, _ = self.reconcile("NewName", [wom(72, "newname")], ("OldName", 71))
+        self.assertEqual(primary, [("OldName", 71)])
+
+    def test_verified_guest_is_not_automatically_linked(self):
+        primary, _ = self.reconcile("FMJordan", [wom(71, "fmjordan")], role="Verified")
+        self.assertEqual(primary, [])
 
 
 if __name__ == "__main__":
