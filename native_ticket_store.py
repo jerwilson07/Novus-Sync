@@ -140,6 +140,28 @@ class TicketStore:
             return [TicketRecord(*row) for row in db.execute(
                 "SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE state='open' AND channel_id IS NOT NULL ORDER BY number").fetchall()]
 
+    def lifecycle_inventory(self):
+        """Read-only counts and exception identifiers; never expose ticket contents."""
+        with self.transaction() as db:
+            counts=[tuple(row) for row in db.execute("""
+                SELECT kind,state,COUNT(*) FROM native_tickets_v1
+                GROUP BY kind,state ORDER BY kind,state""")]
+            pending=[tuple(row) for row in db.execute("""
+                SELECT number,kind,state FROM native_tickets_v1
+                WHERE state IN ('creating','archiving','archived')
+                ORDER BY number""")]
+            participants=[tuple(row) for row in db.execute("""
+                SELECT p.number,p.state,COUNT(*) FROM native_ticket_participants_v1 p
+                JOIN native_tickets_v1 t ON t.number=p.number
+                WHERE p.state!='active' AND t.state!='deleted'
+                GROUP BY p.number,p.state ORDER BY p.number,p.state""")]
+            missing_hash=[row[0] for row in db.execute("""
+                SELECT t.number FROM native_tickets_v1 t
+                LEFT JOIN native_ticket_archive_hash_v1 h ON h.number=t.number
+                WHERE t.state IN ('archived','deleted') AND h.number IS NULL
+                ORDER BY t.number""")]
+            return {"counts":counts,"pending":pending,"participants":participants,"missing_hash":missing_hash}
+
     def by_channel(self, channel_id):
         with self.transaction() as db:
             row = db.execute("SELECT number,kind,owner_id,channel_id,state,transcript_id FROM native_tickets_v1 WHERE channel_id=?", (channel_id,)).fetchone()
@@ -253,13 +275,15 @@ class TicketStore:
     def deletion_allowed(self, number, channel_id):
         with self.transaction() as db:
             return db.execute("""SELECT 1 FROM native_tickets_v1 WHERE number=? AND channel_id=?
-                AND state='archived' AND transcript_id IS NOT NULL""", (number,channel_id)).fetchone() is not None
+                AND state='archived' AND transcript_id IS NOT NULL
+                AND EXISTS (SELECT 1 FROM native_ticket_archive_hash_v1 h WHERE h.number=native_tickets_v1.number)""", (number,channel_id)).fetchone() is not None
 
     def confirm_deleted(self, number, channel_id):
         """Only after Discord confirms deletion. Never unlock on ambiguous failure."""
         with self.transaction() as db:
             return db.execute("""UPDATE native_tickets_v1 SET state='deleted'
-                WHERE number=? AND channel_id=? AND state='archived' AND transcript_id IS NOT NULL""",
+                WHERE number=? AND channel_id=? AND state='archived' AND transcript_id IS NOT NULL
+                AND EXISTS (SELECT 1 FROM native_ticket_archive_hash_v1 h WHERE h.number=native_tickets_v1.number)""",
                 (number,channel_id)).rowcount == 1
 
 
