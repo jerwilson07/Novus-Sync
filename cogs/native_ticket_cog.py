@@ -1813,6 +1813,26 @@ class NativeTicketCog(commands.Cog):
             await self.refresh_staff_roster(member.guild)
 
     @commands.Cog.listener()
+    async def audit_open_ticket_privacy(self,guild):
+        """Read back open ticket identity and privacy without modifying any ticket."""
+        if not guild or guild.id!=GUILD_ID or not guild.chunked:
+            return
+        outcomes=[]
+        for record in await asyncio.to_thread(self.store.open_records):
+            if record.kind=="winnings":
+                outcomes.append((record.number,record.kind,"reward-workflow"))
+                continue
+            try:
+                channel=await guild.fetch_channel(record.channel_id)
+                owner=await self.verified_owner(channel,record.kind)
+                status="verified" if owner else "review"
+            except discord.NotFound:
+                status="channel-not-found"
+            except Exception:
+                status="unavailable"
+            outcomes.append((record.number,record.kind,status))
+        logger.info("Native open ticket privacy inventory outcomes=%s",outcomes)
+
     async def on_ready(self):
         if self.production and not getattr(self,"_lifecycle_inventory_logged",False):
             try:
@@ -1822,6 +1842,7 @@ class NativeTicketCog(commands.Cog):
                     logger.warning("Native ticket lifecycle reconciliation pending=%s participant_operations=%s missing_archive_hash=%s",summary["pending"],summary["participants"],summary["missing_hash"])
                 else:
                     logger.info("Native ticket lifecycle inventory no pending operations or missing archive hashes")
+                await self.audit_open_ticket_privacy(self.bot.get_guild(GUILD_ID))
                 self._lifecycle_inventory_logged=True
             except Exception:
                 logger.warning("Native ticket lifecycle inventory unavailable",exc_info=True)
