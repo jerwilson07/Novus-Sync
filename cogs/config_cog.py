@@ -259,6 +259,7 @@ WOM_ROLES = {
 class ConfigCog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self._autolink_locks = {}
 
     @app_commands.command(name="liveconfig",description="Inspect or update existing native panel colors")
     @app_commands.guild_only()
@@ -1039,6 +1040,7 @@ class ConfigCog(commands.Cog):
         unmatched_wom_accounts,
         result,
         group_id=None,
+        *, submitted_member=None, submitted_nickname=None,
     ):
         """Conservatively link old Discord RSNs to approved WOM name histories.
 
@@ -1061,7 +1063,10 @@ class ConfigCog(commands.Cog):
                 (member_id, account_type)
             )
 
-        for member in guild.members:
+        members = list(guild.members)
+        if submitted_member is not None:
+            members = [m for m in members if m.id != submitted_member.id] + [submitted_member]
+        for member in members:
             if (
                 member.bot or has_non_clan_role(member)
                 or not (
@@ -1074,12 +1079,14 @@ class ConfigCog(commands.Cog):
                 )
             ):
                 continue
-            parts = nickname_rsn_parts(member.display_name)
+            submitted = submitted_member is not None and member.id == submitted_member.id
+            parts = nickname_rsn_parts(submitted_nickname if submitted else member.display_name)
             if member.id in unmatched_ids:
                 if parts:
                     add_target(parts[0], member.id, "primary")
-                add_target(getattr(member, "global_name", None), member.id, "primary")
-                add_target(getattr(member, "name", None), member.id, "primary")
+                if not submitted:
+                    add_target(getattr(member, "global_name", None), member.id, "primary")
+                    add_target(getattr(member, "name", None), member.id, "primary")
             else:
                 stored = primary_rows.get(member.id)
                 if not stored:
@@ -1271,7 +1278,7 @@ class ConfigCog(commands.Cog):
             member_id, role, old_key = unique[player_id]
             if len(reverse[(member_id, role)]) != 1:
                 continue
-            member = guild.get_member(member_id)
+            member = submitted_member if submitted_member is not None and member_id == submitted_member.id else guild.get_member(member_id)
             if member is None:
                 continue
 
@@ -1363,13 +1370,36 @@ class ConfigCog(commands.Cog):
             )
             unmatched_wom_accounts.remove(current_name)
 
+    async def fetch_autolink_roster(self, guild_id: int):
+        """Read the configured WOM roster for verification and staff auto-link."""
+        with sqlite3.connect("wom_multi.db") as conn:
+            config = conn.execute("SELECT group_id FROM guild_configs WHERE guild_id = ?", (guild_id,)).fetchone()
+        if not config or not config[0]:
+            raise ValueError("No WOM group is configured.")
+        async with self.bot.http_session.get(
+            f"https://api.wiseoldman.net/v2/groups/{config[0]}",
+            headers=build_wom_headers(), timeout=30,
+        ) as response:
+            if response.status != 200:
+                raise ValueError(f"Wise Old Man returned API error {response.status}.")
+            return await response.json()
+
     async def run_autolink_for_guild(
         self,
         guild: discord.Guild,
-        data: dict
+        data: dict,
+        *, submitted_member=None, submitted_nickname=None,
     ):
-        """Run the same conservative auto-link engine used by /autolink."""
+        """Serialize shared reconciliation from member, staff and scheduled callers."""
+        lock = self._autolink_locks.setdefault(guild.id, asyncio.Lock())
+        async with lock:
+            return await self._run_autolink_for_guild(
+                guild, data, submitted_member=submitted_member, submitted_nickname=submitted_nickname,
+            )
 
+    async def _run_autolink_for_guild(
+        self, guild, data, *, submitted_member=None, submitted_nickname=None,
+    ):
         memberships = data.get(
             "memberships",
             []
@@ -1690,7 +1720,13 @@ class ConfigCog(commands.Cog):
                 "unmatched_members"
             ]
 
-            for member in guild.members:
+            members = list(guild.members)
+            if submitted_member is not None:
+                # Use the interaction's fresh member even before Discord caches the edit.
+                members = [submitted_member if m.id == submitted_member.id else m for m in members]
+                if not any(m.id == submitted_member.id for m in members):
+                    members.append(submitted_member)
+            for member in members:
                 if (
                     member.bot
                     or has_non_clan_role(member)
@@ -1705,7 +1741,8 @@ class ConfigCog(commands.Cog):
                 ):
                     continue
 
-                display_parts = nickname_rsn_parts(member.display_name)
+                submitted = submitted_member is not None and member.id == submitted_member.id
+                display_parts = nickname_rsn_parts(submitted_nickname if submitted else member.display_name)
 
                 existing_primary = (
                     primary_rows.get(
@@ -1729,6 +1766,10 @@ class ConfigCog(commands.Cog):
                 )
 
                 if primary_membership is None:
+                    # Never switch a known stable WOM identity to another player.
+                    if existing_primary and existing_primary[1] is not None:
+                        unmatched_members.append(member)
+                        continue
                     candidate_strings = []
 
                     if display_parts:
@@ -1742,12 +1783,12 @@ class ConfigCog(commands.Cog):
                         None
                     )
 
-                    if global_name:
+                    if global_name and not submitted:
                         candidate_strings.append(
                             global_name
                         )
 
-                    if member.name:
+                    if member.name and not submitted:
                         candidate_strings.append(
                             member.name
                         )
@@ -2148,6 +2189,7 @@ class ConfigCog(commands.Cog):
                 guild, c, memberships, wom_by_key, claimed_by_id,
                 claimed_by_key, primary_rows, unmatched_members,
                 unmatched_wom_accounts, result, data.get("id"),
+                submitted_member=submitted_member, submitted_nickname=submitted_nickname,
             )
 
             # Explain only members still unmatched after historical recovery.
@@ -2399,61 +2441,14 @@ class ConfigCog(commands.Cog):
             )
             return
 
-        conn = sqlite3.connect(
-            "wom_multi.db"
-        )
         try:
-            c = conn.cursor()
-            c.execute(
-                """
-                SELECT group_id
-                FROM guild_configs
-                WHERE guild_id = ?
-                """,
-                (guild.id,)
-            )
-            config = c.fetchone()
-        finally:
-            conn.close()
-
-        if not config or not config[0]:
-            await notice(interaction, True, 
-                "No WOM group is configured.",
-                ephemeral=True
-            )
+            data = await self.fetch_autolink_roster(guild.id)
+        except ValueError as exc:
+            await notice(interaction, True, str(exc), ephemeral=True)
             return
-
-        url = (
-            f"https://api.wiseoldman.net/v2/groups/"
-            f"{config[0]}"
-        )
-
-        try:
-            async with self.bot.http_session.get(
-                url,
-                headers=build_wom_headers(),
-                timeout=30
-            ) as response:
-
-                if response.status != 200:
-                    await notice(interaction, True, 
-                        f"Wise Old Man returned API "
-                        f"error `{response.status}`.",
-                        ephemeral=True
-                    )
-                    return
-
-                data = await response.json()
-
-        except Exception as e:
-            logger.error(
-                f"/autolink WOM request failed: {e}"
-            )
-
-            await notice(interaction, True, 
-                "Could not retrieve the Novus WOM group.",
-                ephemeral=True
-            )
+        except Exception:
+            logger.exception("/autolink WOM request failed")
+            await notice(interaction, True, "Could not retrieve the Novus WOM group.", ephemeral=True)
             return
 
         result = await self.run_autolink_for_guild(

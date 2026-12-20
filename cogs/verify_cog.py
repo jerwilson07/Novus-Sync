@@ -1,4 +1,4 @@
-"""Replacement Novus Verify commands; no direct tenure or WOM-link writes."""
+"""Novus verification; reconcile clan RSNs through the shared WOM auto-link engine."""
 import asyncio
 import datetime
 import logging
@@ -12,14 +12,14 @@ from novus_logging import check, notice, _dismiss_private, start_logged_task
 from discord import app_commands
 from discord.ext import commands
 
-from common import CLAN_FRIEND_ROLE_ID, sanitize_rsn
+from common import CLAN_FRIEND_ROLE_ID, sanitize_rsn, has_non_clan_role, has_novus_member_role
 from novus_roles import ROLE_IDS, TENURE_IDS, canonical_role_names
 from novus_artwork import novus_icon_url
 from trial_policy import pathway_guidance, TRIAL_HUB_URL
 from rsn_spelling import remember as remember_rsn_spelling
 from cogs.tasks_cog import (
     NOVUS_GUILD_ID, NOVUS_COMMAND_ROLE_IDS,
-    NOVUS_MOD_CHAT_CHANNEL_ID,
+    NOVUS_MOD_CHAT_CHANNEL_ID, has_verifiable_wom_roster,
 )
 
 logger = logging.getLogger("WOMBot")
@@ -151,6 +151,8 @@ class VerifyCog(commands.Cog):
             await notice(interaction, False, str(exc), ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
+        link_status = None
+        roster = None
         try:
             async with self.lock(interaction.user):
                 member = await guild.fetch_member(interaction.user.id)
@@ -162,16 +164,35 @@ class VerifyCog(commands.Cog):
                         (guild.id, member.id, guild.id, member.id),
                     ).fetchall()
                     own = conn.execute(
-                        "SELECT rsn FROM links WHERE guild_id=? AND discord_id=?",
+                        "SELECT rsn, wom_id FROM links WHERE guild_id=? AND discord_id=?",
                         (guild.id, member.id),
                     ).fetchone()
                 claimed = {sanitize_rsn(row[0]).casefold() for row in rows if row[0]}
                 if claimed.intersection(submitted):
                     await notice(interaction, True, "An entered RSN is already linked to another Discord account. Please contact staff.", ephemeral=True)
                     return
+                clan_member = not has_non_clan_role(member) and (
+                    has_novus_member_role(member) or
+                    any(role.name.strip().casefold() == "trial member" for role in member.roles)
+                )
+                config_cog = self.bot.get_cog("ConfigCog")
+                if clan_member and config_cog is not None:
+                    try:
+                        roster = await config_cog.fetch_autolink_roster(guild.id)
+                        if not has_verifiable_wom_roster(roster):
+                            roster = None
+                    except Exception:
+                        logger.warning("Could not retrieve WOM roster for RSN verification member=%s", member.id, exc_info=True)
                 if own and own[0] and sanitize_rsn(own[0]).casefold() != submitted[0]:
-                    await notice(interaction, True, "Your saved primary account differs from the submitted RSN. If you changed your in-game name, allow WOM to update your link first. To switch primary accounts, contact staff.", ephemeral=True)
-                    return
+                    # A different submitted primary is allowed only for a WOM-confirmed same-ID rename.
+                    confirmed_rename = bool(own[1] is not None and roster and any(
+                        (entry.get("player") or {}).get("id") == own[1]
+                        and sanitize_rsn((entry.get("player") or {}).get("username") or "").casefold() == submitted[0]
+                        for entry in roster.get("memberships", []) if isinstance(entry, dict)
+                    ))
+                    if not confirmed_rename:
+                        await notice(interaction, True, "Your saved primary account differs from the submitted RSN. If you changed your in-game name, allow WOM to update your link first. To switch primary accounts, contact staff.", ephemeral=True)
+                        return
                 was_verified = verified in member.roles
                 role_names = canonical_role_names(member)
                 nickname_skipped = False
@@ -192,6 +213,27 @@ class VerifyCog(commands.Cog):
                 with sqlite3.connect("wom_multi.db") as conn:
                     remember_rsn_spelling(conn.cursor(), guild.id, member.id,
                                           re.split(r"[|/]", nickname))
+                if clan_member:
+                    link_status = "WOM link pending. Please retry /rsn or contact staff."
+                    if roster is not None and config_cog is not None:
+                        try:
+                            result = await config_cog.run_autolink_for_guild(
+                                guild, roster, submitted_member=member, submitted_nickname=nickname,
+                            )
+                            if not result.get("error"):
+                                with sqlite3.connect("wom_multi.db") as conn:
+                                    saved = conn.execute(
+                                        "SELECT rsn, wom_id FROM links WHERE guild_id=? AND discord_id=?",
+                                        (guild.id, member.id),
+                                    ).fetchone()
+                                if saved and saved[1] is not None and any(
+                                    (entry.get("player") or {}).get("id") == saved[1]
+                                    and sanitize_rsn((entry.get("player") or {}).get("username") or "").casefold() == submitted[0]
+                                    for entry in roster.get("memberships", []) if isinstance(entry, dict)
+                                ):
+                                    link_status = "WOM primary account linked."
+                        except Exception:
+                            logger.exception("WOM auto-link failed after RSN verification member=%s", member.id)
         except (discord.HTTPException, sqlite3.Error):
             logger.exception("RSN verification failed for %s", interaction.user.id)
             await notice(interaction, True, "Could not complete verification. Please contact staff or retry; some changes may already have applied.", ephemeral=True)
@@ -230,6 +272,8 @@ class VerifyCog(commands.Cog):
             ))
         if nickname_skipped:
             description += "\n\nYour RSN spelling was saved. Discord role hierarchy prevents me from changing your nickname; please set your server nickname to the RSN above manually."
+        if link_status is not None:
+            description += "\n\n" + link_status
         embed = discord.Embed(title=title, description=description, color=discord.Color.green())
         embed.remove_footer()
         logo = guild.icon or self.bot.user.display_avatar
