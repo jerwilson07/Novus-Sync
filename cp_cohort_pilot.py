@@ -414,7 +414,10 @@ def attach_cohort(bot,app,env):
         app.router.add_get(COUNCIL_AUDIT_PATH,serve,allow_head=False)
         __import__("logging").getLogger(__name__).info("Council-only ranking evidence audit route registered")
 
+    from cp_manual_membership import attach_manual_membership
+    attach_manual_membership(bot,app,env,path,load)
     # Explicit one-shot diagnostic only; no new public endpoint or role writer.
     from cp_migration_audit import start as start_migration_audit, attach_website_readback
     start_migration_audit(bot,root,path,load,env)
     attach_website_readback(app,root,env)
+
