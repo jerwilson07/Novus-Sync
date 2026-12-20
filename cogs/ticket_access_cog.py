@@ -241,7 +241,11 @@ class TicketAccessCog(commands.Cog):
         data=metadata(channel.topic) if not native else None
         if data and data[2]!=did:
             return
-        label=({"staff":"become staff","winnings":"competition rewards"}.get(parse_topic(channel.topic,channel.guild.id,channel.category_id)[0],parse_topic(channel.topic,channel.guild.id,channel.category_id)[0]) if native else (data[1] if data else ""))
+        if native:
+            kind,_=parse_topic(channel.topic,channel.guild.id,channel.category_id)
+            label={"staff":"become staff","winnings":"competition rewards"}.get(kind,kind)
+        else:
+            label=data[1] if data else ""
         card=idle_embed(channel.guild,label,channel.category_id)
         content=f"<@{did}>"
         legacy=f"<@{did}> {TICKET_IDLE_TEXT}"
