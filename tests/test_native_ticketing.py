@@ -250,7 +250,7 @@ class StoreTests(unittest.TestCase):
         live,_=self.store.reserve("report",OWNER,public=True)
         self.store.opened(live.number,CHANNEL)
         self.store.begin_archive(live.number,CHANNEL)
-        self.store.confirm_archive(live.number,CHANNEL,TRANSCRIPT)
+        self.store.confirm_archive(live.number,CHANNEL,TRANSCRIPT,"a"*64)
         self.store.confirm_deleted(live.number,CHANNEL)
         recovered=TicketStore(self.path)
         self.assertTrue(recovered.is_public_ticket(live.number))
@@ -287,8 +287,8 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(self.store.confirm_deleted(n,CHANNEL))
         self.assertTrue(self.store.begin_archive(n,CHANNEL))
         self.assertFalse(self.store.deletion_allowed(n,CHANNEL))
-        self.assertFalse(self.store.confirm_archive(n,CHANNEL+1,TRANSCRIPT))
-        self.assertTrue(self.store.confirm_archive(n,CHANNEL,TRANSCRIPT))
+        self.assertFalse(self.store.confirm_archive(n,CHANNEL+1,TRANSCRIPT,"a"*64))
+        self.assertTrue(self.store.confirm_archive(n,CHANNEL,TRANSCRIPT,"a"*64))
         other=TicketStore(self.path)
         self.assertTrue(other.deletion_allowed(n,CHANNEL))
         self.assertFalse(other.deletion_allowed(n,CHANNEL+1))
@@ -329,7 +329,7 @@ class StoreTests(unittest.TestCase):
         original,_=self.store.reserve("support",OWNER)
         self.store.opened(original.number,CHANNEL)
         self.store.begin_archive(original.number,CHANNEL)
-        self.store.confirm_archive(original.number,CHANNEL,TRANSCRIPT)
+        self.store.confirm_archive(original.number,CHANNEL,TRANSCRIPT,"a"*64)
         with self.assertRaises(ValueError):
             self.store.reserve_reopen(original.number,TRANSCRIPT)
         self.store.confirm_deleted(original.number,CHANNEL)
@@ -348,11 +348,32 @@ class StoreTests(unittest.TestCase):
         original,_=self.store.reserve("support",OWNER)
         self.store.opened(original.number,CHANNEL)
         self.store.begin_archive(original.number,CHANNEL)
-        self.store.confirm_archive(original.number,CHANNEL,TRANSCRIPT)
+        self.store.confirm_archive(original.number,CHANNEL,TRANSCRIPT,"a"*64)
         self.store.confirm_deleted(original.number,CHANNEL)
         self.store.reserve("support",OWNER)
         with self.assertRaises(ValueError):
             self.store.reserve_reopen(original.number,TRANSCRIPT)
+
+    def test_missing_hash_never_authorizes_deletion(self):
+        row,_=self.store.reserve("support",OWNER)
+        self.assertTrue(self.store.opened(row.number,CHANNEL))
+        self.assertTrue(self.store.begin_archive(row.number,CHANNEL))
+        self.assertTrue(self.store.confirm_archive(row.number,CHANNEL,TRANSCRIPT))
+        self.assertFalse(self.store.deletion_allowed(row.number,CHANNEL))
+        self.assertFalse(self.store.confirm_deleted(row.number,CHANNEL))
+        summary=self.store.lifecycle_inventory()
+        self.assertEqual(summary["missing_hash"],[row.number])
+        self.assertEqual(summary["pending"],[(row.number,"support","archived")])
+        self.assertEqual(self.store.get(row.number).state,"archived")
+
+    def test_inventory_reports_pending_participant_without_member_identity(self):
+        row,_=self.store.reserve("report",OWNER)
+        self.store.opened(row.number,CHANNEL)
+        self.store.begin_participant(row.number,CHANNEL,OWNER+1,True)
+        self.assertEqual(self.store.lifecycle_inventory(),{
+            "counts":[("report","open",1)],"pending":[],
+            "participants":[(row.number,"adding",1)],"missing_hash":[]})
+        self.assertEqual(self.store.participants(row.number),{OWNER+1:"adding"})
 
     def test_ambiguous_archive_blocks_duplicate(self):
         row,_=self.store.reserve("support",OWNER)
