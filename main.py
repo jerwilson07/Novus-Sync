@@ -1386,7 +1386,6 @@ class WOMBot(
             "serverexport",
             "ticket",
             "rsn",
-            "approve",
             "warn",
             "strike",
         }
@@ -1422,7 +1421,7 @@ class WOMBot(
             else:
                 logger.info("Discord command registration verified: %s", ", ".join(sorted(actual_names)))
             for command in synced_commands:
-                if command.name in {"rsn", "approve"}:
+                if command.name in {"rsn"}:
                     logger.info("Novus command mention: </%s:%s>", command.name, command.id)
 
             logger.info(

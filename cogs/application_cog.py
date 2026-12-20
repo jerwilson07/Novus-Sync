@@ -2479,6 +2479,8 @@ class ApplicationCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
+        if os.environ.get("NOVUS_APPLICATION_PREVIEW_ENABLED")!="true":
+            return
         try:
             await self.preview_approval_embeds()
         except Exception:
@@ -3860,7 +3862,7 @@ class ApplicationCog(commands.Cog):
     async def recovery_loop(self):
         # Backfill the explicit existing review ticket before other recovery work.
         guild=self.bot.get_guild(GUILD)
-        if guild:
+        if guild and os.environ.get("NOVUS_APPLICATION_LEGACY_WELCOME_REFRESH_ENABLED")=="true":
             try:
                 await self.backfill_at_attin_welcome(guild)
             except Exception:
@@ -3975,9 +3977,9 @@ class ApplicationCog(commands.Cog):
                 except Exception:
                     logger.exception("Native ticket delete button reconciliation failed channel=%s",cid)
         await self.deliver_graduation_hub()
-        if not self.ivyssa_welcome_checked:
+        if os.environ.get("NOVUS_APPLICATION_LEGACY_WELCOME_REFRESH_ENABLED")=="true" and not self.ivyssa_welcome_checked:
             await self.revise_ivyssa_graduation_welcome()
-        if not self.welcome_revision_checked:
+        if os.environ.get("NOVUS_APPLICATION_LEGACY_WELCOME_REFRESH_ENABLED")=="true" and not self.welcome_revision_checked:
             await self.revise_existing_welcome()
         for channel_id, report_id in pending_deliveries():
             try:

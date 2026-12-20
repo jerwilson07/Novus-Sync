@@ -1,5 +1,6 @@
 """Manage participants in existing MEE6 tickets without replacing MEE6."""
 import logging
+import asyncio
 import datetime as dt
 import re
 import sqlite3
@@ -11,7 +12,8 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from novus_roles import ROLE_IDS, APPLICATION_CATEGORY_ID
-from native_ticket_policy import native_ticket_marker
+from native_ticket_policy import native_ticket_marker, parse_topic
+from novus_brand_palette import CHAMPAGNE
 from novus_logging import check
 
 logger = logging.getLogger("WOMBot")
@@ -70,14 +72,13 @@ def ticket_idle_guidance(category,label):
 
 def idle_embed(guild,label,category):
     title={"become staff":"Staff Application","suggestions":"Suggestions","support":"Support",
-           "donation":"Donation","report":"Report"}.get(label,
+           "donation":"Donation","report":"Report","competition rewards":"Competition Rewards","feedback":"Feedback"}.get(label,
            {1560642906518331402:"Learn-A-Raid",1560644228420341770:"Raid Elder",
             1560643971623944203:"PvM Diary"}.get(category,"Ticket"))
-    e=discord.Embed(title=f"✦ Novus {title} • Check-In",
-        description=ticket_idle_guidance(category,label),color=discord.Color.blurple())
+    e=discord.Embed(title=f"NOVUS | {title} Check-In",
+        description=ticket_idle_guidance(category,label),color=CHAMPAGNE)
     e.add_field(name="Next Step",value="Reply here if you need assistance or let staff know if you're finished.",inline=False)
     e.set_thumbnail(url=novus_icon_url(guild))
-    e.set_footer(text="Novus Sync - Ticket Check-In")
     return e
 
 def reminder_db():
@@ -181,6 +182,20 @@ class TicketAccessCog(commands.Cog):
             return did,message.id
         return None,None
 
+    async def native_idle_owner(self,channel):
+        identity=parse_topic(channel.topic,channel.guild.id,channel.category_id)
+        adapter=self.bot.get_cog("NativeTicketCog")
+        if not identity or not adapter or not adapter.production:
+            return None
+        kind,owner_id=identity
+        record=await asyncio.to_thread(adapter.store.by_channel,channel.id)
+        if (not record or record.kind!=kind or record.owner_id!=owner_id
+                or record.state!="open"
+                or not await asyncio.to_thread(adapter.store.is_public_ticket,record.number)):
+            return None
+        owner=await adapter.verified_owner(channel,kind)
+        return owner if owner and owner.id==owner_id else None
+
     async def remind_idle_ticket(self,channel):
         if not self.eligible_ticket(channel):
             return
@@ -195,11 +210,16 @@ class TicketAccessCog(commands.Cog):
         perms=channel.permissions_for(channel.guild.me)
         if not (perms.view_channel and perms.read_message_history and perms.send_messages):
             return
-        did,opening_id=await self.resolve_ticket_creator(channel)
+        native=native_ticket_marker(channel.topic)
+        if native:
+            owner=await self.native_idle_owner(channel)
+            did,opening_id=(owner.id,channel.id) if owner else (None,None)
+        else:
+            did,opening_id=await self.resolve_ticket_creator(channel)
         if not did:
             if channel.id not in self._unresolved_creators:
                 self._unresolved_creators.add(channel.id)
-                logger.warning("Idle ticket reminder withheld: creator not verified channel=%s",channel.id)
+                logger.warning("Idle ticket reminder withheld: creator not verified channel=%s native=%s",channel.id,native)
             return
         try:
             member=channel.guild.get_member(did) or await channel.guild.fetch_member(did)
@@ -210,24 +230,29 @@ class TicketAccessCog(commands.Cog):
         creator_perms=channel.permissions_for(member)
         if not (creator_perms.view_channel and creator_perms.send_messages):
             return
-        try:
-            original=await channel.fetch_message(opening_id)
-        except discord.NotFound:
-            return
-        if not ticket_open_state(original):
-            return
+        if not native:
+            try:
+                original=await channel.fetch_message(opening_id)
+            except discord.NotFound:
+                return
+            if not ticket_open_state(original):
+                return
         from cogs.ticket_introduction import metadata
-        data=metadata(channel.topic)
+        data=metadata(channel.topic) if not native else None
         if data and data[2]!=did:
             return
-        label=data[1] if data else ""
+        if native:
+            kind,_=parse_topic(channel.topic,channel.guild.id,channel.category_id)
+            label={"staff":"become staff","winnings":"competition rewards"}.get(kind,kind)
+        else:
+            label=data[1] if data else ""
         card=idle_embed(channel.guild,label,channel.category_id)
         content=f"<@{did}>"
         legacy=f"<@{did}> {TICKET_IDLE_TEXT}"
         def delivered(message):
             return message.author.id==self.bot.user.id and (
                 message.content==legacy or (message.content==content and
-                any(e.footer.text=="Novus Sync - Ticket Check-In" for e in message.embeds)))
+                any(e.footer.text=="Novus Sync - Ticket Check-In" or e.title==card.title for e in message.embeds)))
         # Recover an already-posted reminder if a restart interrupted its DB commit.
         previous=None
         async for message in channel.history(limit=None,after=discord.Object(id=opening_id)):
@@ -254,12 +279,17 @@ class TicketAccessCog(commands.Cog):
             async for recent in live.history(limit=None,after=cutoff):
                 if not recent.author.bot and not recent.webhook_id:
                     return
-            try:
-                original=await live.fetch_message(opening_id)
-            except discord.NotFound:
-                return
-            if not ticket_open_state(original):
-                return
+            if native:
+                confirmed=await self.native_idle_owner(live)
+                if not confirmed or confirmed.id!=did:
+                    return
+            else:
+                try:
+                    original=await live.fetch_message(opening_id)
+                except discord.NotFound:
+                    return
+                if not ticket_open_state(original):
+                    return
             previous=await live.send(content,embed=card,allowed_mentions=discord.AllowedMentions(users=[member],roles=False,everyone=False,replied_user=False))
         with closing(reminder_db()) as conn,conn:
             conn.execute("INSERT OR IGNORE INTO ticket_idle_reminders VALUES (?,?,?)",(channel.id,did,previous.id))
