@@ -1812,7 +1812,6 @@ class NativeTicketCog(commands.Cog):
         if {r.id for r in member.roles}&STAFF_IDS:
             await self.refresh_staff_roster(member.guild)
 
-    @commands.Cog.listener()
     async def audit_open_ticket_privacy(self,guild):
         """Read back open ticket identity and privacy without modifying any ticket."""
         if not guild or guild.id!=GUILD_ID or not guild.chunked:
@@ -1833,6 +1832,7 @@ class NativeTicketCog(commands.Cog):
             outcomes.append((record.number,record.kind,status))
         logger.info("Native open ticket privacy inventory outcomes=%s",outcomes)
 
+    @commands.Cog.listener()
     async def on_ready(self):
         if self.production and not getattr(self,"_lifecycle_inventory_logged",False):
             try:
