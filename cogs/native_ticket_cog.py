@@ -1814,6 +1814,17 @@ class NativeTicketCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
+        if self.production and not getattr(self,"_lifecycle_inventory_logged",False):
+            try:
+                summary=await asyncio.to_thread(self.store.lifecycle_inventory)
+                logger.info("Native ticket lifecycle inventory counts=%s",summary["counts"])
+                if summary["pending"] or summary["participants"] or summary["missing_hash"]:
+                    logger.warning("Native ticket lifecycle reconciliation pending=%s participant_operations=%s missing_archive_hash=%s",summary["pending"],summary["participants"],summary["missing_hash"])
+                else:
+                    logger.info("Native ticket lifecycle inventory no pending operations or missing archive hashes")
+                self._lifecycle_inventory_logged=True
+            except Exception:
+                logger.warning("Native ticket lifecycle inventory unavailable",exc_info=True)
         # Optional staff-operated read-only startup check. No channel edits,
         # transcript posts, store state changes, or deletions are performed.
         preflight=os.environ.get("NATIVE_TICKET_ARCHIVE_PREFLIGHT_TICKET","")
