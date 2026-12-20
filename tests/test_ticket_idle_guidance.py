@@ -15,3 +15,22 @@ class TicketIdleTests(unittest.TestCase):
         self.assertIn("availability",ticket_idle_guidance(1560642906518331402,"tob"))
         self.assertIn("evidence",ticket_idle_guidance(1532957347507601419,"report"))
         self.assertNotIn("/diary",ticket_idle_guidance(1532957347507601419,"support"))
+
+
+class NativeIdleOwnerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_persisted_public_owner_required(self):
+        from unittest.mock import Mock, AsyncMock
+        from cogs.ticket_access_cog import TicketAccessCog
+        from native_ticket_policy import TYPES, GUILD_ID
+        owner=Obj(id=123)
+        channel=Obj(id=456,topic="Novus Ticket | Request Help | Owner: <@123>",guild=Obj(id=GUILD_ID),category_id=TYPES["support"].category)
+        adapter=Obj(production=True,store=Obj(by_channel=Mock(return_value=Obj(kind="support",owner_id=123,state="open",number=1)),is_public_ticket=Mock(return_value=True)),verified_owner=AsyncMock(return_value=owner))
+        cog=Obj(bot=Obj(get_cog=lambda name:adapter))
+        from native_ticket_policy import TOPIC_LABELS
+        channel.topic=f"Novus Ticket | {TOPIC_LABELS['support']} | Owner: <@123>"
+        self.assertIs(await TicketAccessCog.native_idle_owner(cog,channel),owner)
+        adapter.store.is_public_ticket.return_value=False
+        self.assertIsNone(await TicketAccessCog.native_idle_owner(cog,channel))
+        adapter.store.is_public_ticket.return_value=True
+        adapter.store.by_channel.return_value.state="closed"
+        self.assertIsNone(await TicketAccessCog.native_idle_owner(cog,channel))
