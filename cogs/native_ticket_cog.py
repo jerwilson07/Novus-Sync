@@ -1009,7 +1009,11 @@ class NativeTicketCog(commands.Cog):
         channel=await self.private_archive_channel(guild)
         receipt=await channel.fetch_message(record.transcript_id)
         if len(receipt.embeds)!=1 or await self.viewer_archive(record.number) is None:
-            raise ValueError("Existing reward receipt failed archive verification")
+            expected=await asyncio.to_thread(self.store.archive_hash,record.number)
+            retained=await asyncio.to_thread(self.store.retained_archive,record.number)
+            logger.warning("Reward receipt audit number=%s embeds=%s attachments=%s hash_recorded=%s retained=%s retained_hash_matches=%s",record.number,len(receipt.embeds),len(receipt.attachments),bool(expected),bool(retained),bool(expected and retained and digest(retained)==expected))
+            raise ValueError("Existing reward receipt failed archive verification; evidence preserved")
+        logger.info("Reward receipt archive verified number=%s receipt=%s",record.number,receipt.id)
         embed=receipt.embeds[0].copy()
         embed.description=intro_title(record.kind)
         url=f"{self.viewer_origin}/tickets/{record.number}"
