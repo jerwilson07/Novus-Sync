@@ -420,4 +420,7 @@ def attach_cohort(bot,app,env):
     from cp_migration_audit import start as start_migration_audit, attach_website_readback
     start_migration_audit(bot,root,path,load,env)
     attach_website_readback(app,root,env)
+    from cp_migration_reminder import start as start_migration_reminder
+    start_migration_reminder(bot,root,path,load,env)
+
 
