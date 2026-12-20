@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 log=logging.getLogger(__name__)
+_current_source=None
 # Positive item identities verified in the previous single-account diagnostic.
 # A matching name alone, or a component such as one Purifying sigil, is not proof.
 ITEMS={
@@ -177,6 +178,8 @@ async def run(bot,root,path,load,run_id):
         log.warning("CP migration evidence audit withheld reason=%s",type(exc).__name__)
 
 def start(bot,root,path,load,env):
+    global _current_source
+    _current_source=(bot,path,load)
     run_id=env.get("CP_MIGRATION_AUDIT_RUN_ID","")
     if not run_id:
         return
@@ -209,6 +212,32 @@ def read_report(root,run_id,now,*,max_age=86400):
         raise ValueError("Stale or invalid diagnostic report")
     return doc
 
+async def current_rank_snapshot(source):
+    """Fresh read-only cohort; no provider requests or mutations."""
+    import time
+    from cp_cohort_pilot import build_rows,eligibility
+    from novus_roles import GUILD_ID
+    bot,path,load=source
+    if not bot.is_ready():
+        raise ValueError("Guild unavailable")
+    guild=bot.get_guild(GUILD_ID)
+    tasks=bot.get_cog("TasksCog")
+    if guild is None or not guild.chunked or tasks is None:
+        raise ValueError("Current membership unavailable")
+    group,primary,alts,stamp=await load(guild)
+    rows,missing=build_rows(guild,group,primary,alts,stamp,tasks,path)
+    owners={did:wid for did,_,wid in primary}
+    names={p["player"]["id"]:p["player"]["username"] for p in group["memberships"]}
+    full=[{**r,"wom_id":owners[r["discord_id"]],"rsn":names[owners[r["discord_id"]]]}
+          for r in rows if r["membership"]=="member"]
+    linked={r["discord_id"] for r in full}
+    unresolved=[{"discord_id":did,"rank":rank} for did,(kind,rank) in sorted(eligibility(guild).items())
+                if kind=="member" and did not in linked]
+    if len(unresolved)!=missing["member"] or len(full)+len(unresolved)>500 or not 0<=int(time.time())-stamp<=30:
+        raise ValueError("Cohort changed or expired")
+    result={"generated_at":stamp,"members":full,"unlinked_members":unresolved,"trials_excluded":len(rows)-len(full)+missing["trial"]}
+    return result
+
 def attach_website_readback(app,root,env):
     """Dedicated server-to-server scope; never exposes a reusable Council API key."""
     run_id=env.get("CP_MIGRATION_WEB_RUN_ID","")
@@ -223,7 +252,10 @@ def attach_website_readback(app,root,env):
     import time
     from aiohttp import web
     lock=asyncio.Lock()
+    cached=None
+    last_summary=None
     async def serve(request):
+        nonlocal cached,last_summary
         headers={"Cache-Control":"no-store"}
         nonce=request.headers.get("X-Novus-Probe-Nonce","")
         if (request.query or not re.fullmatch(r"[0-9a-f]{32}",nonce)
@@ -234,7 +266,23 @@ def attach_website_readback(app,root,env):
         try:
             async with lock:
                 doc=await asyncio.to_thread(read_report,root,run_id,int(time.time()),max_age=7*86400)
-                return web.json_response({"nonce":nonce,"generated_at":int(time.time()),"report":doc},headers=headers)
+                if request.headers.get("X-Novus-Current-Roster")!="1":
+                    return web.json_response({"nonce":nonce,"generated_at":int(time.time()),"report":doc},headers=headers)
+                current=None
+                if _current_source is not None:
+                    try:
+                        if cached is None or not 0<=int(time.time())-cached["generated_at"]<=60:
+                            cached=await asyncio.wait_for(current_rank_snapshot(_current_source),timeout=6)
+                        current=cached
+                        summary={"linked":len(current["members"]),"unresolved":len(current["unlinked_members"]),
+                                 "trials":current["trials_excluded"],"rank_tenure_complete":sum(r["rank"] is not None and r["effective_tenure_date"] is not None for r in current["members"])}
+                        if summary!=last_summary:
+                            log.info("Council current migration cohort summary=%s",summary)
+                            last_summary=summary
+                    except Exception:
+                        log.warning("Council current migration cohort unavailable")
+                return web.json_response({"nonce":nonce,"generated_at":int(time.time()),"report":doc,"current":current},headers=headers)
         except Exception:
             return web.Response(status=503,headers=headers)
     app.router.add_get("/contributions/council-migration-website",serve,allow_head=False)
+
