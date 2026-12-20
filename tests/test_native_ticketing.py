@@ -818,3 +818,10 @@ class ArchiveLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         f.channel.delete.assert_awaited_once()
         self.assertEqual(f.store.get(f.record.number).state, "archived")
         f.cog.compact_archive_receipt.assert_not_awaited()
+
+
+class NativeStartupListenerTests(unittest.TestCase):
+    def test_startup_listener_registered_and_inventory_helper_not_listener(self):
+        from cogs.native_ticket_cog import NativeTicketCog
+        self.assertIn(("on_ready","on_ready"),NativeTicketCog.__cog_listeners__)
+        self.assertNotIn(("audit_open_ticket_privacy","audit_open_ticket_privacy"),NativeTicketCog.__cog_listeners__)
