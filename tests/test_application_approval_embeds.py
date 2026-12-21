@@ -8,6 +8,44 @@ from cogs.application_cog import (
 )
 
 
+class RecordedWelcomeLayoutTests(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_cards_edit_in_place_without_mentions_or_approval(self):
+        from unittest.mock import AsyncMock
+        from cogs.application_cog import ApplicationCog
+        from novus_channels import COX_GUIDE_CHANNEL, WELCOME_CHANNELS
+        import discord
+
+        guides = [f"<#{COX_GUIDE_CHANNEL}>"] + [
+            f"<#{WELCOME_CHANNELS[name]}>" for name in ("tob-guide", "toa-guide", "tfa-guide")
+        ]
+        cog = SimpleNamespace(bot=SimpleNamespace(user=SimpleNamespace(id=999)))
+        for trial in (False, True):
+            title = "## Trial Membership Granted" if trial else "## NOVUS | Membership Granted"
+            original = title + "\n\n### Getting Started\n**Raid Guides:** " + " • ".join(guides)
+            original += "\n\n-# PvM is split by default. FFA requires unanimous agreement before starting; the requester must retain proof."
+            card = discord.Embed(description=original, color=0xD2AA7A)
+            msg = SimpleNamespace(id=456, author=SimpleNamespace(id=999), reference=None,
+                                  content="<@123>", embeds=[card])
+            async def edit(**kwargs):
+                msg.embeds = [kwargs["embed"]]
+            msg.edit = AsyncMock(side_effect=edit)
+            ch = SimpleNamespace(id=321, fetch_message=AsyncMock(return_value=msg))
+            self.assertTrue(await ApplicationCog.refresh_recorded_welcome_layout(
+                cog, ch, 789, 123, 456, trial=trial))
+            self.assertIn("**Raid Guides**\n" + "\n".join(guides), msg.embeds[0].description)
+            self.assertNotIn("FFA", msg.embeds[0].description)
+            self.assertEqual(msg.embeds[0].color.value, 0xD2AA7A)
+            msg.edit.assert_awaited_once()
+            self.assertNotIn("content", msg.edit.await_args.kwargs)
+            self.assertFalse(await ApplicationCog.refresh_recorded_welcome_layout(
+                cog, ch, 789, 123, 456, trial=trial))
+            msg.author.id = 111
+            msg.embeds = [card]
+            self.assertFalse(await ApplicationCog.refresh_recorded_welcome_layout(
+                cog, ch, 789, 123, 456, trial=trial))
+            msg.edit.assert_awaited_once()
+
+
 class ApplicationApprovalEmbedTests(unittest.TestCase):
     def test_all_trial_paths_preserve_details_and_legacy_detection(self):
         guild = SimpleNamespace(emojis=[])
