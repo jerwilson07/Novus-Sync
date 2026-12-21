@@ -2,7 +2,7 @@ import datetime as dt
 import sqlite3
 import unittest
 from types import SimpleNamespace as NS
-from cp_rejoin_evidence import capture,initialize,GROUP_ID,record_confirmed_departure
+from cp_rejoin_evidence import capture,initialize,GROUP_ID,record_confirmed_departure,grace_due,record_grace_verification,complete_activity_window
 from tenure_history import initialize_tenure_tables,REJOIN_POLICY_EFFECTIVE
 from novus_roles import GUILD_ID,ROLE_IDS
 
@@ -131,3 +131,43 @@ class MemberRejoinEvidenceTests(unittest.TestCase):
         self.scan(3)
         self.assertEqual(self.departure(events={101:self.start+dt.timedelta(hours=5)},now=6),"captured")
         self.assertEqual(self.open_receipts(),2)
+
+    def grace_fixture(self):
+        self.scan()
+        self.assertEqual(self.departure(),"captured")
+        left=self.start+dt.timedelta(hours=1)
+        now=self.start+dt.timedelta(hours=50)
+        due=grace_due(self.c,now=now)
+        self.assertEqual(len(due),1)
+        page=[{"groupId":GROUP_ID,"playerId":999,"type":"joined","createdAt":(left+dt.timedelta(hours=2)).isoformat()},
+              {"groupId":GROUP_ID,"playerId":101,"type":"left","createdAt":left.isoformat()}]
+        return due[0],page,now
+    def test_grace_recheck_requires_full_activity_and_fresh_absence(self):
+        receipt,page,now=self.grace_fixture()
+        self.assertEqual(grace_due(self.c,now=self.start+dt.timedelta(hours=49)),[])
+        self.assertEqual(record_grace_verification(self.c,receipt,[("Main",101)],{},[page],now=now),"captured")
+        self.assertEqual(grace_due(self.c,now=now),[])
+        self.assertEqual(self.receipts(),0)
+        self.assertEqual(self.open_receipts(),1)
+    def test_grace_recheck_holds_if_activity_incomplete_or_returned(self):
+        receipt,page,now=self.grace_fixture()
+        self.assertEqual(record_grace_verification(self.c,receipt,[("Main",101)],{},[page[:1]],now=now),"held")
+        page[0]["playerId"]=101
+        self.assertEqual(record_grace_verification(self.c,receipt,[("Main",101)],{},[page],now=now),"held")
+        self.assertEqual(record_grace_verification(self.c,receipt,[("Main",101)],{101:{"player":{"username":"Main"}}},[page],now=now),"held")
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM cp_departure_grace_verifications").fetchone()[0],0)
+    def test_grace_recheck_holds_if_link_mutated_or_roster_observed_after_exit(self):
+        receipt,page,now=self.grace_fixture()
+        self.c.execute("INSERT INTO tenure_observed VALUES (?,?,?,?,?,?)",(GUILD_ID,GROUP_ID,101,
+            self.start.isoformat(),(self.start+dt.timedelta(hours=3)).isoformat(),None))
+        self.assertEqual(record_grace_verification(self.c,receipt,[("Main",101)],{},[page],now=now),"held")
+        self.c.execute("DELETE FROM tenure_observed")
+        self.c.execute("INSERT INTO alt_links VALUES (?,?,?,?)",(GUILD_ID,10,102,"Alt"))
+        self.c.execute("DELETE FROM alt_links WHERE wom_id=102")
+        self.assertEqual(record_grace_verification(self.c,receipt,[("Main",101)],{},[page],now=now),"held")
+    def test_activity_window_holds_invalid_paging_and_order(self):
+        receipt,page,now=self.grace_fixture()
+        left=self.start+dt.timedelta(hours=1)
+        self.assertIsNone(complete_activity_window([page[::-1]],left,now=now))
+        self.assertIsNone(complete_activity_window([page[:1],page[1:]],left,now=now))
+        self.assertIsNone(complete_activity_window([page+page],left,now=now))

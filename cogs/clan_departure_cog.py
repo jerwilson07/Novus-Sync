@@ -25,6 +25,7 @@ class ClanDepartureCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.last_roster_ids = None
+        self.grace_cursor=0
         self.reconcile.start()
 
     def cog_unload(self):
@@ -139,6 +140,53 @@ class ClanDepartureCog(commands.Cog):
             with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
                 clear_confirmation(conn.cursor(),GUILD_ID)
 
+
+    async def recheck_expired_grace(self, sync, guild, roster):
+        # Recheck at most one due member per pass, round-robin, without roles.
+        # A former member may no longer hold a clan role or be in Discord.
+        from cp_rejoin_evidence import grace_due, record_grace_verification, parse_timestamp
+        now=dt.datetime.now(dt.timezone.utc)
+        with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+            c=conn.cursor()
+            due=[(r,self.accounts(c,guild.id,r[0])) for r in grace_due(c,now=now)]
+        due=[(r,a) for r,a in due if missing_accounts(a,roster) is not None]
+        if not due:
+            return
+        cursor=getattr(self,"grace_cursor",0)
+        receipt,accounts=next(((r,a) for r,a in due if r[0]>cursor),due[0])
+        self.grace_cursor=receipt[0]
+        left=parse_timestamp(receipt[2])
+        for pid in sorted(missing_accounts(accounts,roster)):
+            names={key(name) for name,p in accounts if p==pid}
+            if not await self.confirm_account(pid,names,roster,final=True):
+                return
+        pages=[]
+        for offset in (0,50,100,150):
+            page=await self.get(f"/groups/{GROUP_ID}/activity",{"limit":50,"offset":offset})
+            if not isinstance(page,list) or not page or not all(isinstance(e,dict) for e in page):
+                return
+            pages.append(page)
+            boundary=parse_timestamp(page[-1].get("createdAt"))
+            if boundary is None:
+                return
+            if boundary<=left:
+                break
+            if len(page)<50:
+                return
+        # Verify the newest page did not move while fetching offsets.
+        first=await self.get(f"/groups/{GROUP_ID}/activity",{"limit":50,"offset":0})
+        if first!=pages[0]:
+            return
+        group,_=await sync.get_wom_group(GROUP_ID)
+        latest=roster_index(group,GROUP_ID)
+        if latest is None:
+            return
+        with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+            result=record_grace_verification(conn.cursor(),receipt,accounts,latest,pages,
+                                             now=dt.datetime.now(dt.timezone.utc))
+        if result=="captured":
+            logger.info("CP first-departure grace expiry evidence captured")
+
     async def run_pass(self):
         guild = self.bot.get_guild(GUILD_ID)
         if guild is None:
@@ -169,6 +217,10 @@ class ClanDepartureCog(commands.Cog):
                 logger.info("Novus WOM roster detected %s newly present account IDs; staff approval unchanged",len(added))
         self.last_roster_ids = ids
         await self.recover_staff_confirmed_departure_link(guild.id, roster)
+        try:
+            await self.recheck_expired_grace(sync,guild,roster)
+        except Exception:
+            logger.exception("CP first-departure grace verification withheld; legacy handling unchanged")
         # No player-specific requests for present members. Staff approval is
         # still required for new/rejoining members who have no Member role.
         candidates = []

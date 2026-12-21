@@ -26,6 +26,8 @@ class ExportTests(unittest.TestCase):
                 for did,wid in [(10,101),(20,102)]:
                     db.execute("INSERT INTO cp_verified_member_departures VALUES (?,?,?,?,?,?,?,?)",
                         (did,wid,left,capture,1,f"[{wid}]",f'[[{wid},"{left}"]]',f"sync:wom-departure:{GUILD_ID}:{did}:{wid}:{left}"))
+                grace=stamp(dt.datetime.fromtimestamp(now-10,dt.timezone.utc))
+                db.execute("INSERT INTO cp_departure_grace_verifications VALUES (?,?,?)",(10,left,grace))
             result=read_document(path,"a"*32,now)
             self.assertTrue(result["complete"])
             self.assertEqual(result["held_members"],1)
@@ -42,6 +44,7 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(v3["departures"][0]["account_ids"],[101])
             self.assertEqual(v3["departures"][0]["account_events"],[[101,left]])
             self.assertEqual(v3["departures"][0]["discord_id"],10)
+            self.assertEqual(v3["departures"][0]["verified_at"],grace)
             with self.assertRaises(ValueError):
                 read_document(path,"a"*32,now,version=4)
             with self.assertRaises(ValueError):
