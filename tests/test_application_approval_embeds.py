@@ -57,6 +57,24 @@ class ApplicationApprovalEmbedTests(unittest.TestCase):
         self.assertFalse(is_trial_grant_notice(
             approval_welcome_body(SimpleNamespace(content=content, embeds=[card])), 123))
 
+    def test_welcome_raid_links_stacked_and_legacy_migration(self):
+        from cogs.application_cog import tidy_welcome_resources, welcome_text
+        from novus_channels import COX_GUIDE_CHANNEL, WELCOME_CHANNELS
+        guides = [f"<#{COX_GUIDE_CHANNEL}>"] + [
+            f"<#{WELCOME_CHANNELS[name]}>" for name in ("tob-guide", "toa-guide", "tfa-guide")
+        ]
+        expected = "**Raid Guides**\n" + "\n".join(guides)
+        guild = SimpleNamespace(emojis=[])
+        for trial in (False, True):
+            description = welcome_text(guild, trial=trial)
+            self.assertIn(expected, description)
+            self.assertEqual(tidy_welcome_resources(description), description)
+            self.assertIn("unanimous agreement before starting", description)
+            self.assertIn("requester must retain proof", description)
+        for legacy in (guides, guides[1:]):
+            old = "**Raid Guides:** " + " • ".join(legacy)
+            self.assertEqual(tidy_welcome_resources(old), expected)
+
     def test_graduation_and_staff_preview(self):
         content, card = approval_welcome_embed(graduation_welcome(123, "raidtrial"), 123)
         self.assertEqual(content, "<@123>")
