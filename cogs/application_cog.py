@@ -613,7 +613,8 @@ def tidy_welcome_resources(text):
     replacements = (
         ("Find teammates and manage notifications in ", "Find teammates and set notifications in "),
         ("Learn raids and improve your mechanics in ", "Learn raids and improve mechanics in "),
-        ("Use `/diary` to track your PvM rank progress.", "Track PvM rank progress with `/diary`."),
+        ("Use `/diary` to track your PvM rank progress.", "Track your PvM progress using `/diary`."),
+        ("Track PvM rank progress with `/diary`.", "Track your PvM progress using `/diary`."),
     )
     for old, new in replacements:
         text = text.replace(old, new)
@@ -628,7 +629,7 @@ def tidy_welcome_resources(text):
     for legacy in (guides, guides[1:]):
         text = text.replace("**Raid Guides:** " + " • ".join(legacy),
                             "**Raid Guides**\n" + "\n".join(guides))
-    text = re.sub(r"\n\n(?=\*\*(?:<a?:[^>\n]+> )?(?:Raid Academy|PvM Diary|PB Leaderboard):)", "\n", text)
+    text = re.sub(r"(?<!\n)\n(?=\*\*(?:<a?:[^>\n]+> )?(?:Raid Academy|PvM Diary|PB Leaderboard):)", "\n\n", text)
     return text
 
 
