@@ -108,7 +108,15 @@ class ApplicationApprovalEmbedTests(unittest.TestCase):
             self.assertIn(expected, description)
             self.assertEqual(tidy_welcome_resources(description), description)
             self.assertNotIn("FFA", description)
+            self.assertIn("\n\n**Raid Academy:", description)
+            self.assertIn("\n\n**PvM Diary:** Track your PvM progress using `/diary`.", description)
+            self.assertIn("\n\n**PB Leaderboard:", description)
             self.assertNotIn("split by default", description)
+        compact = "**Looking for PvM?** Find teammates.\n**<:raidelder:123> Raid Academy:** Learn raids.\n**<:paragon:124> PvM Diary:** Track PvM rank progress with `/diary`.\n**<:pb1:125> PB Leaderboard:** View records."
+        spaced = tidy_welcome_resources(compact)
+        self.assertEqual(spaced.count("\n\n"), 3)
+        self.assertIn("Track your PvM progress using `/diary`.", spaced)
+        self.assertEqual(tidy_welcome_resources(spaced), spaced)
         for legacy in (guides, guides[1:]):
             old = "**Raid Guides:** " + " • ".join(legacy)
             self.assertEqual(tidy_welcome_resources(old), expected)
