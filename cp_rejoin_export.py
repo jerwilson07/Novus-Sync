@@ -39,8 +39,9 @@ def read_document(path,nonce,now,*,version=2):
         holds=sum(hold_reasons.values())
         bindings=db.execute("SELECT COUNT(*) FROM cp_rejoin_owner_binding").fetchone()[0]
         if version==3:
-            departures=db.execute("""SELECT d.discord_id,d.wom_id,d.departed_at,d.verified_at,
+            departures=db.execute("""SELECT d.discord_id,d.wom_id,d.departed_at,COALESCE(g.verified_at,d.verified_at),
                 d.account_set,d.account_events,d.evidence_ref FROM cp_verified_member_departures d
+                LEFT JOIN cp_departure_grace_verifications g ON g.discord_id=d.discord_id AND g.departed_at=d.departed_at
                 WHERE NOT EXISTS (SELECT 1 FROM cp_rejoin_evidence_holds h WHERE h.discord_id=d.discord_id)
                 ORDER BY d.discord_id,d.departed_at LIMIT ?""",(MAX_ROWS+1,)).fetchall()
             if len(departures)>MAX_ROWS:
