@@ -4,6 +4,8 @@ import datetime
 import logging
 import re
 import sqlite3
+import io
+from urllib.parse import urlsplit
 
 import discord
 from novus_logging import check, notice, _dismiss_private, start_logged_task
@@ -138,7 +140,7 @@ WELCOME_BANNER_URL = "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/m
 
 
 
-def welcome_panel_embeds():
+def welcome_panel_embeds(image_url=None):
     banner = discord.Embed(color=CHAMPAGNE).set_image(url=WELCOME_BANNER_URL)
     verify = discord.Embed(
         title=f"{check()} RSN Verification",
@@ -155,7 +157,54 @@ def welcome_panel_embeds():
         description="`https://discord.gg/novusosrs`",
         color=CHAMPAGNE,
     )
+    if image_url:
+        verify.set_image(url=image_url)
     return [banner, verify, invite]
+
+
+def verified_chatbox_attachment(message):
+    """Accept only a chatbox image attached to this specific panel."""
+    if len(message.embeds) != 3:
+        return None
+    image = str(message.embeds[1].image.url or "")
+    for attachment in message.attachments:
+        if not re.fullmatch(r"novus-rsn-verification\.(png|gif|jpg|webp)", attachment.filename):
+            continue
+        parsed = urlsplit(image)
+        # Discord returns signed CDN URLs; compare the attachment path, not its query string.
+        actual = urlsplit(str(attachment.url))
+        if (parsed.scheme == "https" and parsed.netloc in ("cdn.discordapp.com", "media.discordapp.net")
+                and parsed.path == actual.path
+                and parsed.path.endswith("/" + attachment.filename)):
+            return image
+    return None
+
+
+async def original_chatbox_artwork(channel):
+    """Recover the original, previously verified legacy illustration, never recreate it."""
+    from cogs.native_ticket_cog import fetch_embedded_artwork
+    source = await channel.fetch_message(1580796999110758411)
+    if (source.author.id != 1574993086369505382 or len(source.embeds) != 1
+            or not (source.embeds[0].title or "").endswith("NOVUS | RSN Verification")):
+        raise ValueError("Original RSN artwork ownership mismatch")
+    url = str(source.embeds[0].image.url or "")
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or parsed.netloc not in
+            ("cdn-longterm.mee6.xyz", "cdn.discordapp.com", "media.discordapp.net")
+            or not parsed.path or parsed.username or parsed.password):
+        raise ValueError("Original RSN artwork source mismatch")
+    data = await fetch_embedded_artwork(url, 8 * 1024 * 1024)
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        ext = "gif"
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext = "png"
+    elif data.startswith(b"\xff\xd8\xff"):
+        ext = "jpg"
+    elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        ext = "webp"
+    else:
+        raise ValueError("Unsupported original RSN image format")
+    return data, "novus-rsn-verification." + ext
 
 
 def welcome_panel_matches(message, expected):
@@ -493,23 +542,44 @@ class VerifyCog(commands.Cog):
         fresh = await channel.fetch_message(message.id)
         if fresh.author.id != self.bot.user.id or fresh.webhook_id:
             raise ValueError("Verification panel ownership mismatch")
-        expected = welcome_panel_embeds()
-        obsolete = [a for a in fresh.attachments
-                    if a.filename == "novus-animated-banner.gif"
-                    or a.filename.startswith("novus-rsn-verification.")]
-        if not welcome_panel_matches(fresh, expected) or obsolete:
-            await fresh.edit(
-                content=None, embeds=expected,
-                attachments=[a for a in fresh.attachments if a not in obsolete],
-                view=VerifyView(self), allowed_mentions=discord.AllowedMentions.none(),
-            )
-            fresh = await channel.fetch_message(message.id)
+        image_url = verified_chatbox_attachment(fresh)
+        expected = welcome_panel_embeds(image_url)
+        if image_url and welcome_panel_matches(fresh, expected):
+            logger.info("Native welcome panel and chatbox verified panel=%s", fresh.id)
+            return
+        try:
+            if image_url:
+                existing = next(a for a in fresh.attachments
+                                if urlsplit(str(a.url)).path == urlsplit(image_url).path)
+                data, filename = await existing.read(), existing.filename
+            else:
+                data, filename = await original_chatbox_artwork(channel)
+        except Exception:
+            # Never replace the original illustration with a fabricated substitute.
+            logger.warning("Original RSN verification artwork unavailable; retaining functional panel", exc_info=True)
+            if not image_url and not welcome_panel_matches(fresh, expected):
+                await fresh.edit(content=None, embeds=expected, view=VerifyView(self),
+                                 allowed_mentions=discord.AllowedMentions.none())
+                readback = await channel.fetch_message(message.id)
+                if not welcome_panel_matches(readback, expected):
+                    raise ValueError("Verification panel fallback readback mismatch")
+            return
+        expected = welcome_panel_embeds("attachment://" + filename)
+        attachments = [a for a in fresh.attachments
+                       if a.filename != "novus-animated-banner.gif"
+                       and not a.filename.startswith("novus-rsn-verification.")]
+        await fresh.edit(
+            content=None, embeds=expected,
+            attachments=[*attachments, discord.File(io.BytesIO(data), filename=filename)],
+            view=VerifyView(self), allowed_mentions=discord.AllowedMentions.none(),
+        )
+        fresh = await channel.fetch_message(message.id)
+        restored_image = verified_chatbox_attachment(fresh)
         if (fresh.author.id != self.bot.user.id or fresh.webhook_id
-                or not welcome_panel_matches(fresh, expected)
-                or any(a.filename == "novus-animated-banner.gif"
-                       or a.filename.startswith("novus-rsn-verification.") for a in fresh.attachments)):
-            raise ValueError("Simplified welcome panel readback mismatch")
-        logger.info("Native welcome simplified panel verified panel=%s", fresh.id)
+                or not restored_image
+                or not welcome_panel_matches(fresh, welcome_panel_embeds(restored_image))):
+            raise ValueError("Welcome panel chatbox readback mismatch")
+        logger.info("Native welcome panel and chatbox verified panel=%s", fresh.id)
 
     async def ensure_panel(self, force=False):
         # Reuse the same panel across restarts; update its contents in place.
