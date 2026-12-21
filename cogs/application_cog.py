@@ -605,8 +605,6 @@ WELCOME_TEXT = """## Welcome to Novus!
 
 **Raid Guides:** {cox_guide} • {tob_guide} • {toa_guide} • {tfa_guide}
 
--# PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.
-
 See you on 346!"""
 
 
@@ -616,11 +614,13 @@ def tidy_welcome_resources(text):
         ("Find teammates and manage notifications in ", "Find teammates and set notifications in "),
         ("Learn raids and improve your mechanics in ", "Learn raids and improve mechanics in "),
         ("Use `/diary` to track your PvM rank progress.", "Track PvM rank progress with `/diary`."),
-        ("PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.",
-         "PvM is split by default. FFA requires unanimous agreement before starting; the requester must retain proof."),
     )
     for old, new in replacements:
         text = text.replace(old, new)
+    # Remove only the historical welcome footer, not the Code of Conduct rule.
+    for footer in ("PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.",
+                   "PvM is split by default. FFA requires unanimous agreement before starting; the requester must retain proof."):
+        text = text.replace("\n\n-# " + footer, "")
     guides = [f"<#{COX_GUIDE_CHANNEL}>"] + [
         f"<#{WELCOME_CHANNELS[name]}>" for name in ("tob-guide", "toa-guide", "tfa-guide")
     ]
@@ -3537,30 +3537,76 @@ class ApplicationCog(commands.Cog):
         welcome_id = delivered_welcome(channel.id, report_id)
         if not welcome_id or not applicant_id:
             return
+        await self.refresh_recorded_welcome_layout(channel, report_id, applicant_id, welcome_id)
+        self.welcome_layout_checked.add((channel.id, report_id))
+
+    async def refresh_recorded_welcome_layout(self, channel, report_id, applicant_id, welcome_id, *, trial=False):
+        """Edit only the recorded, bot-owned welcome card; no approval or role actions."""
         try:
             message = await channel.fetch_message(welcome_id)
         except discord.NotFound:
-            self.welcome_layout_checked.add((channel.id, report_id))
-            return
-        if (message.author.id == self.bot.user.id
-                and (not message.reference or message.reference.message_id == report_id)
-                and message.content == f"<@{applicant_id}>"
-                and len(message.embeds) == 1):
-            card = message.embeds[0].copy()
-            original = card.description or ""
-            if original.startswith(("## Full Membership Granted","## NOVUS | Membership Granted")) and "### Getting Started" in original:
-                revised = re.sub(r"\n{3,}(?=### Getting Started)", "\n\n", original)
-                revised = revised.removesuffix("\n\nSee you on `346`!").rstrip()
-                revised = revised.replace("## Full Membership Granted", "## NOVUS | Membership Granted", 1)
-                revised = tidy_welcome_resources(revised)
-                if revised != original:
-                    card.description = revised
-                    await message.edit(embed=card, allowed_mentions=discord.AllowedMentions.none())
-                    confirmed = await channel.fetch_message(message.id)
-                    if not confirmed.embeds or confirmed.embeds[0].description != revised:
-                        raise RuntimeError("Membership welcome layout readback mismatch")
-                    logger.info("Membership welcome layout refreshed channel=%s message=%s", channel.id, message.id)
-        self.welcome_layout_checked.add((channel.id, report_id))
+            return False
+        if (message.author.id != self.bot.user.id
+                or (message.reference and message.reference.message_id != report_id)
+                or message.content != f"<@{applicant_id}>"
+                or len(message.embeds) != 1):
+            return False
+        card = message.embeds[0].copy()
+        original = card.description or ""
+        headings = ("## Trial Membership Granted",) if trial else (
+            "## Full Membership Granted", "## NOVUS | Membership Granted")
+        if not original.startswith(headings) or "### Getting Started" not in original:
+            return False
+        revised = original
+        if not trial:
+            revised = re.sub(r"\n{3,}(?=### Getting Started)", "\n\n", revised)
+            revised = revised.removesuffix("\n\nSee you on `346`!").rstrip()
+            revised = revised.replace("## Full Membership Granted", "## NOVUS | Membership Granted", 1)
+        revised = tidy_welcome_resources(revised)
+        if revised == original:
+            return False
+        card.description = revised
+        await message.edit(embed=card, allowed_mentions=discord.AllowedMentions.none())
+        confirmed = await channel.fetch_message(message.id)
+        if not confirmed.embeds or confirmed.embeds[0].description != revised:
+            raise RuntimeError("Membership welcome layout readback mismatch")
+        logger.info("Membership welcome layout refreshed channel=%s message=%s", channel.id, message.id)
+        return True
+
+    async def refresh_recorded_welcome_layouts(self, guild):
+        """Refresh delivered cards independently of legacy application migrations."""
+        with closing(db()) as conn:
+            rows = conn.execute(
+                "SELECT w.channel_id,w.report_id,r.applicant_id,w.welcome_id,0 "
+                "FROM application_welcome_delivery w JOIN application_kc_reports r "
+                "ON r.channel_id=w.channel_id AND r.message_id=w.report_id "
+                "JOIN application_final_approvals a ON a.channel_id=w.channel_id AND a.message_id=w.report_id "
+                "WHERE w.welcome_id IS NOT NULL AND r.applicant_id IS NOT NULL "
+                "UNION ALL SELECT channel_id,report_id,applicant_id,notice_id,1 "
+                "FROM application_trial_offers WHERE notice_id IS NOT NULL"
+            ).fetchall()
+        checked = refreshed = 0
+        for cid, rid, did, mid, trial in rows:
+            key = (cid, rid, mid)
+            if key in self.welcome_layout_checked:
+                continue
+            channel = guild.get_channel(cid)
+            if not isinstance(channel, discord.TextChannel):
+                self.welcome_layout_checked.add(key)
+                continue
+            try:
+                async with self.locks.setdefault(cid, asyncio.Lock()):
+                    refreshed += bool(await self.refresh_recorded_welcome_layout(
+                        channel, rid, did, mid, trial=bool(trial)))
+                    self.welcome_layout_checked.add(key)
+                    checked += 1
+            except discord.Forbidden:
+                self.welcome_layout_checked.add(key)
+                logger.warning("Recorded welcome inaccessible channel=%s message=%s", cid, mid)
+            except Exception:
+                logger.exception("Recorded welcome layout refresh failed channel=%s message=%s", cid, mid)
+        if checked:
+            logger.info("Recorded welcome layout refresh checked=%s refreshed=%s", checked, refreshed)
 
     async def revise_existing_welcome(self):
         # Target the already delivered Monke y welcome; never create another
@@ -3885,8 +3931,11 @@ class ApplicationCog(commands.Cog):
 
     @tasks.loop(minutes=5)
     async def recovery_loop(self):
-        # Backfill the explicit existing review ticket before other recovery work.
+        # Refresh only recorded welcome cards, independent of legacy migrations.
         guild=self.bot.get_guild(GUILD)
+        if guild:
+            await self.refresh_recorded_welcome_layouts(guild)
+        # Backfill the explicit existing review ticket before other recovery work.
         if guild and os.environ.get("NOVUS_APPLICATION_LEGACY_WELCOME_REFRESH_ENABLED")=="true":
             try:
                 await self.backfill_at_attin_welcome(guild)
