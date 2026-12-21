@@ -2,6 +2,7 @@
 import asyncio
 import datetime as dt
 import hmac
+import json
 import re
 import sqlite3
 import time
@@ -14,7 +15,9 @@ PATH="/contributions/rejoin-evidence"
 MAX_ROWS=1000
 MAX_CAPTURE_AGE=7200
 
-def read_document(path,nonce,now):
+def read_document(path,nonce,now,*,version=2):
+    if type(version) is not int or version not in (2,3):
+        raise ValueError("Unsupported evidence schema")
     observed=dt.datetime.fromtimestamp(now,dt.timezone.utc)
     with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=ro",uri=True,timeout=3)) as db:
         db.execute("PRAGMA query_only=ON")
@@ -35,11 +38,25 @@ def read_document(path,nonce,now):
             "SELECT reason,COUNT(*) FROM cp_rejoin_evidence_holds GROUP BY reason")}
         holds=sum(hold_reasons.values())
         bindings=db.execute("SELECT COUNT(*) FROM cp_rejoin_owner_binding").fetchone()[0]
+        if version==3:
+            departures=db.execute("""SELECT d.discord_id,d.wom_id,d.departed_at,d.verified_at,
+                d.account_set,d.account_events,d.evidence_ref FROM cp_verified_member_departures d
+                WHERE NOT EXISTS (SELECT 1 FROM cp_rejoin_evidence_holds h WHERE h.discord_id=d.discord_id)
+                ORDER BY d.discord_id,d.departed_at LIMIT ?""",(MAX_ROWS+1,)).fetchall()
+            if len(departures)>MAX_ROWS:
+                raise ValueError("Departure evidence exceeds bounded response; staff reconciliation required")
     fields=("discord_id","wom_id","departed_at","rejoined_at","evidence_ref")
-    return {"schema_version":2,"guild_id":GUILD_ID,"group_id":GROUP_ID,"nonce":nonce,
+    document={"schema_version":version,"guild_id":GUILD_ID,"group_id":GROUP_ID,"nonce":nonce,
             "generated_at":now,"captured_at":captured.isoformat(timespec="microseconds"),
             "complete":True,"held_members":holds,"hold_reasons":hold_reasons,
             "recorded_bindings":bindings,"episodes":[dict(zip(fields,row)) for row in rows]}
+    if version==3:
+        # These are immutable historical confirmations, not claims that the
+        # member is still absent. Never infer open status from this list alone.
+        document["departures"]=[{"discord_id":did,"wom_id":wid,"departed_at":left,
+            "verified_at":verified,"account_ids":json.loads(ids),"account_events":json.loads(events),
+            "evidence_ref":proof} for did,wid,left,verified,ids,events,proof in departures]
+    return document
 
 def attach_rejoin_export(bot,app,env):
     if env.get("CP_REJOIN_EXPORT_ENABLED")!="true":
@@ -62,7 +79,8 @@ def attach_rejoin_export(bot,app,env):
         if not hmac.compare_digest(request.headers.get("Authorization","").encode(),("Bearer "+token).encode()):
             return web.Response(status=404,headers=headers)
         nonce=request.headers.get("X-Novus-Rejoin-Nonce","")
-        if request.query or not re.fullmatch(r"[0-9a-f]{32}",nonce):
+        requested=request.headers.get("X-Novus-Rejoin-Version","2")
+        if request.query or requested not in ("2","3") or not re.fullmatch(r"[0-9a-f]{32}",nonce):
             return web.Response(status=400,headers=headers)
         now=time.monotonic()
         recent[:]=[t for t in recent if now-t<60]
@@ -71,7 +89,7 @@ def attach_rejoin_export(bot,app,env):
         recent.append(now)
         try:
             async with lock:
-                doc=await asyncio.to_thread(read_document,path,nonce,int(time.time()))
+                doc=await asyncio.to_thread(read_document,path,nonce,int(time.time()),version=int(requested))
                 return web.json_response(doc,headers=headers)
         except Exception:
             return web.Response(status=503,headers=headers)

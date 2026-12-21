@@ -3,7 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from cp_rejoin_evidence import initialize,GUILD_ID,GROUP_ID
+from cp_rejoin_evidence import initialize,GUILD_ID,GROUP_ID,stamp
 from cp_rejoin_export import read_document
 
 class ExportTests(unittest.TestCase):
@@ -22,6 +22,10 @@ class ExportTests(unittest.TestCase):
                 for did,wid in [(10,101),(20,102)]:
                     db.execute("INSERT INTO cp_member_rejoin_evidence VALUES (?,?,?,?,?)",(did,wid,capture,capture,"fixture"))
                 db.execute("INSERT INTO cp_rejoin_evidence_holds VALUES (?,?,?)",(20,"historical_ownership_or_episode_conflict",capture))
+                left=stamp(dt.datetime.fromtimestamp(now-60,dt.timezone.utc))
+                for did,wid in [(10,101),(20,102)]:
+                    db.execute("INSERT INTO cp_verified_member_departures VALUES (?,?,?,?,?,?,?,?)",
+                        (did,wid,left,capture,1,f"[{wid}]",f'[[{wid},"{left}"]]',f"sync:wom-departure:{GUILD_ID}:{did}:{wid}:{left}"))
             result=read_document(path,"a"*32,now)
             self.assertTrue(result["complete"])
             self.assertEqual(result["held_members"],1)
@@ -30,5 +34,15 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(result["recorded_bindings"],0)
             self.assertEqual([r["discord_id"] for r in result["episodes"]],[10])
             self.assertEqual(result["nonce"],"a"*32)
+            self.assertNotIn("departures",result)
+            v3=read_document(path,"a"*32,now,version=3)
+            self.assertEqual(v3["schema_version"],3)
+            self.assertEqual(v3["episodes"],result["episodes"])
+            self.assertEqual(len(v3["departures"]),1)
+            self.assertEqual(v3["departures"][0]["account_ids"],[101])
+            self.assertEqual(v3["departures"][0]["account_events"],[[101,left]])
+            self.assertEqual(v3["departures"][0]["discord_id"],10)
+            with self.assertRaises(ValueError):
+                read_document(path,"a"*32,now,version=4)
             with self.assertRaises(ValueError):
                 read_document(path,"a"*32,now+7300)
