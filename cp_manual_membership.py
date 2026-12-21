@@ -26,6 +26,34 @@ def verified_snapshot(guild, group, primary, alts, stamp):
         raise ValueError("Membership scope too large")
     return result
 
+def verified_rank_snapshot(guild,group,primary,alts,stamp,tasks,path):
+    """Migration-only current rank/tenure evidence. Never infer CA or raid KC
+    from Discord skill roles or a linked alt; unknown prestige stays unknown."""
+    from cp_cohort_pilot import build_rows
+    from novus_roles import ROLE_IDS
+    snapshot=verified_snapshot(guild,group,primary,alts,stamp)
+    eligible=set(snapshot["active_discord_ids"])|set(snapshot["trial_discord_ids"])
+    rows,_=build_rows(guild,group,primary,alts,stamp,tasks,path)
+    if len(rows)!=len(eligible) or {r["discord_id"] for r in rows}!=eligible:
+        raise ValueError("Rank evidence scope differs from membership")
+    ranks=[]
+    for row in rows:
+        did=row["discord_id"]
+        member=guild.get_member(did)
+        if member is None or member.bot:
+            raise ValueError("Current member unavailable")
+        roles={r.id for r in member.roles}
+        held=[n for n in ("challenger","vanguard","paragon","master","grandmaster") if ROLE_IDS[n] in roles]
+        result={"discord_id":did,"current_rank":row["rank"],"completed_months":row["completed_months"],
+                "held_skill_ranks":held}
+        if row["effective_tenure_date"] is not None:
+            result["effective_tenure_date"]=row["effective_tenure_date"]
+        ranks.append(result)
+    if verified_snapshot(guild,group,primary,alts,stamp)!=snapshot:
+        raise ValueError("Membership changed during rank evidence read")
+    snapshot["rank_evidence"]=sorted(ranks,key=lambda r:r["discord_id"])
+    return snapshot
+
 def attach_manual_membership(bot,app,env,path,load):
     if env.get("CP_MANUAL_MEMBERSHIP_ENABLED")!="true":
         return False
@@ -72,6 +100,44 @@ def attach_manual_membership(bot,app,env,path,load):
         return web.json_response({"schema_version":1,"guild_id":GUILD_ID,"nonce":nonce,
             "generated_at":int(time.time()),"owner":role_owner(),
             "legacy_tenure_writes":legacy_tenure_writes(GUILD_ID)},headers=headers)
+    if env.get("CP_APEX_EVIDENCE_HTTPS_ENABLED")=="true":
+        rank_token=env.get("CP_APEX_EVIDENCE_HTTPS_TOKEN","")
+        if (not re.fullmatch(r"[0-9a-f]{64}",rank_token)
+                or any(rank_token==v for k,v in env.items() if k!="CP_APEX_EVIDENCE_HTTPS_TOKEN")):
+            raise ValueError("Independent rank evidence credential required")
+        rank_lock=asyncio.Lock()
+        rank_attempts=[]
+        async def rank_evidence(request):
+            headers={"Cache-Control":"no-store"}
+            if not hmac.compare_digest(request.headers.get("Authorization","").encode(),("Bearer "+rank_token).encode()):
+                return web.Response(status=404,headers=headers)
+            if request.query:
+                return web.Response(status=400,headers=headers)
+            clock=time.monotonic()
+            rank_attempts[:]=[t for t in rank_attempts if clock-t<60]
+            if not bot.is_ready() or rank_lock.locked() or len(rank_attempts)>=10:
+                return web.Response(status=503,headers=headers)
+            rank_attempts.append(clock)
+            try:
+                async with rank_lock:
+                    guild=bot.get_guild(GUILD_ID)
+                    tasks=bot.get_cog("TasksCog")
+                    if guild is None or tasks is None:
+                        raise ValueError("Current rank evidence unavailable")
+                    group,primary,alts,stamp=await asyncio.wait_for(load(guild),timeout=8)
+                    doc=verified_rank_snapshot(guild,group,primary,alts,stamp,tasks,path)
+                    if not 0<=int(time.time())-stamp<=30 or await asyncio.to_thread(read_links,path,GUILD_ID)!=(primary,alts):
+                        raise ValueError("Rank evidence changed")
+                    from cp_cohort_pilot import eligibility
+                    observed=eligibility(guild)
+                    if (any(observed.get(r["discord_id"],(None,None))[1]!=r["current_rank"] for r in doc["rank_evidence"])
+                            or verified_snapshot(guild,group,primary,alts,stamp)!={k:v for k,v in doc.items() if k!="rank_evidence"}):
+                        raise ValueError("Rank evidence changed")
+                    return web.json_response(doc,headers=headers)
+            except Exception:
+                return web.Response(status=503,headers=headers)
+        app.router.add_get("/contributions/rank-evidence",rank_evidence,allow_head=False)
     app.router.add_get("/contributions/rank-authority",authority,allow_head=False)
     app.router.add_get(PATH,serve,allow_head=False)
     return True
+
