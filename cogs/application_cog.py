@@ -605,8 +605,6 @@ WELCOME_TEXT = """## Welcome to Novus!
 
 **Raid Guides:** {cox_guide} • {tob_guide} • {toa_guide} • {tfa_guide}
 
--# PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.
-
 See you on 346!"""
 
 
@@ -616,11 +614,13 @@ def tidy_welcome_resources(text):
         ("Find teammates and manage notifications in ", "Find teammates and set notifications in "),
         ("Learn raids and improve your mechanics in ", "Learn raids and improve mechanics in "),
         ("Use `/diary` to track your PvM rank progress.", "Track PvM rank progress with `/diary`."),
-        ("PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.",
-         "PvM is split by default. FFA requires unanimous agreement before starting; the requester must retain proof."),
     )
     for old, new in replacements:
         text = text.replace(old, new)
+    # Remove only the historical welcome footer, not the Code of Conduct rule.
+    for footer in ("PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.",
+                   "PvM is split by default. FFA requires unanimous agreement before starting; the requester must retain proof."):
+        text = text.replace("\n\n-# " + footer, "")
     guides = [f"<#{COX_GUIDE_CHANNEL}>"] + [
         f"<#{WELCOME_CHANNELS[name]}>" for name in ("tob-guide", "toa-guide", "tfa-guide")
     ]
