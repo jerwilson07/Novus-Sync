@@ -69,11 +69,14 @@ class ApplicationApprovalEmbedTests(unittest.TestCase):
             description = welcome_text(guild, trial=trial)
             self.assertIn(expected, description)
             self.assertEqual(tidy_welcome_resources(description), description)
-            self.assertIn("unanimous agreement before starting", description)
-            self.assertIn("requester must retain proof", description)
+            self.assertNotIn("FFA", description)
+            self.assertNotIn("split by default", description)
         for legacy in (guides, guides[1:]):
             old = "**Raid Guides:** " + " • ".join(legacy)
             self.assertEqual(tidy_welcome_resources(old), expected)
+            for footer in ("PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.",
+                           "PvM is split by default. FFA requires unanimous agreement before starting; the requester must retain proof."):
+                self.assertEqual(tidy_welcome_resources(old + "\n\n-# " + footer), expected)
 
     def test_graduation_and_staff_preview(self):
         content, card = approval_welcome_embed(graduation_welcome(123, "raidtrial"), 123)
