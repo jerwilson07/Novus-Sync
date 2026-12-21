@@ -12,14 +12,17 @@ from novus_logging import check, notice, _dismiss_private, start_logged_task
 from discord import app_commands
 from discord.ext import commands
 
-from common import CLAN_FRIEND_ROLE_ID, sanitize_rsn, has_non_clan_role, has_novus_member_role
+from common import (CLAN_FRIEND_ROLE_ID, sanitize_rsn, has_non_clan_role, has_novus_member_role,
+                    find_primary_wom_membership, nickname_rsn_parts, wom_display_rsn)
 from novus_roles import ROLE_IDS, TENURE_IDS, canonical_role_names
 from novus_artwork import novus_icon_url
+from novus_brand_palette import CHAMPAGNE
 from trial_policy import pathway_guidance, TRIAL_HUB_URL
 from rsn_spelling import remember as remember_rsn_spelling
 from cogs.tasks_cog import (
     NOVUS_GUILD_ID, NOVUS_COMMAND_ROLE_IDS,
     NOVUS_MOD_CHAT_CHANNEL_ID, has_verifiable_wom_roster,
+    build_wom_server_nickname, nickname_removal_needs_confirmation, nickname_change_confirmed,
 )
 
 logger = logging.getLogger("WOMBot")
@@ -45,6 +48,54 @@ def parse_rsn(value):
     if len(nickname) > 32:
         raise ValueError("The combined nickname must be 32 characters or fewer.")
     return nickname
+
+
+def verified_display_nickname(cursor, guild_id, member_id, submission, current_nickname,
+                              clan_member, roster):
+    """Never display a newly submitted alt unless it is linked and present in WOM.
+
+    Prior linked and displayed alts are kept during temporary roster outages
+    or the existing 24-hour missing-alt guard; they are never re-added from
+    a new submission without roster evidence.
+    """
+    submitted_parts = nickname_rsn_parts(submission)
+    primary = submitted_parts[0]
+    if not clan_member:
+        return primary
+    linked_alts = cursor.execute(
+        "SELECT rsn, wom_id FROM alt_links WHERE guild_id=? AND discord_id=? ORDER BY rowid",
+        (guild_id, member_id),
+    ).fetchall()
+    key = lambda name: sanitize_rsn(name).casefold()
+    previous = {key(name): name for name in nickname_rsn_parts(current_nickname)[1:]}
+    # A roster outage is not proof an existing displayed and linked alt departed.
+    if roster is None:
+        retained = [previous[key(name)] for name, _ in linked_alts if name and key(name) in previous]
+        return build_wom_server_nickname(primary, retained, submission)
+    memberships = roster["memberships"]
+    saved_primary = cursor.execute(
+        "SELECT rsn,wom_id FROM links WHERE guild_id=? AND discord_id=?",
+        (guild_id, member_id),
+    ).fetchone()
+    primary_membership = find_primary_wom_membership(*saved_primary, memberships) if saved_primary else None
+    if primary_membership is None:
+        retained = [previous[key(name)] for name, _ in linked_alts if name and key(name) in previous]
+        return build_wom_server_nickname(primary, retained, submission)
+    verified, missing = [], []
+    for name, player_id in linked_alts:
+        entry = find_primary_wom_membership(name, player_id, memberships)
+        if entry is None:
+            missing.append(name)
+        else:
+            verified.append(wom_display_rsn(entry["player"], name))
+    desired = build_wom_server_nickname(primary, verified, submission)
+    guard = nickname_removal_needs_confirmation(current_nickname, desired, missing)
+    if guard and not nickname_change_confirmed(cursor, guild_id, member_id, current_nickname, desired):
+        retained = [previous[key(name)] for name in missing if name and key(name) in previous]
+        return build_wom_server_nickname(primary, verified + retained, submission)
+    if not guard:
+        nickname_change_confirmed(cursor, guild_id, member_id, desired, desired)
+    return desired
 
 
 class VerifyModal(discord.ui.Modal, title="NOVUS | Account Verification"):
@@ -86,7 +137,89 @@ class VerifyView(discord.ui.View):
 
 PANEL_TEXT = None
 WELCOME_BANNER_URL = "https://raw.githubusercontent.com/jerwilson07/Novus-Apex/main/assets/Novus_Animated_Banner.webp"
-WELCOME_REFRESH_SOURCE = 1580797167009009757
+
+
+
+def welcome_panel_embeds(image_url=None):
+    banner = discord.Embed(color=CHAMPAGNE).set_image(url=WELCOME_BANNER_URL)
+    verify = discord.Embed(
+        title=f"{check()} RSN Verification",
+        description=(
+            "Enter your RuneScape username to verify your account and update your server nickname.\n\n"
+            "List your primary account first, followed by any alts in Novus, separated by `|` or `/`.\n\n"
+            "**Example:** `Minor Mohi | Echo Mohi`\n\n"
+            "You can also use </rsn:1575000836361162773>."
+        ),
+        color=CHAMPAGNE,
+    )
+    invite = discord.Embed(
+        title="Invite Your Friends",
+        description="`https://discord.gg/novusosrs`",
+        color=CHAMPAGNE,
+    )
+    if image_url:
+        verify.set_image(url=image_url)
+    return [banner, verify, invite]
+
+
+def verified_chatbox_attachment(message):
+    """Accept only a chatbox image attached to this specific panel."""
+    if len(message.embeds) != 3:
+        return None
+    image = str(message.embeds[1].image.url or "")
+    for attachment in message.attachments:
+        if not re.fullmatch(r"novus-rsn-verification\.(png|gif|jpg|webp)", attachment.filename):
+            continue
+        parsed = urlsplit(image)
+        # Discord returns signed CDN URLs; compare the attachment path, not its query string.
+        actual = urlsplit(str(attachment.url))
+        if (parsed.scheme == "https" and parsed.netloc in ("cdn.discordapp.com", "media.discordapp.net")
+                and parsed.path == actual.path
+                and parsed.path.endswith("/" + attachment.filename)):
+            return image
+    return None
+
+
+async def original_chatbox_artwork(channel):
+    """Recover the original, previously verified legacy illustration, never recreate it."""
+    from cogs.native_ticket_cog import fetch_embedded_artwork
+    source = await channel.fetch_message(1580796999110758411)
+    if (source.author.id != 1574993086369505382 or len(source.embeds) != 1
+            or not (source.embeds[0].title or "").endswith("NOVUS | RSN Verification")):
+        raise ValueError("Original RSN artwork ownership mismatch")
+    url = str(source.embeds[0].image.url or "")
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or parsed.netloc not in
+            ("cdn-longterm.mee6.xyz", "cdn.discordapp.com", "media.discordapp.net")
+            or not parsed.path or parsed.username or parsed.password):
+        raise ValueError("Original RSN artwork source mismatch")
+    data = await fetch_embedded_artwork(url, 8 * 1024 * 1024)
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        ext = "gif"
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext = "png"
+    elif data.startswith(b"\xff\xd8\xff"):
+        ext = "jpg"
+    elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        ext = "webp"
+    else:
+        raise ValueError("Unsupported original RSN image format")
+    return data, "novus-rsn-verification." + ext
+
+
+def welcome_panel_matches(message, expected):
+    def content(embed):
+        return (embed.title, embed.description, embed.colour, embed.image.url,
+                embed.thumbnail.url, embed.footer.text, bool(embed.fields))
+    components = [c for row in message.components for c in row.children]
+    return (
+        not message.content and len(message.embeds) == len(expected)
+        and [content(e) for e in message.embeds] == [content(e) for e in expected]
+        and len(components) == 1
+        and components[0].custom_id == "novus:verify:rsn:v1"
+        and components[0].style == discord.ButtonStyle.success
+        and components[0].label == "Verify Your RSN"
+    )
 
 
 class VerifyCog(commands.Cog):
@@ -196,18 +329,6 @@ class VerifyCog(commands.Cog):
                 was_verified = verified in member.roles
                 role_names = canonical_role_names(member)
                 nickname_skipped = False
-                if member.nick != nickname:
-                    try:
-                        await member.edit(nick=nickname, reason="Novus /rsn")
-                    except discord.Forbidden as exc:
-                        bot_member = guild.me
-                        protected = member.id == guild.owner_id or (
-                            bot_member is not None and member.top_role >= bot_member.top_role
-                        )
-                        if exc.code != 50013 or not protected:
-                            raise
-                        nickname_skipped = True
-                        logger.info("RSN nickname update skipped due to role hierarchy member=%s", member.id)
                 if verified not in member.roles:
                     await member.add_roles(verified, reason="Novus /rsn")
                 with sqlite3.connect("wom_multi.db") as conn:
@@ -234,6 +355,27 @@ class VerifyCog(commands.Cog):
                                     link_status = "WOM primary account linked."
                         except Exception:
                             logger.exception("WOM auto-link failed after RSN verification member=%s", member.id)
+                submitted_nickname = nickname
+                with sqlite3.connect("wom_multi.db") as conn:
+                    nickname = verified_display_nickname(
+                        conn.cursor(), guild.id, member.id, submitted_nickname, member.nick,
+                        clan_member, roster,
+                    )
+                displayed_keys = {sanitize_rsn(name).casefold() for name in nickname_rsn_parts(nickname)}
+                omitted_alts = [name for name in nickname_rsn_parts(submitted_nickname)[1:]
+                                if sanitize_rsn(name).casefold() not in displayed_keys]
+                if member.nick != nickname:
+                    try:
+                        await member.edit(nick=nickname, reason="Novus /rsn")
+                    except discord.Forbidden as exc:
+                        bot_member = guild.me
+                        protected = member.id == guild.owner_id or (
+                            bot_member is not None and member.top_role >= bot_member.top_role
+                        )
+                        if exc.code != 50013 or not protected:
+                            raise
+                        nickname_skipped = True
+                        logger.info("RSN nickname update skipped due to role hierarchy member=%s", member.id)
         except (discord.HTTPException, sqlite3.Error):
             logger.exception("RSN verification failed for %s", interaction.user.id)
             await notice(interaction, True, "Could not complete verification. Please contact staff or retry; some changes may already have applied.", ephemeral=True)
@@ -274,6 +416,8 @@ class VerifyCog(commands.Cog):
             description += "\n\nYour RSN spelling was saved. Discord role hierarchy prevents me from changing your nickname; please set your server nickname to the RSN above manually."
         if link_status is not None:
             description += "\n\n" + link_status
+        if omitted_alts:
+            description += "\n\nOnly linked alts in the Novus WOM roster may appear in your server nickname. Omitted: " + ", ".join(discord.utils.escape_markdown(name) for name in omitted_alts) + "."
         embed = discord.Embed(title=title, description=description, color=discord.Color.green())
         embed.remove_footer()
         logo = guild.icon or self.bot.user.display_avatar
@@ -393,210 +537,52 @@ class VerifyCog(commands.Cog):
         if self.restore_task is not None:
             self.restore_task.cancel()
 
-    async def migrate_welcome_panel(self,channel,message):
-        """Reuse the existing verification message and original legacy artwork."""
-        titles=[e.title or "" for e in message.embeds]
-        ready=(len(titles) in (3,4) and titles[1] in ("NOVUS | Welcome","Welcome to Novus!")
-               and titles[2].endswith("RSN Verification")
-               and (len(titles)==3 or titles[3] in ("NOVUS | Server Invite","Share our server with your friends!")))
-        if not ready:
-            from cogs.native_ticket_cog import fetch_embedded_artwork
-            # Exact legacy message IDs confirmed by production inventory.
-            originals=[]
-            for mid,title in ((1580796993549246478,""),(1580796996929851514,"NOVUS | Welcome"),
-                              (1580796999110758411,"NOVUS | RSN Verification")):
-                original=await channel.fetch_message(mid)
-                if original.author.id!=1574993086369505382 or len(original.embeds)!=1:
-                    raise ValueError("Legacy welcome source ownership mismatch")
-                e=original.embeds[0]
-                actual=e.title or ""
-                if (title=="NOVUS | RSN Verification" and not actual.endswith(title)) or (title!="NOVUS | RSN Verification" and actual!=title):
-                    raise ValueError("Legacy welcome source title mismatch")
-                originals.append(e.copy())
-            banner,welcome,verify=originals
-            files=[]
-            banner.set_image(url=WELCOME_BANNER_URL)
-            url=str(verify.image.url or "")
-            parsed=urlsplit(url)
-            if (parsed.scheme!="https" or parsed.netloc not in ("cdn-longterm.mee6.xyz","cdn.discordapp.com","media.discordapp.net")
-                    or not parsed.path or parsed.username or parsed.password):
-                raise ValueError("Original RSN artwork CDN source mismatch")
-            data=await fetch_embedded_artwork(url,8*1024*1024)
-            if data[:6] in (b"GIF87a",b"GIF89a"):
-                ext="gif"
-            elif data.startswith(b"\x89PNG\r\n\x1a\n"):
-                ext="png"
-            elif data.startswith(b"\xff\xd8\xff"):
-                ext="jpg"
-            elif data.startswith(b"RIFF") and data[8:12]==b"WEBP":
-                ext="webp"
-            else:
-                raise ValueError("Unsupported original RSN verification artwork")
-            filename=f"novus-rsn-verification.{ext}"
-            files.append(discord.File(io.BytesIO(data),filename=filename))
-            verify.set_image(url="attachment://"+filename)
-            for embed in (banner,welcome,verify):
-                embed.colour=discord.Colour(0x00A8E1)
-            # Keep the same persistent custom ID and original message ID.
-            await message.edit(content=None,embeds=[banner,welcome,verify],attachments=files,
-                view=VerifyView(self),allowed_mentions=discord.AllowedMentions.none())
-            message=await channel.fetch_message(message.id)
-            if (len(message.embeds)!=3 or message.embeds[1].title!="NOVUS | Welcome"
-                    or "NOVUS | RSN Verification" not in (message.embeds[2].title or "")
-                    or not message.embeds[0].image.url or not message.embeds[2].image.url
-                    or not any(getattr(c,"custom_id",None)=="novus:verify:rsn:v1" for row in message.components for c in row.children)):
-                raise ValueError("Native welcome verification readback mismatch")
-        # Keep a visible, copyable invitation as the final embed of the same
-        # message. No separate post, second button, or navigation.
-        fresh=await channel.fetch_message(message.id)
-        welcome_title="Welcome to Novus!"
-        welcome_text="Select **Verify Your RSN** below to get started."
-        verify_title=f"{check()} RSN Verification"
-        verify_text="Select **Verify Your RSN** below and enter the OSRS username of the account you intend to join Novus with.\n\n**Single Account**\n`Minor Mohi`\n\n**Multiple Accounts**\n`Minor Mohi | Echo Mohi`\n\nSeparate multiple accounts using `|` or `/`.\n\n🟡 **List your primary clan account first. Only include additional accounts you intend to have in Novus.**\n\nYour Discord nickname will automatically update, and you'll receive the **Verified** role.\n\nAlternatively, use </rsn:1575000836361162773>."
-        invite_title="Share our server with your friends!"
-        invite_text="`https://discord.gg/novusosrs`"
-        artwork_names=("novus-animated-banner.gif","novus-rsn-verification.")
-        exposed=[a for a in fresh.attachments if a.filename==artwork_names[0]
-                 or a.filename.startswith(artwork_names[1])]
-        copy_changed=(len(fresh.embeds)!=4
-                      or fresh.embeds[1].title!=welcome_title
-                      or fresh.embeds[1].description!=welcome_text
-                      or fresh.embeds[2].title!=verify_title
-                      or fresh.embeds[2].description!=verify_text
-                      or fresh.embeds[3].title!=invite_title
-                      or fresh.embeds[3].description!=invite_text)
-        if copy_changed or exposed or fresh.embeds[0].image.url!=WELCOME_BANNER_URL:
-            # Discord resolves attachment:// references to CDN URLs on fetch.
-            # Re-serializing these URLs leaves the files exposed as a gallery.
-            # Restore both attachment references and upload their original bytes
-            # together with the final embed in one atomic edit.
-            from cogs.native_ticket_cog import fetch_embedded_artwork
-            embeds=[e.copy() for e in fresh.embeds[:3]]
-            embeds[0].set_image(url=WELCOME_BANNER_URL)
-            files=[]
-            for index,expected in ((2,artwork_names[1]),):
-                e=embeds[index]
-                urls=[str(e.image.url or ""),str(e.image.proxy_url or "")]
-                urls.extend(str(a.url) for a in exposed if a.filename==expected or
-                            (index==2 and a.filename.startswith(expected)))
-                source=None
-                for url in urls:
-                    parsed=urlsplit(url)
-                    if (parsed.scheme=="https" and parsed.netloc in ("cdn.discordapp.com","media.discordapp.net")
-                            and re.fullmatch(r"/attachments/"+str(channel.id)+r"/[0-9]+/[^/]+",parsed.path)
-                            and (parsed.path.rsplit("/",1)[-1]==expected or
-                                 (index==2 and parsed.path.rsplit("/",1)[-1].startswith(expected)))):
-                        source=url
-                        break
-                if not source:
-                    raise ValueError("Welcome artwork repair source unavailable")
-                data=await fetch_embedded_artwork(source,8*1024*1024)
-                if data[:6] in (b"GIF87a",b"GIF89a"):
-                    ext="gif"
-                elif data.startswith(b"\x89PNG\r\n\x1a\n"):
-                    ext="png"
-                elif data.startswith(b"\xff\xd8\xff"):
-                    ext="jpg"
-                elif data.startswith(b"RIFF") and data[8:12]==b"WEBP":
-                    ext="webp"
-                else:
-                    raise ValueError("Unsupported RSN artwork repair format")
-                filename=expected+ext
-                e.set_image(url="attachment://"+filename)
-                files.append(discord.File(io.BytesIO(data),filename=filename))
-            embeds[1].title=welcome_title
-            embeds[1].description=welcome_text
-            embeds[2].title=verify_title
-            embeds[2].description=verify_text
-            invite=discord.Embed(title=invite_title,description=invite_text,color=0x00A8E1)
-            await fresh.edit(embeds=[*embeds,invite],attachments=files,view=VerifyView(self),
-                             allowed_mentions=discord.AllowedMentions.none())
-            fresh=await channel.fetch_message(message.id)
-            logger.info("Native welcome artwork references restored panel=%s",fresh.id)
-        if (fresh.author.id!=self.bot.user.id or len(fresh.embeds)!=4
-                or fresh.embeds[1].title!=welcome_title
-                or fresh.embeds[1].description!=welcome_text
-                or fresh.embeds[2].title!=verify_title
-                or fresh.embeds[2].description!=verify_text
-                or fresh.embeds[0].image.url!=WELCOME_BANNER_URL or not fresh.embeds[2].image.url
-                or fresh.embeds[3].title!=invite_title
-                or fresh.embeds[3].description!=invite_text
-                or len(fresh.components)!=1 or len(fresh.components[0].children)!=1):
-            raise ValueError("Compact welcome panel readback mismatch")
-        verify_button=fresh.components[0].children[0]
-        if (verify_button.custom_id!="novus:verify:rsn:v1"
-                or verify_button.style!=discord.ButtonStyle.success):
-            raise ValueError("Compact welcome verification identity mismatch")
-        invites=[m async for m in channel.history(limit=100) if m.author.id==self.bot.user.id
-                 and not m.webhook_id and len(m.embeds)==1 and m.embeds[0].title=="NOVUS | Server Invite"
-                 and (m.embeds[0].description or "").strip()=="https://discord.gg/novusosrs"
-                 and not m.components and not m.content and m.id>message.id]
-        if len(invites)>1:
-            raise ValueError("Ambiguous native invite posts")
-        if invites:
-            await invites[0].delete()
-        logger.info("Native welcome compact panel verified panel=%s shareable_invite=ready obsolete_invite_removed=%s",
-                    message.id,bool(invites))
-
-    async def repost_verified_welcome(self,channel,message,conn):
-        """One-time cosmetic replacement, with the same verification controls and original RSN bytes."""
-        if message.id!=WELCOME_REFRESH_SOURCE:
+    async def migrate_welcome_panel(self, channel, message):
+        """Update the bound panel in place; keep the button, invite, and banner."""
+        fresh = await channel.fetch_message(message.id)
+        if fresh.author.id != self.bot.user.id or fresh.webhook_id:
+            raise ValueError("Verification panel ownership mismatch")
+        image_url = verified_chatbox_attachment(fresh)
+        expected = welcome_panel_embeds(image_url)
+        if image_url and welcome_panel_matches(fresh, expected):
+            logger.info("Native welcome panel and chatbox verified panel=%s", fresh.id)
             return
-        from cogs.native_ticket_cog import fetch_embedded_artwork
-        old=await channel.fetch_message(message.id)
-        def identity(m):
-            return (m.author.id==self.bot.user.id and not m.webhook_id and len(m.embeds)==4
-                    and m.embeds[0].image.url==WELCOME_BANNER_URL
-                    and m.embeds[1].title=="Welcome to Novus!"
-                    and (m.embeds[2].title or "").endswith("RSN Verification")
-                    and m.embeds[3].title=="Share our server with your friends!"
-                    and {getattr(c,"custom_id",None) for row in m.components for c in row.children}=={"novus:verify:rsn:v1"})
-        if not identity(old):
-            raise ValueError("Welcome refresh source identity mismatch")
-        candidates=[m async for m in channel.history(limit=100,after=discord.Object(id=old.id)) if identity(m)]
-        if len(candidates)>1:
-            raise ValueError("Ambiguous welcome refresh recovery")
-        original=old.embeds[2].image.url
-        parsed=urlsplit(str(original))
-        if (parsed.scheme!="https" or parsed.netloc not in ("cdn.discordapp.com","media.discordapp.net")
-                or not re.fullmatch(r"/attachments/"+str(channel.id)+r"/[0-9]+/novus-rsn-verification\.(png|gif|jpg|webp)",parsed.path)):
-            raise ValueError("Welcome verification artwork identity mismatch")
-        data=await fetch_embedded_artwork(str(original),8*1024*1024)
-        filename=parsed.path.rsplit("/",1)[-1]
-        embeds=[e.copy() for e in old.embeds]
-        embeds[2].set_image(url="attachment://"+filename)
-        fresh=candidates[0] if candidates else await channel.send(embeds=embeds,
-            file=discord.File(io.BytesIO(data),filename=filename),view=VerifyView(self),
-            allowed_mentions=discord.AllowedMentions.none(),silent=True)
-        fresh=await channel.fetch_message(fresh.id)
-        if (not identity(fresh) or fresh.edited_at is not None or fresh.id<=old.id
-                or [(e.title,e.description,e.colour) for e in fresh.embeds]!=[(e.title,e.description,e.colour) for e in old.embeds]):
-            raise ValueError("Welcome replacement content mismatch")
-        url=urlsplit(str(fresh.embeds[2].image.url))
-        if (url.scheme!="https" or url.netloc not in ("cdn.discordapp.com","media.discordapp.net")
-                or not re.fullmatch(r"/attachments/"+str(channel.id)+r"/[0-9]+/"+re.escape(filename),url.path)
-                or await fetch_embedded_artwork(str(fresh.embeds[2].image.url),8*1024*1024)!=data):
-            raise ValueError("Welcome replacement artwork readback mismatch")
-        if old.pinned and not fresh.pinned:
-            await fresh.pin(reason="Preserve verification panel pin")
-            if not (await channel.fetch_message(fresh.id)).pinned:
-                raise ValueError("Welcome replacement pin mismatch")
-        count=conn.execute("UPDATE verification_panels SET message_id=? WHERE guild_id=? AND channel_id=? AND message_id=?",
-            (fresh.id,channel.guild.id,channel.id,old.id)).rowcount
-        if count!=1:
-            raise ValueError("Welcome panel binding changed concurrently")
-        conn.commit()
-        self.panel_message_id=fresh.id
-        await old.delete()
         try:
-            await channel.fetch_message(old.id)
-        except discord.NotFound:
-            logger.info("Native welcome cosmetic repost verified message=%s",fresh.id)
-        else:
-            raise ValueError("Welcome source deletion unverified")
+            if image_url:
+                existing = next(a for a in fresh.attachments
+                                if urlsplit(str(a.url)).path == urlsplit(image_url).path)
+                data, filename = await existing.read(), existing.filename
+            else:
+                data, filename = await original_chatbox_artwork(channel)
+        except Exception:
+            # Never replace the original illustration with a fabricated substitute.
+            logger.warning("Original RSN verification artwork unavailable; retaining functional panel", exc_info=True)
+            if not image_url and not welcome_panel_matches(fresh, expected):
+                await fresh.edit(content=None, embeds=expected, view=VerifyView(self),
+                                 allowed_mentions=discord.AllowedMentions.none())
+                readback = await channel.fetch_message(message.id)
+                if not welcome_panel_matches(readback, expected):
+                    raise ValueError("Verification panel fallback readback mismatch")
+            return
+        expected = welcome_panel_embeds("attachment://" + filename)
+        attachments = [a for a in fresh.attachments
+                       if a.filename != "novus-animated-banner.gif"
+                       and not a.filename.startswith("novus-rsn-verification.")]
+        await fresh.edit(
+            content=None, embeds=expected,
+            attachments=[*attachments, discord.File(io.BytesIO(data), filename=filename)],
+            view=VerifyView(self), allowed_mentions=discord.AllowedMentions.none(),
+        )
+        fresh = await channel.fetch_message(message.id)
+        restored_image = verified_chatbox_attachment(fresh)
+        if (fresh.author.id != self.bot.user.id or fresh.webhook_id
+                or not restored_image
+                or not welcome_panel_matches(fresh, welcome_panel_embeds(restored_image))):
+            raise ValueError("Welcome panel chatbox readback mismatch")
+        logger.info("Native welcome panel and chatbox verified panel=%s", fresh.id)
 
     async def ensure_panel(self, force=False):
-        # Reuse the same panel across restarts; never delete existing welcome embeds.
+        # Reuse the same panel across restarts; update its contents in place.
         async with self.panel_lock:
             if self.panel_checked and not force:
                 return
@@ -680,7 +666,6 @@ class VerifyCog(commands.Cog):
                 logger.info("Novus verification panel ready: %s/%s", channel.id, message.id)
                 try:
                     await self.migrate_welcome_panel(channel,message)
-                    await self.repost_verified_welcome(channel,message,conn)
                 except Exception:
                     logger.exception("Native welcome migration withheld; existing verification remains available")
             except Exception:
