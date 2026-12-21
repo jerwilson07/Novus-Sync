@@ -5,6 +5,7 @@ import re
 import time
 from aiohttp import web
 from novus_roles import GUILD_ID
+from cp_role_authority import role_owner,legacy_tenure_writes
 from dink_pilot_sync import read_links
 from ranking_registry import build_contributions_snapshot
 
@@ -59,5 +60,18 @@ def attach_manual_membership(bot,app,env,path,load):
                 return web.json_response(snapshot,headers=headers)
         except Exception:
             return web.Response(status=503,headers=headers)
+    async def authority(request):
+        headers={"Cache-Control":"no-store"}
+        if not hmac.compare_digest(request.headers.get("Authorization","").encode(),("Bearer "+token).encode()):
+            return web.Response(status=404,headers=headers)
+        nonce=request.headers.get("X-Novus-Probe-Nonce","")
+        if request.query or not re.fullmatch(r"[0-9a-f]{32}",nonce):
+            return web.Response(status=400,headers=headers)
+        if not bot.is_ready() or bot.get_guild(GUILD_ID) is None or bot.get_cog("TasksCog") is None:
+            return web.Response(status=503,headers=headers)
+        return web.json_response({"schema_version":1,"guild_id":GUILD_ID,"nonce":nonce,
+            "generated_at":int(time.time()),"owner":role_owner(),
+            "legacy_tenure_writes":legacy_tenure_writes(GUILD_ID)},headers=headers)
+    app.router.add_get("/contributions/rank-authority",authority,allow_head=False)
     app.router.add_get(PATH,serve,allow_head=False)
     return True

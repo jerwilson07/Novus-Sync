@@ -22,6 +22,7 @@ from common import (
 )
 from rsn_spelling import resolve as resolve_rsn_spelling, save_chat_spelling
 from novus_roles import ROLE_IDS as CANONICAL_ROLE_IDS, TENURE_IDS
+from cp_role_authority import legacy_tenure_writes
 from novus_brand_palette import CHAMPAGNE
 from novus_emojis import EMOJIS
 from departure_guard import roster_index
@@ -2884,6 +2885,8 @@ class TasksCog(commands.Cog):
         Saved links and audit history are preserved. Confirmed departures
         prevent old service from counting on rejoin.
         """
+        if not legacy_tenure_writes(guild.id):
+            return {"status": "inactive_cp_owned", "roles_removed": []}
 
         cursor.execute(
             """
@@ -3584,6 +3587,18 @@ class TasksCog(commands.Cog):
             if wom_tenure_mismatch
             else None
         )
+
+        # The CP system is the sole tenure-role writer after the explicit handoff.
+        # This does not disable staff sync, nickname sync, or tenure history.
+        if not legacy_tenure_writes(guild.id):
+            tenure_roles_to_add.clear()
+            tenure_roles_to_remove.clear()
+            tenure_status = "cp_owned"
+            expected_rank = None
+            expected_role = None
+            wom_tenure_mismatch = False
+            wom_tenure_mismatches = []
+            wom_tenure_direction = None
 
         roles_to_add = list(
             dict.fromkeys(
@@ -4397,6 +4412,10 @@ class TasksCog(commands.Cog):
             )
             return
 
+        if status == "inactive_cp_owned":
+            await notice(interaction, True, f"{member.mention} has no active linked RSN. CP owns tenure roles; no legacy role changes were made.", ephemeral=True)
+            return
+
         if status == "inactive_member_cleaned":
             removed_roles = result.get(
                 "roles_removed",
@@ -4539,6 +4558,7 @@ class TasksCog(commands.Cog):
         )
 
         tenure_messages = {
+            "cp_owned": "CP ranking owns tenure roles. No legacy rank changes were made.",
             "promoted": "Promoted upward based on tenure.",
             "reset_rank": "Adjusted the Discord tenure role after a confirmed rejoin.",
             "current": "Tenure rank is correct.",
@@ -5180,6 +5200,10 @@ class TasksCog(commands.Cog):
                 continue
 
             checked += 1
+
+            if result["status"] == "inactive_cp_owned":
+                inactive_member_cleanups.append(f"- {member.mention}: no active linked RSN; CP rank reconciliation pending")
+                continue
 
             if result["status"] == "inactive_member_cleaned":
                 changed += 1
@@ -6265,6 +6289,10 @@ class TasksCog(commands.Cog):
                 report_role_changes[member.id] = (
                     result.get("roles_added", ()), result.get("roles_removed", ()),
                 )
+
+            if result["status"] == "inactive_cp_owned":
+                inactive_member_cleanups.append(f"- {member.mention}: no active linked RSN; CP rank reconciliation pending")
+                continue
 
             if result["status"] == "inactive_member_cleaned":
                 removed_roles = result.get(
