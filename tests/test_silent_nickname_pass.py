@@ -88,6 +88,18 @@ class SilentNicknamePassTests(unittest.IsolatedAsyncioTestCase):
         ), "missing_alt_deferred")
         target.edit.assert_not_called()
 
+    async def test_confirmed_missing_linked_alt_is_removed_in_nickname_pass(self):
+        target = member(7, "xaffluence | Missing", MODERATOR_ROLE_ID)
+        confirmation = Mock(return_value=True)
+        result = await TasksCog._sync_nickname_only(
+            target, 3, "xaffluence", 1, [wom(1, "Xaffluence")], [("Missing", 9)],
+            removal_check=confirmation,
+        )
+        self.assertEqual(result, "updated")
+        self.assertEqual(target.nick, "Xaffluence")
+        confirmation.assert_any_call("xaffluence | Missing", "Xaffluence")
+        target.remove_roles.assert_not_called()
+
     async def test_discord_forbidden_is_counted(self):
         target = member(7, "xaffluence", MODERATOR_ROLE_ID)
         target.edit.side_effect = discord.Forbidden(
