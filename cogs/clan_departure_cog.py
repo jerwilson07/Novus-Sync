@@ -301,6 +301,19 @@ class ClanDepartureCog(commands.Cog):
                 with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
                     clear(conn.cursor(),guild.id,did)
                 continue
+            # Archive the final verified member-wide departure independently
+            # of role removal, including protected staff. Keep CP disabled.
+            try:
+                from cp_rejoin_evidence import record_confirmed_departure
+                with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                    outcome = record_confirmed_departure(
+                        conn.cursor(), member, accounts, last_evidence,
+                        now=dt.datetime.now(dt.timezone.utc),
+                    )
+                if outcome != "duplicate":
+                    logger.info("CP verified departure evidence outcome=%s", outcome)
+            except Exception:
+                logger.exception("CP verified departure evidence withheld; legacy role handling unchanged")
             if member.id == guild.owner_id or member.guild_permissions.administrator or role_ids.intersection(PROTECTED_STAFF_IDS):
                 # Elevated roles need human review; alert once per departure.
                 with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
