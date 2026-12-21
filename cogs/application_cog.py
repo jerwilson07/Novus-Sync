@@ -610,6 +610,28 @@ WELCOME_TEXT = """## Welcome to Novus!
 See you on 346!"""
 
 
+def tidy_welcome_resources(text):
+    """Keep the welcome resources compact and raid links on separate lines."""
+    replacements = (
+        ("Find teammates and manage notifications in ", "Find teammates and set notifications in "),
+        ("Learn raids and improve your mechanics in ", "Learn raids and improve mechanics in "),
+        ("Use `/diary` to track your PvM rank progress.", "Track PvM rank progress with `/diary`."),
+        ("PvM is split by default. FFA requires unanimous agreement before starting, with proof retained by the requester.",
+         "PvM is split by default. FFA requires unanimous agreement before starting; the requester must retain proof."),
+    )
+    for old, new in replacements:
+        text = text.replace(old, new)
+    guides = [f"<#{COX_GUIDE_CHANNEL}>"] + [
+        f"<#{WELCOME_CHANNELS[name]}>" for name in ("tob-guide", "toa-guide", "tfa-guide")
+    ]
+    # Handle the historical three-guide version as well as the current four.
+    for legacy in (guides, guides[1:]):
+        text = text.replace("**Raid Guides:** " + " • ".join(legacy),
+                            "**Raid Guides**\n" + "\n".join(guides))
+    text = re.sub(r"\n\n(?=\*\*(?:<a?:[^>\n]+> )?(?:Raid Academy|PvM Diary|PB Leaderboard):)", "\n", text)
+    return text
+
+
 def full_member_welcome(guild,applicant_id,*,test=False,rank="Squire"):
     prefix="**Staff test - welcome preview (no roles changed)**" if test else f"<@{applicant_id}>"
     return (f"{prefix}\n\n{check()} **Full Membership Granted**\n\n"
@@ -708,7 +730,7 @@ def welcome_text(guild,*,trial=False):
         exact = [emoji for emoji in matches if emoji.name.casefold() == key]
         chosen = exact[0] if len(exact) == 1 else (matches[0] if len(matches) == 1 else None)
         tokens[key] = f"{chosen} " if chosen else ""
-    return WELCOME_TEXT.format(**tokens)
+    return tidy_welcome_resources(WELCOME_TEXT.format(**tokens))
 
 
 def is_staff(member):
@@ -3530,11 +3552,14 @@ class ApplicationCog(commands.Cog):
                 revised = re.sub(r"\n{3,}(?=### Getting Started)", "\n\n", original)
                 revised = revised.removesuffix("\n\nSee you on `346`!").rstrip()
                 revised = revised.replace("## Full Membership Granted", "## NOVUS | Membership Granted", 1)
-                if f"<#{COX_GUIDE_CHANNEL}>" not in revised:
-                    revised = revised.replace("**Raid Guides:** ", f"**Raid Guides:** <#{COX_GUIDE_CHANNEL}> • ", 1)
+                revised = tidy_welcome_resources(revised)
                 if revised != original:
                     card.description = revised
                     await message.edit(embed=card, allowed_mentions=discord.AllowedMentions.none())
+                    confirmed = await channel.fetch_message(message.id)
+                    if not confirmed.embeds or confirmed.embeds[0].description != revised:
+                        raise RuntimeError("Membership welcome layout readback mismatch")
+                    logger.info("Membership welcome layout refreshed channel=%s message=%s", channel.id, message.id)
         self.welcome_layout_checked.add((channel.id, report_id))
 
     async def revise_existing_welcome(self):
