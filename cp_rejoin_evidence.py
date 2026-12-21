@@ -29,6 +29,11 @@ def initialize(cursor):
         discord_id INTEGER PRIMARY KEY, reason TEXT NOT NULL, observed_at TEXT NOT NULL)""")
     cursor.execute("""CREATE TABLE IF NOT EXISTS cp_rejoin_capture_state (
         id INTEGER PRIMARY KEY CHECK(id=1), captured_at TEXT NOT NULL)""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS cp_verified_member_departures (
+        discord_id INTEGER NOT NULL, wom_id INTEGER NOT NULL, departed_at TEXT NOT NULL,
+        verified_at TEXT NOT NULL, generation INTEGER NOT NULL, account_set TEXT NOT NULL,
+        account_events TEXT NOT NULL, evidence_ref TEXT NOT NULL,
+        PRIMARY KEY(discord_id, departed_at))""")
     # Observe identity/link mutations, not RSN spelling updates. Generation
     # changes invalidate prior ownership baselines even if links later revert.
     for table in ("links","alt_links"):
@@ -52,6 +57,80 @@ def initialize(cursor):
 
 def positive(value):
     return type(value) is int and 0 < value <= 2**63-1
+
+def record_confirmed_departure(cursor, member, accounts, events, *, now):
+    """Archive the final guard's independently confirmed member-wide absence.
+
+    Only a prior ownership binding, unchanged link generation, unique stable
+    IDs, and a complete final leave-event set may produce a receipt. This is
+    internal evidence only; it never awards/resets CP or changes Discord roles.
+    """
+    did = getattr(member, "id", None)
+    roles = {role.id for role in member.roles}
+    if (getattr(getattr(member, "guild", None), "id", None) != GUILD_ID
+            or not positive(did) or member.bot or ROLE_IDS["verified"] not in roles
+            or ROLE_IDS["clan friend"] in roles
+            or ((ROLE_IDS["member"] in roles) == (ROLE_IDS["trial member"] in roles))
+            or now.tzinfo is None or now < REJOIN_POLICY_EFFECTIVE):
+        return "held"
+    initialize(cursor)
+    ids = [wid for _, wid in accounts]
+    if not ids or not all(positive(wid) for wid in ids) or len(ids) != len(set(ids)):
+        return "held"
+    if not isinstance(events, dict) or set(events) != set(ids):
+        return "held"
+    if any(not isinstance(left, dt.datetime) or left.tzinfo is None
+           or left > now for left in events.values()):
+        return "held"
+    departed = max(events.values())
+    if departed < REJOIN_POLICY_EFFECTIVE:
+        return "held"
+    primary = cursor.execute("SELECT wom_id FROM links WHERE guild_id=? AND discord_id=?",
+                             (GUILD_ID, did)).fetchall()
+    if len(primary) != 1 or primary[0][0] not in ids:
+        return "held"
+    wid = primary[0][0]
+    linked = cursor.execute("""SELECT wom_id FROM links WHERE guild_id=? AND discord_id=?
+        UNION ALL SELECT wom_id FROM alt_links WHERE guild_id=? AND discord_id=?""",
+        (GUILD_ID, did, GUILD_ID, did)).fetchall()
+    if sorted(row[0] for row in linked if positive(row[0])) != sorted(ids) or len(linked) != len(ids):
+        return "held"
+    for account_id in ids:
+        owners = cursor.execute("""SELECT discord_id FROM links WHERE guild_id=? AND wom_id=?
+            UNION ALL SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?""",
+            (GUILD_ID, account_id, GUILD_ID, account_id)).fetchall()
+        if owners != [(did,)]:
+            return "held"
+    generation = cursor.execute("SELECT generation FROM cp_rejoin_link_generation WHERE discord_id=?",
+                                (did,)).fetchone()
+    gen = generation[0] if generation else 0
+    signature = json.dumps(sorted(ids), separators=(",", ":"))
+    binding = cursor.execute("""SELECT wom_id,generation,account_set,observed_at
+        FROM cp_rejoin_owner_binding WHERE discord_id=?""", (did,)).fetchone()
+    if not binding or tuple(binding[:3]) != (wid, gen, signature):
+        return "held"
+    baseline = parse_timestamp(binding[3])
+    if baseline is None or baseline >= departed:
+        return "held"
+    # The member must have been observed in the clan before the last account
+    # departed. Earlier alt-only exits are not mistaken for member exits.
+    serialized = json.dumps([[pid, stamp(left)] for pid, left in sorted(events.items())],
+                            separators=(",", ":"))
+    left = stamp(departed)
+    proof = f"sync:wom-departure:{GUILD_ID}:{did}:{wid}:{left}"
+    existing = cursor.execute("""SELECT wom_id,generation,account_set,account_events,evidence_ref
+        FROM cp_verified_member_departures WHERE discord_id=? AND departed_at=?""",
+        (did, left)).fetchone()
+    expected = (wid, gen, signature, serialized, proof)
+    if existing:
+        return "duplicate" if tuple(existing) == expected else "held"
+    if cursor.execute("""SELECT 1 FROM cp_verified_member_departures
+        WHERE wom_id=? AND departed_at=? AND discord_id<>?""", (wid, left, did)).fetchone():
+        return "held"
+    cursor.execute("INSERT INTO cp_verified_member_departures VALUES (?,?,?,?,?,?,?,?)",
+                   (did, wid, left, stamp(now), gen, signature, serialized, proof))
+    return "captured"
+
 
 def member_gaps(cursor, ids, history):
     """Intersect independently proven account absences.
