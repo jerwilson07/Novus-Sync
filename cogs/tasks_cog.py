@@ -1845,7 +1845,7 @@ class TasksCog(commands.Cog):
             await asyncio.sleep(1)
 
     @staticmethod
-    async def _sync_nickname_only(member, council_role, rsn, wom_id, memberships, alts, *, spellings=None, respect_actual_hierarchy=False):
+    async def _sync_nickname_only(member, council_role, rsn, wom_id, memberships, alts, *, spellings=None, respect_actual_hierarchy=False, removal_check=None):
         """Apply verified WOM spellings without roles, link edits, reports or DMs."""
         if member.bot or has_non_clan_role(member):
             return "excluded"
@@ -1862,6 +1862,8 @@ class TasksCog(commands.Cog):
 
         primary = find_primary_wom_membership(rsn, wom_id, memberships)
         if primary is None:
+            if removal_check is not None:
+                removal_check(member.nick, member.nick)
             return "unverified_primary"
         spellings = spellings or {}
         primary_name = spellings.get(primary["player"].get("id")) or wom_display_rsn(primary["player"], rsn)
@@ -1878,16 +1880,24 @@ class TasksCog(commands.Cog):
 
         desired = build_wom_server_nickname(primary_name, verified_alts, member.nick)
         if member.nick == desired:
+            if removal_check is not None:
+                removal_check(desired, desired)
             logger.debug("Novus nickname-only already matched %s (%s): %r", member, member.id, desired)
             return "already_matched"
-        if nickname_removal_needs_confirmation(member.nick, desired, missing_alts):
-            return "missing_alt_deferred"
+        needs_guard = nickname_removal_needs_confirmation(member.nick, desired, missing_alts)
+        if needs_guard:
+            if removal_check is None or not removal_check(member.nick, desired):
+                return "missing_alt_deferred"
+        elif removal_check is not None:
+            removal_check(desired, desired)
         try:
             await member.edit(nick=desired, reason="Novus WOM nickname-only sync")
             live = await member.guild.fetch_member(member.id)
             if live.nick != desired:
                 logger.warning("Novus nickname edit not confirmed discord=%s", member.id)
                 return "discord_error"
+            if removal_check is not None:
+                removal_check(desired, desired)
         except discord.Forbidden:
             logger.warning(
                 "Novus nickname-only edit denied for %s (%s): %r -> %r",
@@ -7010,7 +7020,7 @@ class TasksCog(commands.Cog):
     async def _run_requested_nickname_catchup(self):
         """Run until all eligible, verifiable nicknames pass a clean readback."""
         await self.bot.wait_until_ready()
-        key = f"nickname_catchup_20261130_verified_v2:{NOVUS_GUILD_ID}"
+        key = f"nickname_catchup_20261220_clan_alt_cleanup_v3:{NOVUS_GUILD_ID}"
         with closing(sqlite3.connect("wom_multi.db")) as conn:
             if self._one_time_delivery_sent(conn.cursor(), key):
                 return
@@ -7072,9 +7082,12 @@ class TasksCog(commands.Cog):
                         player = entry["player"]
                         spellings[player.get("id")] = resolve_rsn_spelling(
                             conn.cursor(), guild.id, did, player, name)
+            def removal_check(current, proposed, member_id=did):
+                with closing(sqlite3.connect("wom_multi.db")) as conn, conn:
+                    return nickname_change_confirmed(conn.cursor(), guild.id, member_id, current, proposed)
             outcome = await self._sync_nickname_only(
                 member, council_role, rsn, pid, memberships, alts.get(did, ()),
-                spellings=spellings, respect_actual_hierarchy=True)
+                spellings=spellings, respect_actual_hierarchy=True, removal_check=removal_check)
             counts[outcome] = counts.get(outcome, 0) + 1
         logger.info("Hourly Novus nickname-only pass guild=%s links=%s outcomes=%s",
                     guild.id, len(links), counts)

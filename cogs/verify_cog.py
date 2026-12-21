@@ -12,7 +12,8 @@ from novus_logging import check, notice, _dismiss_private, start_logged_task
 from discord import app_commands
 from discord.ext import commands
 
-from common import CLAN_FRIEND_ROLE_ID, sanitize_rsn, has_non_clan_role, has_novus_member_role
+from common import (CLAN_FRIEND_ROLE_ID, sanitize_rsn, has_non_clan_role, has_novus_member_role,
+                    find_primary_wom_membership, nickname_rsn_parts, wom_display_rsn)
 from novus_roles import ROLE_IDS, TENURE_IDS, canonical_role_names
 from novus_artwork import novus_icon_url
 from trial_policy import pathway_guidance, TRIAL_HUB_URL
@@ -20,6 +21,7 @@ from rsn_spelling import remember as remember_rsn_spelling
 from cogs.tasks_cog import (
     NOVUS_GUILD_ID, NOVUS_COMMAND_ROLE_IDS,
     NOVUS_MOD_CHAT_CHANNEL_ID, has_verifiable_wom_roster,
+    build_wom_server_nickname, nickname_removal_needs_confirmation, nickname_change_confirmed,
 )
 
 logger = logging.getLogger("WOMBot")
@@ -45,6 +47,54 @@ def parse_rsn(value):
     if len(nickname) > 32:
         raise ValueError("The combined nickname must be 32 characters or fewer.")
     return nickname
+
+
+def verified_display_nickname(cursor, guild_id, member_id, submission, current_nickname,
+                              clan_member, roster):
+    """Never display a newly submitted alt unless it is linked and present in WOM.
+
+    Prior linked and displayed alts are kept during temporary roster outages
+    or the existing 24-hour missing-alt guard; they are never re-added from
+    a new submission without roster evidence.
+    """
+    submitted_parts = nickname_rsn_parts(submission)
+    primary = submitted_parts[0]
+    if not clan_member:
+        return primary
+    linked_alts = cursor.execute(
+        "SELECT rsn, wom_id FROM alt_links WHERE guild_id=? AND discord_id=? ORDER BY rowid",
+        (guild_id, member_id),
+    ).fetchall()
+    key = lambda name: sanitize_rsn(name).casefold()
+    previous = {key(name): name for name in nickname_rsn_parts(current_nickname)[1:]}
+    # A roster outage is not proof an existing displayed and linked alt departed.
+    if roster is None:
+        retained = [previous[key(name)] for name, _ in linked_alts if name and key(name) in previous]
+        return build_wom_server_nickname(primary, retained, submission)
+    memberships = roster["memberships"]
+    saved_primary = cursor.execute(
+        "SELECT rsn,wom_id FROM links WHERE guild_id=? AND discord_id=?",
+        (guild_id, member_id),
+    ).fetchone()
+    primary_membership = find_primary_wom_membership(*saved_primary, memberships) if saved_primary else None
+    if primary_membership is None:
+        retained = [previous[key(name)] for name, _ in linked_alts if name and key(name) in previous]
+        return build_wom_server_nickname(primary, retained, submission)
+    verified, missing = [], []
+    for name, player_id in linked_alts:
+        entry = find_primary_wom_membership(name, player_id, memberships)
+        if entry is None:
+            missing.append(name)
+        else:
+            verified.append(wom_display_rsn(entry["player"], name))
+    desired = build_wom_server_nickname(primary, verified, submission)
+    guard = nickname_removal_needs_confirmation(current_nickname, desired, missing)
+    if guard and not nickname_change_confirmed(cursor, guild_id, member_id, current_nickname, desired):
+        retained = [previous[key(name)] for name in missing if name and key(name) in previous]
+        return build_wom_server_nickname(primary, verified + retained, submission)
+    if not guard:
+        nickname_change_confirmed(cursor, guild_id, member_id, desired, desired)
+    return desired
 
 
 class VerifyModal(discord.ui.Modal, title="NOVUS | Account Verification"):
@@ -196,18 +246,6 @@ class VerifyCog(commands.Cog):
                 was_verified = verified in member.roles
                 role_names = canonical_role_names(member)
                 nickname_skipped = False
-                if member.nick != nickname:
-                    try:
-                        await member.edit(nick=nickname, reason="Novus /rsn")
-                    except discord.Forbidden as exc:
-                        bot_member = guild.me
-                        protected = member.id == guild.owner_id or (
-                            bot_member is not None and member.top_role >= bot_member.top_role
-                        )
-                        if exc.code != 50013 or not protected:
-                            raise
-                        nickname_skipped = True
-                        logger.info("RSN nickname update skipped due to role hierarchy member=%s", member.id)
                 if verified not in member.roles:
                     await member.add_roles(verified, reason="Novus /rsn")
                 with sqlite3.connect("wom_multi.db") as conn:
@@ -234,6 +272,27 @@ class VerifyCog(commands.Cog):
                                     link_status = "WOM primary account linked."
                         except Exception:
                             logger.exception("WOM auto-link failed after RSN verification member=%s", member.id)
+                submitted_nickname = nickname
+                with sqlite3.connect("wom_multi.db") as conn:
+                    nickname = verified_display_nickname(
+                        conn.cursor(), guild.id, member.id, submitted_nickname, member.nick,
+                        clan_member, roster,
+                    )
+                displayed_keys = {sanitize_rsn(name).casefold() for name in nickname_rsn_parts(nickname)}
+                omitted_alts = [name for name in nickname_rsn_parts(submitted_nickname)[1:]
+                                if sanitize_rsn(name).casefold() not in displayed_keys]
+                if member.nick != nickname:
+                    try:
+                        await member.edit(nick=nickname, reason="Novus /rsn")
+                    except discord.Forbidden as exc:
+                        bot_member = guild.me
+                        protected = member.id == guild.owner_id or (
+                            bot_member is not None and member.top_role >= bot_member.top_role
+                        )
+                        if exc.code != 50013 or not protected:
+                            raise
+                        nickname_skipped = True
+                        logger.info("RSN nickname update skipped due to role hierarchy member=%s", member.id)
         except (discord.HTTPException, sqlite3.Error):
             logger.exception("RSN verification failed for %s", interaction.user.id)
             await notice(interaction, True, "Could not complete verification. Please contact staff or retry; some changes may already have applied.", ephemeral=True)
@@ -274,6 +333,8 @@ class VerifyCog(commands.Cog):
             description += "\n\nYour RSN spelling was saved. Discord role hierarchy prevents me from changing your nickname; please set your server nickname to the RSN above manually."
         if link_status is not None:
             description += "\n\n" + link_status
+        if omitted_alts:
+            description += "\n\nOnly linked alts in the Novus WOM roster may appear in your server nickname. Omitted: " + ", ".join(discord.utils.escape_markdown(name) for name in omitted_alts) + "."
         embed = discord.Embed(title=title, description=description, color=discord.Color.green())
         embed.remove_footer()
         logo = guild.icon or self.bot.user.display_avatar
