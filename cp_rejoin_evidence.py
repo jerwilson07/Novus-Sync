@@ -34,6 +34,9 @@ def initialize(cursor):
         verified_at TEXT NOT NULL, generation INTEGER NOT NULL, account_set TEXT NOT NULL,
         account_events TEXT NOT NULL, evidence_ref TEXT NOT NULL,
         PRIMARY KEY(discord_id, departed_at))""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS cp_departure_grace_verifications (
+        discord_id INTEGER NOT NULL, departed_at TEXT NOT NULL, verified_at TEXT NOT NULL,
+        PRIMARY KEY(discord_id,departed_at))""")
     # Observe identity/link mutations, not RSN spelling updates. Generation
     # changes invalidate prior ownership baselines even if links later revert.
     for table in ("links","alt_links"):
@@ -131,6 +134,111 @@ def record_confirmed_departure(cursor, member, accounts, events, *, now):
                    (did, wid, left, stamp(now), gen, signature, serialized, proof))
     return "captured"
 
+
+
+def grace_due(cursor, *, now):
+    """Only an unmatched first departure may need a grace-expiry recheck."""
+    initialize(cursor)
+    rows=cursor.execute("""SELECT d.discord_id,d.wom_id,d.departed_at,d.verified_at,
+        d.generation,d.account_set,d.account_events FROM cp_verified_member_departures d
+        WHERE NOT EXISTS (SELECT 1 FROM cp_departure_grace_verifications g
+            WHERE g.discord_id=d.discord_id AND g.departed_at=d.departed_at)
+        AND NOT EXISTS (SELECT 1 FROM cp_member_rejoin_evidence e WHERE e.discord_id=d.discord_id)
+        AND NOT EXISTS (SELECT 1 FROM cp_rejoin_evidence_holds h WHERE h.discord_id=d.discord_id)
+        AND NOT EXISTS (SELECT 1 FROM cp_verified_member_departures other
+            WHERE other.discord_id=d.discord_id AND other.departed_at<>d.departed_at)
+        ORDER BY d.discord_id LIMIT 1001""").fetchall()
+    if len(rows)>1000:
+        raise ValueError("Grace evidence exceeds bounded review scope")
+    return [tuple(r) for r in rows if parse_timestamp(r[2]) is not None
+            and parse_timestamp(r[3]) is not None
+            and parse_timestamp(r[3])-parse_timestamp(r[2])<=dt.timedelta(hours=48)
+            and now-parse_timestamp(r[2])>dt.timedelta(hours=48)]
+
+def complete_activity_window(pages, left, *, now):
+    """Validate a bounded, contiguous newest-first activity read to the exit.
+
+    The caller must ensure page zero was unchanged after pagination. Never
+    authorize on a partial/malformed response or a missing time boundary.
+    """
+    if not isinstance(pages,list) or not 1<=len(pages)<=4:
+        return None
+    previous=None
+    seen=set()
+    result=[]
+    for index,page in enumerate(pages):
+        if not isinstance(page,list) or not 1<=len(page)<=50 or (index<len(pages)-1 and len(page)!=50):
+            return None
+        for event in page:
+            if not isinstance(event,dict) or event.get("groupId")!=GROUP_ID:
+                return None
+            at=parse_timestamp(event.get("createdAt"))
+            kind=event.get("type")
+            player=event.get("playerId")
+            if player is None and isinstance(event.get("player"),dict):
+                player=event["player"].get("id")
+            if (at is None or at>now or (previous is not None and at>previous)
+                    or not isinstance(kind,str) or (player is not None and not positive(player))
+                    or (kind in ("joined","left","changed_role") and not positive(player))):
+                return None
+            identity=(player,kind,at)
+            if identity in seen:
+                return None
+            seen.add(identity)
+            previous=at
+            result.append((player,kind,at))
+    if previous is None or previous>left:
+        return None
+    return result
+
+def record_grace_verification(cursor, receipt, accounts, roster, pages, *, now):
+    """Persist one independent post-grace absence attestation, never CP."""
+    from departure_guard import missing_accounts, departure_events, paired_rename_possible
+    from tenure_history import store_group_activity
+    if receipt not in grace_due(cursor,now=now):
+        return "held"
+    did,wid,left_s,_,gen,signature,serialized=receipt
+    left=parse_timestamp(left_s)
+    ids=json.loads(signature)
+    window=complete_activity_window(pages,left,now=now)
+    if (missing_accounts(accounts,roster)!=set(ids) or len(accounts)!=len(ids) or window is None):
+        return "held"
+    expected=json.loads(serialized)
+    if not any(p in ids and kind=="left" and at==left for p,kind,at in window):
+        return "held"
+    if any(p in ids and kind in ("joined","left","changed_role") and
+           (at>left or (at==left and kind!="left")) for p,kind,at in window):
+        return "held"
+    linked=cursor.execute("""SELECT rsn,wom_id FROM links WHERE guild_id=? AND discord_id=?
+        UNION ALL SELECT rsn,wom_id FROM alt_links WHERE guild_id=? AND discord_id=?""",
+        (GUILD_ID,did,GUILD_ID,did)).fetchall()
+    primary=cursor.execute("SELECT wom_id FROM links WHERE guild_id=? AND discord_id=?",(GUILD_ID,did)).fetchall()
+    generation=cursor.execute("SELECT generation FROM cp_rejoin_link_generation WHERE discord_id=?",(did,)).fetchone()
+    binding=cursor.execute("SELECT wom_id,generation,account_set,observed_at FROM cp_rejoin_owner_binding WHERE discord_id=?",(did,)).fetchone()
+    if (set(linked)!=set(accounts) or len(linked)!=len(accounts) or primary!=[(wid,)]
+            or (generation[0] if generation else 0)!=gen or not binding
+            or tuple(binding[:3])!=(wid,gen,signature)
+            or parse_timestamp(binding[3]) is None or parse_timestamp(binding[3])>=left):
+        return "held"
+    for pid in ids:
+        owners=cursor.execute("""SELECT discord_id FROM links WHERE guild_id=? AND wom_id=?
+            UNION ALL SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?""",
+            (GUILD_ID,pid,GUILD_ID,pid)).fetchall()
+        if owners!=[(did,)]:
+            return "held"
+        for (last_seen,) in cursor.execute("SELECT last_seen_at FROM tenure_observed WHERE guild_id=? AND group_id=? AND player_id=?",
+                                          (GUILD_ID,GROUP_ID,pid)):
+            if parse_timestamp(last_seen) is None or parse_timestamp(last_seen)>left:
+                return "held"
+    for page in pages:
+        store_group_activity(cursor,GUILD_ID,GROUP_ID,page)
+    events=departure_events(cursor,GUILD_ID,GROUP_ID,set(ids),now)
+    linked_ids={r[0] for r in cursor.execute("SELECT wom_id FROM links WHERE guild_id=? UNION SELECT wom_id FROM alt_links WHERE guild_id=?",(GUILD_ID,GUILD_ID)) if r[0] is not None}
+    if (not events or [[p,stamp(at)] for p,at in sorted(events.items())]!=expected
+            or paired_rename_possible(cursor,GUILD_ID,GROUP_ID,events,roster,linked_ids)):
+        return "held"
+    cursor.execute("INSERT INTO cp_departure_grace_verifications VALUES (?,?,?)",(did,left_s,stamp(now)))
+    return "captured"
 
 def member_gaps(cursor, ids, history):
     """Intersect independently proven account absences.
