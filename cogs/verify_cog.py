@@ -712,7 +712,7 @@ class VerifyCog(commands.Cog):
         message += delivery
         await notice(interaction, True, message, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-    async def approve_member(self, guild, actor, member, *, pathway=None, pathway_verified=False, authorize_transition=None):
+    async def approve_member(self, guild, actor, member, *, pathway=None, pathway_verified=False, authorize_transition=None, trial_evidence=None):
         """Shared role transition for application ticket approval."""
         staff_ids = set(NOVUS_COMMAND_ROLE_IDS) | {1532829195657285843}
         if guild.id != NOVUS_GUILD_ID or not any(r.id in staff_ids for r in actor.roles):
@@ -743,16 +743,35 @@ class VerifyCog(commands.Cog):
                         if len(saved)==1:graduation_episode=saved[0][0]
                 except sqlite3.Error:
                     logger.exception("Trial graduation episode lookup failed member=%s",member.id)
+            if ranking_enabled and was_trial != (trial_evidence is not None):
+                raise ValueError("Trial membership changed. Refresh the application review.")
             if ranking_enabled and was_trial:
                 from trial_cp_projection_client import projection_provider
-                provider = projection_provider()
-                if graduation_episode is None or provider is None:
-                    raise ValueError("Trial CP verification unavailable.")
-                projection = await provider(member.id, graduation_episode)
-                if projection["trial_points"] < projection["required_trial_points"]:
-                    raise ValueError("Trial member has not earned 300 eligible CP.")
+                from trial_cp_notice import require_graduation_projection
+                from cogs.trial_kc_eligibility_cog import episode
                 if not pathway or pathway_verified is not True:
                     raise ValueError("Verified trial pathway completion is required.")
+                provider = projection_provider()
+                tc = self.bot.get_cog("TrialKCEligibilityCog")
+                if graduation_episode is None or provider is None or tc is None:
+                    raise ValueError("Trial CP verification unavailable.")
+                if trial_evidence.get("episode_id") != graduation_episode:
+                    raise ValueError("Trial episode changed. Refresh the application review.")
+                projection = await provider(member.id, graduation_episode)
+                # The deadline can change while the CP transport is in flight.
+                # Never use a cached application card or previous episode.
+                current = await guild.fetch_member(member.id)
+                if {r.id for r in current.roles} != {r.id for r in member.roles}:
+                    raise ValueError("Applicant roles changed. Refresh the application review.")
+                current_pathway, start, deadline = await tc.trial_timing(guild,current)
+                row = episode(current.id)
+                now = datetime.datetime.now(datetime.timezone.utc)
+                if not row or row["episode_id"] != graduation_episode or not start or not deadline or not start <= now < deadline:
+                    raise ValueError("Verified current trial window required.")
+                require_graduation_projection(trial_evidence,discord_id=current.id,
+                    episode_id=graduation_episode,pathway=current_pathway,deadline=deadline,
+                    projection=projection,now=int(now.timestamp()))
+                member = current
             add = []
             if not already:
                 add.append(full)
