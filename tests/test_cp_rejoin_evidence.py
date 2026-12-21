@@ -2,7 +2,7 @@ import datetime as dt
 import sqlite3
 import unittest
 from types import SimpleNamespace as NS
-from cp_rejoin_evidence import capture,initialize,GROUP_ID
+from cp_rejoin_evidence import capture,initialize,GROUP_ID,record_confirmed_departure
 from tenure_history import initialize_tenure_tables,REJOIN_POLICY_EFFECTIVE
 from novus_roles import GUILD_ID,ROLE_IDS
 
@@ -19,6 +19,9 @@ class MemberRejoinEvidenceTests(unittest.TestCase):
         member=NS(bot=False,roles=[NS(id=ROLE_IDS[name]) for name in ("member","verified")])
         self.guild=NS(id=GUILD_ID,chunked=True,get_member=lambda did:member if did==10 else None)
         self.group={"id":GROUP_ID,"memberCount":1,"memberships":[{"player":{"id":101,"username":"Main"}}]}
+        member.id=10
+        member.guild=self.guild
+        self.member=member
         self.start=REJOIN_POLICY_EFFECTIVE
     def scan(self,hours=0):
         return capture(self.c,self.guild,self.group,now=self.start+dt.timedelta(hours=hours))
@@ -77,3 +80,54 @@ class MemberRejoinEvidenceTests(unittest.TestCase):
             (self.start+dt.timedelta(hours=4)).isoformat(),None))
         self.assertEqual(self.scan(4),{"captured":0,"held":0})
         self.assertEqual(self.receipts(),0)
+
+    def departure(self, events=None, accounts=None, now=4):
+        return record_confirmed_departure(self.c,self.member,
+            accounts if accounts is not None else [("Main",101)],
+            events if events is not None else {101:self.start+dt.timedelta(hours=1)},
+            now=self.start+dt.timedelta(hours=now))
+    def open_receipts(self):
+        return self.c.execute("SELECT COUNT(*) FROM cp_verified_member_departures").fetchone()[0]
+    def test_confirmed_departure_before_rejoin_is_idempotent(self):
+        self.scan()
+        self.assertEqual(self.departure(),"captured")
+        self.assertEqual(self.departure(now=5),"duplicate")
+        self.assertEqual(self.open_receipts(),1)
+        self.assertEqual(self.receipts(),0)
+    def test_departure_missing_binding_is_held(self):
+        self.assertEqual(self.departure(),"held")
+        self.assertEqual(self.open_receipts(),0)
+    def test_departure_link_mutation_is_held(self):
+        self.scan()
+        self.c.execute("INSERT INTO alt_links VALUES (?,?,?,?)",(GUILD_ID,10,102,"Alt"))
+        self.c.execute("DELETE FROM alt_links WHERE wom_id=102")
+        self.assertEqual(self.departure(),"held")
+        self.assertEqual(self.open_receipts(),0)
+    def test_departure_duplicate_owner_is_held(self):
+        self.scan()
+        self.c.execute("INSERT INTO alt_links VALUES (?,?,?,?)",(GUILD_ID,20,101,"Main"))
+        self.assertEqual(self.departure(),"held")
+        self.assertEqual(self.open_receipts(),0)
+    def test_departure_requires_all_accounts_and_last_leave(self):
+        self.c.execute("INSERT INTO alt_links VALUES (?,?,?,?)",(GUILD_ID,10,102,"Alt"))
+        self.scan()
+        accounts=[("Main",101),("Alt",102)]
+        self.assertEqual(self.departure(accounts=accounts),"held")
+        self.assertEqual(self.departure(accounts=accounts,events={
+            101:self.start+dt.timedelta(hours=1),102:self.start+dt.timedelta(hours=2)
+        }),"captured")
+        row=self.c.execute("SELECT departed_at FROM cp_verified_member_departures").fetchone()
+        self.assertEqual(dt.datetime.fromisoformat(row[0]),self.start+dt.timedelta(hours=2))
+    def test_departure_future_or_wrong_guild_held(self):
+        self.scan()
+        self.assertEqual(self.departure(events={101:self.start+dt.timedelta(hours=9)}),"held")
+        self.member.guild=NS(id=0)
+        self.assertEqual(self.departure(),"held")
+        self.assertEqual(self.open_receipts(),0)
+    def test_distinct_confirmed_departures_remain_separate(self):
+        self.scan()
+        self.assertEqual(self.departure(),"captured")
+        self.episode(1,2)
+        self.scan(3)
+        self.assertEqual(self.departure(events={101:self.start+dt.timedelta(hours=5)},now=6),"captured")
+        self.assertEqual(self.open_receipts(),2)
