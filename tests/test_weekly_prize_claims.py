@@ -84,6 +84,20 @@ class WinnerClaimsTests(unittest.TestCase):
         self.assertIsNone(card.thumbnail.url)
         self.assertEqual(w.weekly_activity_icon(SimpleNamespace(emojis=[]), "nex"), "")
 
+    def test_toa_expert_never_uses_normal_icon(self):
+        normal = Mock()
+        normal.name, normal.available = "toa", True
+        normal.__str__ = Mock(return_value="<:toa:1571026885293383803>")
+        expert = Mock()
+        expert.name, expert.available = "toa_em", True
+        expert.__str__ = Mock(return_value="<:toa_em:1571026849654382682>")
+        guild = SimpleNamespace(id=w.GUILD, emojis=[normal, expert])
+        self.assertEqual(w.weekly_activity_icon(guild, "tombs_of_amascut"), str(normal)+" ")
+        self.assertEqual(w.weekly_activity_icon(guild, "tombs_of_amascut_expert"), str(expert)+" ")
+        self.assertTrue(w.weekly_activity_text(guild, "tombs_of_amascut_expert", w.BASE+"456").startswith(str(expert)))
+        expert.available = False
+        self.assertEqual(w.weekly_activity_icon(guild, "tombs_of_amascut_expert"), "")
+
     def test_planning_card_matches_weekly_events_style(self):
         cg = Mock()
         cg.name, cg.available = "corrupted_hunllef", True
