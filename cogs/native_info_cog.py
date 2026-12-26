@@ -82,7 +82,7 @@ def build_embed(name, guild=None):
             + "\n\n".join(sections)+(("\n\n**From the January 1 CP launch:** "+TRIAL_CP_TEXT) if guide else ""))
     if name == "ranks":
         if guide:
-            return discord.Embed(color=COLOR,description=f"## NOVUS | Ranking System\n\nFrom the January 1 launch, use **/rank** for personal progression and achievement submissions. Read the full guide in <#{guide.id}> or select **Ranking System** in The Standard menu.")
+            return discord.Embed(color=COLOR,description=f"## NOVUS | Ranking System\n\nFrom the January 1 launch, use **/rank** for personal progression and achievement submissions. Select **Ranking System** in The Standard menu, or open the pinned reference in <#{guide.id}>.")
         sections = []
         for title, entries in RANK_SECTIONS:
             sections.append("### " + title + "\n" + "\n\n".join(
