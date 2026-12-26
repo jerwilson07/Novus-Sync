@@ -4,17 +4,14 @@ import logging
 import discord
 import ranking_guide as guide
 from ranking_guide_sprites import provision_achievement_sprites,bind_application_sprites
-from novus_channels import GUILD_ID,JOIN_CHANNEL
+from novus_channels import GUILD_ID
 
 LOG=logging.getLogger(__name__)
-CHANNEL_NAME="📊｜clan-points"
+GUIDE_CHANNEL_ID=1586419536272429127
 NO_MENTIONS=discord.AllowedMentions.none()
 
-def channel_key(name):
-    return name.replace("｜","|").replace("│","|").replace("┃","|").split("|")[-1].strip()
-
 def read_only_overwrites(join,bot_member):
-    """Preserve join-novus visibility precisely, but stop regular writing."""
+    """Preserve the channel’s current visibility, but stop regular writing."""
     guild=join.guild
     overwrites=dict(join.overwrites)
     overwrites.setdefault(guild.default_role,discord.PermissionOverwrite())
@@ -34,29 +31,21 @@ def read_only_overwrites(join,bot_member):
     overwrites[bot_member]=bot
     return overwrites
 
-def channel_owned(channel,join):
+def channel_owned(channel):
     return (isinstance(channel,discord.TextChannel) and channel.guild.id==GUILD_ID
-            and channel.category_id==join.category_id and channel.topic==guide.GUIDE_TOPIC)
+            and channel.id==GUIDE_CHANNEL_ID and channel.topic==guide.GUIDE_TOPIC)
 
 async def publish(bot,guild):
     if not guild or guild.id!=GUILD_ID or not guild.me:raise ValueError("Expected Novus guild")
-    join=guild.get_channel(JOIN_CHANNEL)
-    if not isinstance(join,discord.TextChannel) or not join.category:raise ValueError("Join channel unavailable")
-    # Refuse to overwrite a hand-created channel or an ambiguous match.
-    matches=[c for c in guild.text_channels if c.topic==guide.GUIDE_TOPIC]
-    if not matches and any(channel_key(c.name)=="clan-points" for c in guild.text_channels):raise ValueError("Existing unowned clan points channel")
-    if len(matches)>1 or matches and not channel_owned(matches[0],join):raise ValueError("Unrecognized clan points channel")
-    expected=read_only_overwrites(join,guild.me)
-    if matches:
-        channel=matches[0]
-        if channel.overwrites!=expected:
-            await channel.edit(overwrites=expected,reason="Maintain read-only clan points reference")
-    else:
-        channel=await guild.create_text_channel(CHANNEL_NAME,category=join.category,topic=guide.GUIDE_TOPIC,
-            overwrites=expected,reason="Requested permanent clan points guide")
-        await channel.edit(position=join.position+1,reason="Place clan points guide beneath join-novus")
-    checked=await guild.fetch_channel(channel.id)
-    if not channel_owned(checked,join) or checked.overwrites!=expected or not checked.permissions_for(guild.me).send_messages:
+    # The owner can move the existing channel freely. Its verified Discord ID
+    # is permanent routing; do not create, rename, relocate or sync a category.
+    channel=await guild.fetch_channel(GUIDE_CHANNEL_ID)
+    if not channel_owned(channel):raise ValueError("Unrecognized clan points channel")
+    expected=read_only_overwrites(channel,guild.me)
+    if channel.overwrites!=expected:
+        await channel.edit(overwrites=expected,reason="Maintain read-only clan points reference")
+    checked=await guild.fetch_channel(GUIDE_CHANNEL_ID)
+    if not channel_owned(checked) or checked.overwrites!=expected or not checked.permissions_for(guild.me).send_messages:
         raise ValueError("Clan points channel permission readback mismatch")
     # Start with the existing authentic emojis, then resolve the missing Wiki sprites.
     try:
