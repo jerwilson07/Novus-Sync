@@ -25,7 +25,7 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_operational_commands_remain_registered(self):
         allowed=production_allowlist()
         expected={
-            "audit","syncall","autolink","linkuser",
+            "audit","autolink","linkuser",
             "vouch","vouches","trialpathway","rpp",
             "serverexport","ticket","rsn","warn","strike",
         }
@@ -36,7 +36,7 @@ class SlashCommandTests(unittest.IsolatedAsyncioTestCase):
             async def handler(interaction: discord.Interaction):
                 pass
 
-            for name in sorted(allowed|{"approve","trials","promotions","verificationreminder","tenure","tenurehistory","tenurecredit","syncuser","native_ticket_pilot","winnerbackendtest","exportchat","liveconfig","native_ticket_publish"}):
+            for name in sorted(allowed|{"syncall","approve","trials","promotions","verificationreminder","tenure","tenurehistory","tenurecredit","syncuser","native_ticket_pilot","winnerbackendtest","exportchat","liveconfig","native_ticket_publish"}):
                 tree.add_command(app_commands.Command(
                     name=name,description=f"{name} test",callback=handler
                 ))
