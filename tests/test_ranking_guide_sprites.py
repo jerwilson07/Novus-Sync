@@ -45,3 +45,29 @@ class RankingSpritesTests(TestCase):
         self.assertTrue(allowed_image_url("https://oldschool.runescape.wiki/images/Nex.png"))
         self.assertFalse(allowed_image_url("https://example.com/images/Nex.png"))
         self.assertFalse(allowed_image_url("https://oldschool.runescape.wiki/api.php"))
+
+    def test_compact_groups_preserve_all_reward_rows_and_rank_gates(self):
+        policy,_=guide_policy({})
+        cards=dict(render(policy,preview=True))
+        rewards=cards["Achievements & Cosmetics"]
+        retro,new=rewards.split("**New completions only**")
+        for key,value in policy["fixed_points"].items():
+            body=retro if key in policy["transition"]["retroactive_achievement_keys"] else new
+            self.assertIn(f"{label(key)} · **{value:,} CP**",body)
+        ranks=cards["Rank Progression"]
+        for gate in policy["rank_gates"]+policy["skill_gates"]:
+            self.assertIn(f"{gate['months']} mo · **{gate['points']:,} CP**",ranks)
+        self.assertIn("**Membership ranks**",ranks)
+        self.assertIn("**Prestige ranks**",ranks)
+        self.assertIn("**Separate achievement ranks**",ranks)
+        self.assertIn("within 48 hours",cards["NOVUS | Ranking System"])
+        for src,items in policy["minimum_gp_millions"].items():
+            from ranking_guide import SOURCE_LABELS
+            for key,value in items.items():
+                self.assertIn(f"{label(key)} · **{value}M GP**",cards[SOURCE_LABELS[src]])
+
+    def test_missing_sprite_exact_proper_name_fixes(self):
+        self.assertEqual(WIKI_SPRITES["scythe of vitur"][1],"Scythe_of_Vitur.png")
+        self.assertEqual(WIKI_SPRITES["eye of ayak"][1],"Eye_of_Ayak.png")
+        self.assertEqual(WIKI_SPRITES["tonalztics of ralos"][1],"Tonalztics_of_Ralos.png")
+        self.assertEqual(WIKI_SPRITES["pvm pet"][1],"Vorki.png")

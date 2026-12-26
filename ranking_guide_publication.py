@@ -72,7 +72,8 @@ async def publish(bot,guild):
                 msg=await msg.edit(embed=embed,allowed_mentions=NO_MENTIONS)
         else:msg=await checked.send(embed=embed,allowed_mentions=NO_MENTIONS,silent=True)
         fresh=await checked.fetch_message(msg.id)
-        if len(fresh.embeds)!=1 or fresh.embeds[0].title!=embed.title or fresh.embeds[0].description!=embed.description:
+        if (len(fresh.embeds)!=1 or fresh.embeds[0].title!=embed.title or fresh.embeds[0].description!=embed.description
+            or fresh.embeds[0].thumbnail.url!=embed.thumbnail.url or fresh.embeds[0].colour!=embed.colour):
             raise ValueError("Clan points card readback mismatch")
     guide.PUBLISHED_GUIDE_ID=checked.id
     LOG.info("Clan points channel verified channel=%s cards=%s position=%s",checked.id,len(desired),checked.position)
