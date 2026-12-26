@@ -17,6 +17,10 @@ CLAN_ROLE_IDS = TENURE_IDS | frozenset(ROLE_IDS[name] for name in (
 ))
 PROTECTED_STAFF_IDS = STAFF_IDS | {ROLE_IDS["event coordinator"]}
 
+def has_departure_roles(role_ids):
+    """Scan all managed clan roles, including Member without a tenure role."""
+    return bool(CLAN_ROLE_IDS.intersection(role_ids))
+
 def key(name):
     return sanitize_rsn(name).casefold() if isinstance(name, str) else ""
 
