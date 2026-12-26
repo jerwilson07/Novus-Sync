@@ -76,6 +76,12 @@ class DepartureGuardTests(unittest.TestCase):
     def test_partial_roster_rejected(self):
         self.assertIsNone(roster_index({"id":2,"memberCount":3,"memberships":[member(1,"a")]},2))
         self.assertIsNotNone(roster_index({"id":2,"memberCount":1,"memberships":[member(1,"a")]},2))
+    def test_former_member_without_tenure_role_is_scanned(self):
+        self.assertTrue(has_departure_roles({ROLE_IDS["member"], ROLE_IDS["verified"]}))
+        self.assertTrue(has_departure_roles({ROLE_IDS["trial member"]}))
+        self.assertTrue(has_departure_roles({ROLE_IDS["grandmaster"]}))
+        self.assertFalse(has_departure_roles({ROLE_IDS["verified"], ROLE_IDS["clan friend"]}))
+
     def test_only_clan_roles_removed(self):
         for name in ("verified","clan friend","founder","council","moderator","trial moderator","event coordinator"):
             self.assertNotIn(ROLE_IDS[name],CLAN_ROLE_IDS)
