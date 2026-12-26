@@ -65,10 +65,17 @@ def weekly_activity_icon(guild, metric):
         "tombsofamascut": ("toa",),
         "tombsofamascutexpert": ("toaem", "toaexpert"),
         "thefracturedarchive": ("tfa",),
+        "leviathan": ("levi", "dt2leviathan"),
+        "whisperer": ("whisp", "dt2whisperer"),
+        "nightmare": ("nm",),
+        "vardorvis": ("vard",),
+        "ducesucellus": ("duke",),
+        "dukesucellus": ("duke",),
     }
     emojis = {re.sub(r"[^a-z0-9]", "", emoji.name.lower()): emoji
               for emoji in getattr(guild, "emojis", ()) if getattr(emoji, "available", True)}
-    candidates = (*aliases[key], key) if key == "tombsofamascutexpert" else (key, *aliases.get(key, ()))
+    bare = key[3:] if key.startswith("the") else key
+    candidates = (*aliases[key], key) if key == "tombsofamascutexpert" else (key, *aliases.get(key, ()), bare, *aliases.get(bare, ()))
     for candidate in candidates:
         if candidate in emojis:
             return f"{emojis[candidate]} "
@@ -508,8 +515,8 @@ def combined_selection_card(rows, selections, guild=None, created=None, event_id
             url = f"{BASE}{created[category]}" if created and category in created else None
             value = weekly_activity_text(guild, selected["metric"], url)
             get_member = getattr(guild, "get_member", None)
-            selector = (discord.utils.escape_markdown(row["rsn"]) if get_member and
-                        get_member(row["discord_id"]) is None and row["rsn"] else f"<@{row['discord_id']}>")
+            # Use a true guild mention, even when the member is not cached.
+            selector = f"<@{row['discord_id']}>"
             value += f"\nSelected by {selector}"
         else:
             value = "No selection submitted. Staff may choose."
