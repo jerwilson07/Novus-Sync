@@ -102,12 +102,29 @@ def live_audit_report(cursor, guild_id, group_id, memberships):
     if len(owners) != 1:
         raise ValueError("Founder identity has ambiguous ownership")
     rows = audit_tenure(cursor, guild_id, group_id, memberships, founder_id=founder_id)
+    # Owner-confirmed alt: only exempt if its unique saved linkage matches the founder.
+    if founder_id == 730257:
+        alt_owners = cursor.execute(
+            "SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?",
+            (guild_id, 3089518),
+        ).fetchall()
+        alt_primaries = cursor.execute(
+            "SELECT discord_id FROM links WHERE guild_id=? AND wom_id=?",
+            (guild_id, 3089518),
+        ).fetchall()
+        if alt_owners == owners and not alt_primaries:
+            for row in rows:
+                if row["player_id"] == 3089518 and row["effective_join"] is not None:
+                    row["status"] = "founder_alt_exempt"
     return sorted(rows, key=lambda row: row["player_id"])
 
 
 # Council explicitly confirmed the return. The production read-only audit
 # independently matched the exact stable identity and current in-game join.
-CONFIRMED_REJOIN_DATES = {280086: "2026-12-21T00:00:00+00:00"}
+CONFIRMED_REJOIN_DATES = {
+    280086: "2026-12-21T00:00:00+00:00",
+    1813287: "2026-12-14T00:00:00+00:00",
+}
 
 
 def backup_live_tenure_database(cursor):
