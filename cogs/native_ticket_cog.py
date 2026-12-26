@@ -493,14 +493,14 @@ class StandardInfoView(discord.ui.View):
             return await interaction.response.send_message("This panel is unavailable.",ephemeral=True)
         guild=interaction.guild
         from ranking_guide import guide_channel,read_guide,embed_batches,TRIAL_CP_TEXT
-        if kind=="ranks" and guide_channel(guild) is not None:
+        if kind=="ranks":
             await interaction.response.edit_message(view=StandardInfoView(self.cog),allowed_mentions=NO_MENTIONS)
             try:
                 channel,embeds=await read_guide(guild)
                 for batch in embed_batches(embeds):
                     await interaction.followup.send(embeds=batch,ephemeral=True,allowed_mentions=NO_MENTIONS)
             except Exception:
-                logger.warning("Ranking guide readback unavailable")
+                logger.warning("Ranking guide render unavailable")
                 await interaction.followup.send("The ranking guide is being updated. Please try again shortly.",ephemeral=True,allowed_mentions=NO_MENTIONS)
             return
         def icon(name):
