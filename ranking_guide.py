@@ -1,5 +1,5 @@
 """Canonical dropdown rendering from the versioned Novus ranking policy snapshot."""
-import os,json,hashlib
+import os,json,hashlib,re
 from pathlib import Path
 from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
@@ -7,6 +7,9 @@ from novus_channels import GUILD_ID
 from novus_brand_palette import CHAMPAGNE
 from novus_emojis import EMOJIS,EMOJI_DATA
 DROP_CHANNEL_ID=1532827868155871342
+GUIDE_TOPIC="Novus maintained clan points reference | ranking-guide-v1"
+PUBLISHED_GUIDE_ID=None
+class GuidePublicationError(ValueError): pass
 TRIAL_CP_TEXT="Complete your pathway, earn **300 eligible trial CP**, and obtain staff approval. Cosmetics and retroactive achievements do not count toward the trial requirement. Approved CP and tenure carry forward."
 PREVIEW_BANNER="**Effective January 1, 2027**\n\n"
 SOURCE_LABELS={"cox":"Chambers of Xeric","tob":"Theatre of Blood","toa":"Tombs of Amascut","tfa":"The Fractured Archive",
@@ -17,12 +20,16 @@ TITLES=("Ranking System","Rank Progression","Achievements & Cosmetics","Communit
 MEGAS=dict(zip(RAIDS,("Twisted bow","Scythe of Vitur","Tumeken's shadow","Obligator")))
 
 def label(key):
-    return key.replace("_"," ").title()
+    name=key.replace("_"," ").title()
+    name=re.sub(r"(?<=')S\b","s",name)
+    name=re.sub(r"(?<!^)(?<=\s)(Of|The|And)\b",lambda m:m.group(1).lower(),name)
+    return {"Pvm Pet":"PvM Pet","Master Ca":"Master CA","Grandmaster Ca":"Grandmaster CA","Jalrek-Jad":"JalRek-Jad"}.get(name,name)
 
 def render(policy,*,preview=False,icons=None):
     icons=icons or {}
     def rank_label(key):return (icons.get(key,EMOJIS.get(key,''))+' '+label(key)).strip()
-    def with_achievement_icon(key,name):return (icons.get(key,'')+' '+name).strip()
+    from ranking_guide_sprites import achievement_icon
+    def with_achievement_icon(key,name):return (icons.get(key,achievement_icon(key))+' '+name).strip()
     """Exact published requirements; no unverified automatic CP promises."""
     drop,trial,community,pb=policy["drop"],policy["trial_membership"],policy["community"],policy["pb"]
     intro=(f"**Clan Points (CP)** reward verified achievements and contributions. Use **/rank** to see your current rank, tenure, CP and next requirements.\n\n"
@@ -68,12 +75,12 @@ def render(policy,*,preview=False,icons=None):
         "Floors below are minimum **GP values in millions**, not guaranteed individual CP. Megarares use verified market valuation. DT2 vestiges use ring value less 5M; Soulreaper components use one quarter of the axe value; Mokhaiotl cloth uses derived value from the completed gear. All retain their listed floor.\n\n**Worked examples**\n• 180M drop, 3 eligible clan members: 60 CP each.\n• 200M drop, 3 clan members + 2 guests: 40 CP per eligible clan member.\n• 400M solo drop: 250 CP (capped).")
 
     def floors(src):
-        lines=[f"{label(item)} · **{v}M GP**" for item,v in policy["minimum_gp_millions"][src].items()]
+        lines=[f"{with_achievement_icon(item,label(item))} · **{v}M GP**" for item,v in policy["minimum_gp_millions"][src].items()]
         if src in MEGAS and MEGAS[src].lower() in policy["megarares"]:
-            lines.append(f"{MEGAS[src]} · Market value")
+            lines.append(f"{with_achievement_icon(MEGAS[src].lower(),label(MEGAS[src]))} · Market value")
         return "\n".join(lines)
     sections=(intro,"\n".join(ranks),"\n".join(fixed),"\n".join(comm),valuation)+tuple(floors(k) for k in SOURCES)
-    result=[("NOVUS | "+t,body) for t,body in zip(TITLES,sections)]
+    result=[(("NOVUS | "+t) if i==0 else t,body) for i,(t,body) in enumerate(zip(TITLES,sections))]
     if any(len(body)>4096 for _,body in result):raise GuidePublicationError("Ranking guide section exceeds Discord limits")
     return result
 
@@ -98,15 +105,29 @@ def guide_policy(env=None,now=None):
         raise ValueError("Expected read-only guide")
     return policy,True
 
-async def read_guide(guild):
+async def build_guide(guild):
     import discord
     if getattr(guild,"id",None)!=GUILD_ID:raise ValueError("Wrong guild")
     policy,preview=guide_policy()
-    available={e.name.casefold():str(e) for e in getattr(guild,"emojis",()) if getattr(e,"available",True)}
+    available={key:str(e) for e in getattr(guild,"emojis",()) if getattr(e,"available",True) for key in (e.name.casefold(),e.name.casefold().replace("_"," "))}
     emojis=[discord.Embed(title=t,description=b,color=CHAMPAGNE) for t,b in render(policy,preview=preview,icons=available)]
     for src,embed in zip(SOURCES,emojis[5:]):
         if src in EMOJI_DATA:embed.set_thumbnail(url=f"https://cdn.discordapp.com/emojis/{EMOJI_DATA[src][1]}.png")
-    return guide_channel(guild),emojis
+    from ranking_guide_sprites import achievement_icon
+    for src,embed in zip(SOURCES,emojis[5:]):
+        if src not in EMOJI_DATA:
+            sprite=achievement_icon(src)
+            if sprite:embed.set_thumbnail(url=f"https://cdn.discordapp.com/emojis/{sprite.rsplit(':',1)[-1].rstrip('>')}.png")
+    return emojis
+
+async def read_guide(guild):
+    import discord
+    channel=guild.get_channel(PUBLISHED_GUIDE_ID) if PUBLISHED_GUIDE_ID else None
+    if channel and channel.topic==GUIDE_TOPIC:
+        policy,_=guide_policy()
+        drop=policy["drop"]
+        return channel,[discord.Embed(title="NOVUS | Ranking System",description=f"**Clan Points + tenure** determine rank progression. Use `/rank` for personal progress and achievement submissions.\n\n{drop['gp_per_point']//1000000}M GP = 1 CP · {drop['maximum_points_per_person_per_drop']} CP cap per eligible player per drop.\n\n**[Full ranking guide](https://discord.com/channels/{guild.id}/{channel.id})**",color=CHAMPAGNE)]
+    return guide_channel(guild),await build_guide(guild)
 
 def embed_batches(embeds):
     """Respect Discord's 6000-character and 10-embed per message limits."""
@@ -123,4 +144,6 @@ def embed_batches(embeds):
 def welcome_rank_line(guild):
     channel=guide_channel(guild)
     if channel is None:return ""
-    return f"**Ranking System:** Use `/rank` for CP, tenure, rank progression and achievement submissions. Select **Ranking System** in Explore Novus or check the pinned reference in <#{channel.id}>."
+    target=guild.get_channel(PUBLISHED_GUIDE_ID) if PUBLISHED_GUIDE_ID else None
+    destination=f"<#{target.id}>" if target else f"the pinned reference in <#{channel.id}>"
+    return f"**Ranking System:** Use `/rank` for CP, tenure, rank progression and achievement submissions. Select **Ranking System** in Explore Novus or see {destination}."
