@@ -111,13 +111,13 @@ async def build_guide(guild):
     policy,preview=guide_policy()
     available={key:str(e) for e in getattr(guild,"emojis",()) if getattr(e,"available",True) for key in (e.name.casefold(),e.name.casefold().replace("_"," "))}
     emojis=[discord.Embed(title=t,description=b,color=CHAMPAGNE) for t,b in render(policy,preview=preview,icons=available)]
+    from ranking_guide_sprites import npc_icon
     for src,embed in zip(SOURCES,emojis[5:]):
-        if src in EMOJI_DATA:embed.set_thumbnail(url=f"https://cdn.discordapp.com/emojis/{EMOJI_DATA[src][1]}.png")
-    from ranking_guide_sprites import achievement_icon
-    for src,embed in zip(SOURCES,emojis[5:]):
-        if src not in EMOJI_DATA:
-            sprite=achievement_icon(src)
-            if sprite:embed.set_thumbnail(url=f"https://cdn.discordapp.com/emojis/{sprite.rsplit(':',1)[-1].rstrip('>')}.png")
+        sprite=npc_icon(src)
+        if sprite:
+            embed.set_thumbnail(url=f"https://cdn.discordapp.com/emojis/{sprite.rsplit(':',1)[-1].rstrip('>')}.png")
+        elif src in EMOJI_DATA:
+            embed.set_thumbnail(url=f"https://cdn.discordapp.com/emojis/{EMOJI_DATA[src][1]}.png")
     return emojis
 
 async def read_guide(guild):

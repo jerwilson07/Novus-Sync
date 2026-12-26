@@ -3,7 +3,7 @@ import asyncio
 import logging
 import discord
 import ranking_guide as guide
-from ranking_guide_sprites import provision_achievement_sprites,bind_application_sprites
+from ranking_guide_sprites import provision_achievement_sprites,bind_application_sprites,npc_icon
 from novus_channels import GUILD_ID
 
 LOG=logging.getLogger(__name__)
@@ -52,6 +52,8 @@ async def publish(bot,guild):
         bind_application_sprites(await bot.fetch_application_emojis())
         results,missing=await asyncio.wait_for(provision_achievement_sprites(bot),timeout=160)
         LOG.info("Clan points OSRS sprites available=%s missing=%s",len(results)-len(missing),len(missing))
+        LOG.info("Clan points unresolved sprite keys=%s",[(key,results.get(key,"unknown")) for key in missing])
+        LOG.info("Clan points NPC models available=%s/%s",sum(bool(npc_icon(src)) for src in guide.SOURCES),len(guide.SOURCES))
     except Exception as exc:
         LOG.warning("Clan points sprite provisioning incomplete: %s",type(exc).__name__)
         try:bind_application_sprites(await bot.fetch_application_emojis())
