@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 
 from tenure_history import initialize_tenure_tables, NOVUS_GUILD_ID, UTC
-from tenure_reconciliation import audit_tenure, apply_verified_rejoins, live_audit_report, apply_live_confirmed_rejoins
+from tenure_reconciliation import audit_tenure, apply_verified_rejoins, live_audit_report, apply_live_confirmed_rejoins, backup_live_tenure_database
 
 
 class RetrospectiveTenureAuditTests(unittest.TestCase):
@@ -73,16 +73,36 @@ class RetrospectiveTenureAuditTests(unittest.TestCase):
                                 (NOVUS_GUILD_ID, self.group, i, 90, joined))
         roster = [{"player": {"id": 730257}, "clientSyncJoinedAt": joined},
                   {"player": {"id": 280086}, "clientSyncJoinedAt": "2026-12-22T00:00:00+00:00"}]
-        self.assertEqual(apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster), [])
+        self.assertEqual(apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster, backup_database=lambda c: None), [])
         roster[1]["clientSyncJoinedAt"] = joined
         self.cursor.execute("INSERT INTO alt_links VALUES (?, ?, ?, ?)",
                             (NOVUS_GUILD_ID, 102, "Ambiguous", 280086))
-        self.assertEqual(apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster), [])
+        self.assertEqual(apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster, backup_database=lambda c: None), [])
         self.cursor.execute("DELETE FROM alt_links")
-        changed = apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster)
+        def fail_backup(cursor):
+            raise RuntimeError("backup unavailable")
+        with self.assertRaises(RuntimeError):
+            apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster,
+                                        backup_database=fail_backup)
+        changed = apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster, backup_database=lambda c: None)
         self.assertEqual([r["player_id"] for r in changed], [280086])
-        self.assertEqual(apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster), [])
+        self.assertEqual(apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster, backup_database=lambda c: None), [])
         self.assertEqual(self.cursor.execute("SELECT COUNT(*) FROM tenure_rejoin_episodes").fetchone()[0], 0)
+
+    def test_persistent_backup_contains_original_database(self):
+        import tempfile
+        from pathlib import Path
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            with closing(sqlite3.connect(str(Path(tmp) / "test.db"))) as conn:
+                conn.execute("CREATE TABLE example (value TEXT)")
+                conn.execute("INSERT INTO example VALUES ('before')")
+                conn.commit()
+                path = backup_live_tenure_database(conn.cursor())
+                conn.execute("UPDATE example SET value='after'")
+                conn.commit()
+                with closing(sqlite3.connect(path)) as backup:
+                    self.assertEqual(backup.execute("SELECT value FROM example").fetchone(), ("before",))
 
     def test_stale_confirmation_does_not_apply(self):
         rows = self.audit(confirmed_rejoins={2: "2026-12-17T00:00:00+00:00"})
