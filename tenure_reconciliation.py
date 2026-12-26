@@ -7,6 +7,7 @@ or departure history before applying a report.
 from tenure_history import (cumulative_effective_join, iso, parse_timestamp, UTC,
                             TENURE_RESTORE_EFFECTIVE, current_grace_decision, record_tenure_grace, get_tenure_reset, tenure_grace_review_required)
 from datetime import datetime
+from tenure_history import tenure_grace_decision, EASTERN
 
 
 def audit_tenure(cursor, guild_id, group_id, memberships, *, founder_id,
@@ -126,6 +127,132 @@ def live_audit_report(cursor, guild_id, group_id, memberships, *, now=None):
                 if row["player_id"] == 3089518 and row["effective_join"] is not None:
                     row["status"] = "founder_alt_exempt"
     return sorted(rows, key=lambda row: row["player_id"])
+
+
+def historical_grace_audit(cursor, guild_id, group_id, memberships, *, now=None):
+    """Read-only, full-roster rehearsal under the 48h rule.
+
+    Keep settled legacy receipts intact. Identify mismatches from stable-ID
+    departure/return receipts or a previously observed in-game start plus
+    documented activity. WOM-only re-adds and ambiguous date boundaries never
+    authorize a correction. Explicit staff-confirmed resets remain protected
+    unless independently supported by a timed departure/return.
+    """
+    if (guild_id, group_id) != (1532817291048124466, 25802):
+        raise ValueError("Unexpected clan scope")
+    now = now or datetime.now(UTC)
+    report = live_audit_report(cursor, guild_id, group_id, memberships, now=now)
+    guard_tables = {r[0] for r in cursor.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+        "('tenure_confirmed_departures','tenure_confirmed_departure_returns')")}
+    for row in report:
+        pid = row["player_id"]
+        status = row["status"]
+        row["historical_status"] = status
+        if status in ("founder_exempt", "founder_alt_exempt", "missing_or_invalid_join",
+                      "verified_grace_restore", "verified_grace_reset", "review_grace_boundary"):
+            continue
+        joined, effective = map(parse_timestamp, (row["latest_join"], row["effective_join"]))
+        if joined is None or effective is None:
+            continue
+        reset = get_tenure_reset(cursor, guild_id, group_id, pid)
+        key = (guild_id, group_id, pid)
+        observations = {moment for (stamp,) in cursor.execute(
+            "SELECT joined_at FROM tenure_observed WHERE guild_id=? AND group_id=? AND player_id=?",
+            key) if (moment := parse_timestamp(stamp)) and moment <= joined}
+        events = [(kind, moment) for kind, stamp in cursor.execute(
+            "SELECT event_type,event_at FROM tenure_activity WHERE guild_id=? AND group_id=? AND player_id=?",
+            key) if (moment := parse_timestamp(stamp)) and moment <= now]
+        cycles = {}
+        def add(left, returned, source):
+            if left is None or returned is None or returned > joined or left > now:
+                return
+            if returned >= TENURE_RESTORE_EFFECTIVE:
+                return
+            if left >= returned and (source != "guard" or left.date()!=returned.date()):
+                return
+            if returned not in (joined, reset):
+                return
+            cycles.setdefault(returned, {}).setdefault(left, set()).add(source)
+        for left, returned in cursor.execute(
+            "SELECT departure_at,rejoined_at FROM tenure_rejoin_episodes "
+            "WHERE guild_id=? AND group_id=? AND player_id=?",key):
+            add(parse_timestamp(left),parse_timestamp(returned),"episode")
+        for returned, left in cursor.execute(
+            "SELECT reset_at,departure_at FROM tenure_gap_resets "
+            "WHERE guild_id=? AND group_id=? AND player_id=?",key):
+            add(parse_timestamp(left),parse_timestamp(returned),"reset_receipt")
+        if len(guard_tables)==2:
+            for left, returned, owner, previous in cursor.execute("""
+                SELECT r.departed_at,r.joined_at,d.discord_id,d.previous_join
+                FROM tenure_confirmed_departure_returns r JOIN tenure_confirmed_departures d
+                USING(guild_id,group_id,player_id,departed_at)
+                WHERE r.guild_id=? AND r.group_id=? AND r.player_id=?""",key):
+                before, ret = map(parse_timestamp,(previous,returned))
+                if account_owners(cursor,guild_id,pid)==[(owner,)] and before and ret and before<ret:
+                    add(parse_timestamp(left),ret,"guard")
+        # For pre-episode policy history, use only a locally observed prior
+        # in-game start with a matching real leave and no intervening WOM stint.
+        for target in {joined, reset} - {None}:
+            if target >= TENURE_RESTORE_EFFECTIVE:
+                continue
+            preceding=[(kind, moment) for kind,moment in events if moment<target]
+            leaves=[moment for kind,moment in preceding if kind=="left"]
+            if not leaves:
+                continue
+            left=max(leaves)
+            if (any(old < left for old in observations)
+                    and not any(kind in ("joined","changed_role") and left < moment
+                                and moment.astimezone(EASTERN).date()!=target.astimezone(EASTERN).date()
+                                for kind,moment in preceding)):
+                add(left,target,"observed_activity")
+        if not cycles:
+            if status == "review_departure_or_rename":
+                row["historical_status"]="review_unverified_prior_service"
+            elif reset is not None and reset==joined:
+                row["historical_status"]="settled_reset_no_timed_return"
+            continue
+        target=max(cycles)
+        matches=cycles[target]
+        row["historical_rejoin"]=iso(target)
+        if len(matches)!=1:
+            row["historical_status"]="review_conflicting_departure"
+            continue
+        left,sources=next(iter(matches.items()))
+        row["historical_departure"]=iso(left)
+        row["historical_sources"]=sorted(sources)
+        decision=tenure_grace_decision(left,target,now)
+        # The latest roster can certify a date, not the time of a historical
+        # rejoin. The helper uses the full calendar-day upper bound.
+        if decision=="review":
+            row["historical_status"]="review_historical_48h_boundary"
+        elif decision=="reset":
+            if target==joined:
+                row["historical_status"]="verified_historical_reset" if effective>=joined else "historical_reset_candidate"
+            else:
+                row["historical_status"]="verified_historical_reset" if reset==target else "review_historical_chain"
+        elif reset==target:
+            row["historical_status"]="historical_restore_candidate"
+        elif target==joined and effective==joined:
+            row["historical_status"]="review_missing_prior_service"
+        else:
+            # A short gap and some prior credit do not establish the whole
+            # earlier service chain. Keep pre-existing credit for review.
+            row["historical_status"]="review_historical_chain"
+    return report
+
+
+def historical_grace_holds(report):
+    """Return stable-ID/current-join holds for rank evidence consumers.
+
+    Never carry a prior hold onto a later join. Historical assessment is
+    intentionally read-only; resolving these holds requires verified history.
+    """
+    held={"historical_restore_candidate","historical_reset_candidate",
+          "review_unverified_prior_service","review_historical_48h_boundary",
+          "review_conflicting_departure","review_historical_chain","review_missing_prior_service"}
+    return {row["player_id"]:parse_timestamp(row["latest_join"]) for row in report
+            if row.get("historical_status") in held and parse_timestamp(row.get("latest_join"))}
 
 
 # Council explicitly confirmed the return. The production read-only audit
