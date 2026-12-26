@@ -2113,6 +2113,21 @@ class TasksCog(commands.Cog):
             self.reconcile_silky_rejoin(cursor, guild, group_id, memberships)
         record_roster(cursor, guild.id, group_id, memberships)
         cursor.connection.commit()
+        # Retrospective audit is read-only. A failed audit must not affect live sync.
+        if guild.id == NOVUS_GUILD_ID and group_id == 25802:
+            try:
+                from tenure_reconciliation import live_audit_report
+                report = live_audit_report(cursor, guild.id, group_id, memberships)
+                if report != getattr(self, "_retrospective_tenure_report", None):
+                    self._retrospective_tenure_report = report
+                    from collections import Counter
+                    logger.info("Novus retrospective tenure audit counts=%s", dict(Counter(row["status"] for row in report)))
+                    names = {row["player"]["id"]: row["player"].get("username") for row in memberships}
+                    for row in report:
+                        if row["status"] != "already_correct":
+                            logger.info("Novus retrospective tenure audit rsn=%s record=%s", names.get(row["player_id"]), row)
+            except Exception:
+                logger.exception("Novus retrospective tenure audit deferred")
         if guild.id == NOVUS_GUILD_ID and group_id == 25802:
             try:
                 from cp_rejoin_evidence import capture
