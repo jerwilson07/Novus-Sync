@@ -23,8 +23,16 @@ GUILD_ID = 1532817291048124466
 GROUP_ID = 25802
 DBS = {
     "sync": {"wom_multi.db": {"links", "alt_links", "guild_configs"}},
-    "apex": {"review.sqlite3": {"reviewed_points", "reviewed_submissions", "reviewed_current_points"},
+    "apex": {"review.sqlite3": {"reviewed_points", "reviewed_submissions", "reviewed_proposals", "reviewed_unlock_acquisitions"},
              "manual_achievements.sqlite3": {"manual_achievement_claims"}},
+}
+# The live prelaunch ledger uses base tables; the future migration adds a
+# derived current-points view. Backups must support both schemas.
+APEX_REVIEW_COLUMNS = {
+    "reviewed_points": {"event_key","discord_id","category","direction","points","revision","occurred_at","policy_version"},
+    "reviewed_proposals": {"event_key","revision","evidence_ref"},
+    "reviewed_unlock_acquisitions": {"event_key","revision","acquired_at","evidence_ref"},
+    "reviewed_submissions": {"event_key","state","revision"},
 }
 ROLE_FILE = "rank-role-snapshot.json"
 ROLE_IDS = (1532834507705684170,1533599400427913236,1533600455861469205,
@@ -127,6 +135,11 @@ def validate_db(path,source,name):
         objects={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
         if not DBS[source][name]<=objects:
             raise ValueError("Recovered database schema mismatch")
+        if source=="apex" and name=="review.sqlite3":
+            for table,columns in APEX_REVIEW_COLUMNS.items():
+                actual={r[1] for r in db.execute("PRAGMA table_info("+table+")")}
+                if not columns<=actual:
+                    raise ValueError("Recovered database schema mismatch")
         if source=="sync":
             if db.execute("SELECT group_id FROM guild_configs WHERE guild_id=?",(GUILD_ID,)).fetchall()!=[(GROUP_ID,)]:
                 raise ValueError("Recovered WOM guild scope mismatch")
@@ -263,9 +276,12 @@ def create(directory, sources, key, source, scope, *, role_snapshot=None):
     if set(sources)!=set(DBS[source]):
         raise ValueError("Exact recovery databases required")
     estimate=0
-    for path in sources.values():
+    for name,path in sources.items():
         path=Path(path)
-        size=file_size(path)
+        try:
+            size=file_size(path)
+        except ValueError as exc:
+            raise ValueError(name+": "+str(exc)) from exc
         wal=path.with_name(path.name+"-wal")
         estimate+=size+(wal.stat().st_size if wal.is_file() else 0)
     if estimate>MAX_BYTES-2*CHUNK:
@@ -276,7 +292,10 @@ def create(directory, sources, key, source, scope, *, role_snapshot=None):
         files={}
         for name,path in sources.items():
             saved=root/name
-            copy_db(Path(path),saved,source,name)
+            try:
+                copy_db(Path(path),saved,source,name)
+            except ValueError as exc:
+                raise ValueError(name+": "+str(exc)) from exc
             files[name]=saved
         if source=="sync":
             validate_role(role_snapshot)
