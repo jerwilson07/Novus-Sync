@@ -15,7 +15,9 @@ UTC = datetime.timezone.utc
 NOVUS_GUILD_ID = 1532817291048124466
 EASTERN = ZoneInfo("America/New_York")
 TENURE_GRACE_PERIOD = datetime.timedelta(days=10)  # historical policy only
-REJOIN_GRACE_PERIOD = datetime.timedelta(days=2)  # CP grace only; never applied to tenure
+REJOIN_GRACE_PERIOD = datetime.timedelta(days=2)  # CP policy remains independent
+TENURE_RESTORE_EFFECTIVE = datetime.datetime(2026, 12, 26, tzinfo=UTC)  # WOM return date
+TENURE_RESTORE_GRACE = datetime.timedelta(hours=48)
 REJOIN_POLICY_EFFECTIVE = datetime.datetime(2026, 12, 18, tzinfo=EASTERN).astimezone(UTC)
 TENURE_POLICY_EFFECTIVE = datetime.datetime(2026, 11, 16, tzinfo=EASTERN).astimezone(UTC)
 # Council-confirmed prolonged absences predating the general policy cutoff.
@@ -42,6 +44,13 @@ def iso(dt):
 
 def initialize_tenure_tables(cursor):
     # New policy has its own evidence-backed records. Keep legacy tables for audit only.
+    cursor.execute("""CREATE TABLE IF NOT EXISTS tenure_grace_decisions (
+        guild_id INTEGER NOT NULL, group_id INTEGER NOT NULL, player_id INTEGER NOT NULL,
+        departure_at TEXT NOT NULL, joined_at TEXT NOT NULL, observed_at TEXT NOT NULL,
+        decision TEXT NOT NULL CHECK(decision IN ('restore','reset','review')),
+        previous_join TEXT,
+        PRIMARY KEY(guild_id, group_id, player_id, departure_at)
+    )""")
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS tenure_gap_resets (
             guild_id INTEGER NOT NULL,
@@ -282,7 +291,41 @@ def prior_tenure(cursor, guild_id, group_id, player_id, current_joined_at, not_b
         if start_dt and end_dt and start_dt < end_dt <= current_joined_at:
             intervals.append((start_dt, end_dt))
 
+    for start, end, joined in cursor.execute("""SELECT previous_join,departure_at,joined_at
+        FROM tenure_grace_decisions WHERE guild_id=? AND group_id=? AND player_id=?
+          AND decision='restore' AND previous_join IS NOT NULL""",
+        (guild_id, group_id, player_id)).fetchall():
+        start, end, joined = map(parse_timestamp, (start, end, joined))
+        if start and end and joined and joined <= current_joined_at:
+            end = min(end, current_joined_at)
+            if start < end:
+                intervals.append((start, end))
+
+    for raw_left, raw_join, raw_observed in cursor.execute("""SELECT departure_at,joined_at,observed_at
+        FROM tenure_grace_decisions WHERE guild_id=? AND group_id=? AND player_id=?
+          AND decision='restore'""", (guild_id, group_id, player_id)).fetchall():
+        left, rejoined, observed = map(parse_timestamp, (raw_left, raw_join, raw_observed))
+        if rejoined and observed:
+            rejoined = latest_possible_join(rejoined, observed)
+        if left and rejoined and left < rejoined <= current_joined_at:
+            remaining = []
+            for start, end in intervals:
+                if end <= left or start >= rejoined:
+                    remaining.append((start, end))
+                else:
+                    if start < left:
+                        remaining.append((start, left))
+                    if end > rejoined:
+                        remaining.append((rejoined, end))
+            intervals = remaining
+
     if not_before is not None:
+        reset_observed = cursor.execute("""SELECT observed_at FROM tenure_grace_decisions
+            WHERE guild_id=? AND group_id=? AND player_id=? AND joined_at=?
+              AND decision IN ('reset','review') ORDER BY departure_at DESC LIMIT 1""",
+            (guild_id, group_id, player_id, iso(not_before))).fetchone()
+        if reset_observed and (observed := parse_timestamp(reset_observed[0])):
+            not_before = latest_possible_join(not_before, observed)
         intervals = [(max(start, not_before), end) for start, end in intervals if end > not_before]
     # Historical event windows and locally observed periods can overlap.
     # Merge their union before computing the duration.
@@ -308,6 +351,96 @@ def get_manual_previous_tenure(cursor, guild_id, group_id, player_id):
     if row is None:
         return datetime.timedelta(0)
     return datetime.timedelta(days=max(0, row[0]))
+
+
+def latest_possible_join(joined, observed):
+    """A date-only membership cannot prove service before the observed return."""
+    joined, observed = joined.astimezone(UTC), observed.astimezone(UTC)
+    return min(observed, joined + datetime.timedelta(days=1)) if joined.time() == datetime.time() else joined
+
+
+def tenure_grace_decision(left, joined, observed):
+    """Evaluate a verified return. Midnight WOM client-sync values are dates,
+    not proof of an exact time. Restore only if the entire feasible window
+    is within 48h; reset only if the entire window is beyond it.
+    """
+    if not all(value is not None and value.tzinfo is not None for value in (left, joined, observed)):
+        return "review"
+    left, joined, observed = (value.astimezone(UTC) for value in (left, joined, observed))
+    if joined > observed or observed < left:
+        return "review"
+    date_only = joined.time() == datetime.time()
+    lower = max(left, joined) if date_only else joined
+    upper = latest_possible_join(joined, observed)
+    if lower > upper or lower < left:
+        return "review"
+    deadline = left + TENURE_RESTORE_GRACE
+    if upper <= deadline:
+        return "restore"
+    if lower > deadline:
+        return "reset"
+    return "review"
+
+
+def record_tenure_grace(cursor, guild_id, group_id, player_id, left, joined, observed, previous=None):
+    """Persist the first verified return decision; never count repeat polls.
+    Use only after stable-identity departure and return verification.
+    """
+    if (guild_id != NOVUS_GUILD_ID or group_id != 25802 or player_id in (730257, 3089518)
+            or joined < TENURE_RESTORE_EFFECTIVE):
+        return None
+    decision = tenure_grace_decision(left, joined, observed)
+    cursor.execute("""INSERT OR IGNORE INTO tenure_grace_decisions
+        VALUES (?,?,?,?,?,?,?,?)""",
+        (guild_id, group_id, player_id, iso(left), iso(joined), iso(observed),
+         decision, iso(previous) if previous and previous < left else None))
+    stored = cursor.execute("""SELECT joined_at,decision FROM tenure_grace_decisions
+        WHERE guild_id=? AND group_id=? AND player_id=? AND departure_at=?""",
+        (guild_id, group_id, player_id, iso(left))).fetchone()
+    if not stored or parse_timestamp(stored[0]) != joined:
+        return "review"
+    decision = stored[1]
+    # A confirmed-departure receipt can supply an independently observed start
+    # which the activity-only path did not have. It may never change the decision.
+    if decision == "restore" and previous and previous < left:
+        cursor.execute("""UPDATE tenure_grace_decisions SET previous_join=?
+            WHERE guild_id=? AND group_id=? AND player_id=? AND departure_at=?
+              AND previous_join IS NULL""",
+            (iso(previous), guild_id, group_id, player_id, iso(left)))
+    if decision == "reset":
+        cursor.execute("""INSERT INTO tenure_gap_resets VALUES (?,?,?,?,?)
+            ON CONFLICT(guild_id,group_id,player_id) DO UPDATE
+            SET reset_at=excluded.reset_at,departure_at=excluded.departure_at
+            WHERE excluded.reset_at>tenure_gap_resets.reset_at""",
+            (guild_id, group_id, player_id, iso(joined), iso(left)))
+    return decision
+
+
+def current_grace_decision(cursor, guild_id, group_id, player_id, joined):
+    if joined is None:
+        return None
+    row = cursor.execute("""SELECT decision FROM tenure_grace_decisions
+        WHERE guild_id=? AND group_id=? AND player_id=? AND joined_at=?
+        ORDER BY departure_at DESC LIMIT 1""",
+        (guild_id, group_id, player_id, iso(joined))).fetchone()
+    return row[0] if row else None
+
+
+def tenure_grace_review_required(cursor, guild_id, group_id, player_id, joined):
+    """Keep unresolved boundary and conflicting old reset evidence out of rank exports."""
+    if joined is None or guild_id != NOVUS_GUILD_ID or group_id != 25802:
+        return False
+    reset = get_tenure_reset(cursor, guild_id, group_id, player_id)
+    rows = cursor.execute("""SELECT joined_at,decision FROM tenure_grace_decisions
+        WHERE guild_id=? AND group_id=? AND player_id=?""",
+        (guild_id, group_id, player_id)).fetchall()
+    for raw, decision in rows:
+        stamp = parse_timestamp(raw)
+        if not stamp or stamp > joined or (reset and reset > stamp):
+            continue
+        if decision == "review" or (decision == "restore" and reset == stamp):
+            return True
+    return False
 
 
 def get_tenure_reset(cursor, guild_id, group_id, player_id):
@@ -336,8 +469,9 @@ def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
     """Preserve historical rules; apply the new policy from December 18 ET.
 
     Verified new departures are counted once per stable WOM ID. Every
-    confirmed rejoin resets tenure regardless of gap. The 48-hour first-rejoin
-    CP grace is independent. A roster omission, name change, or WOM-only
+    confirmed rejoin before the new tenure-grace cutoff follows the old rule.
+    Subsequent verified returns within 48 hours restore prior earned service;
+    an ambiguous date is held at the latest join pending evidence. CP is independent. A roster omission, name change, or WOM-only
     re-add is not proof. Never reclassify pre-policy absences.
     """
     if guild_id != NOVUS_GUILD_ID or not isinstance(group_id, int):
@@ -430,6 +564,14 @@ def apply_tenure_resets(cursor, guild_id, group_id, memberships, now=None):
             left,joined=map(parse_timestamp,(departure_stamp,rejoin_stamp))
             if left is None or joined is None or not REJOIN_POLICY_EFFECTIVE <= left < joined <= now:
                 continue
+            if joined >= TENURE_RESTORE_EFFECTIVE:
+                previous = get_tenure_reset(cursor, guild_id, group_id, player_id)
+                decision = record_tenure_grace(cursor, guild_id, group_id, player_id, left, joined, now)
+                if decision == "review":
+                    unresolved.append(player_id)
+                elif decision == "reset" and (previous is None or joined > previous):
+                    applied.append((player_id, joined))
+                continue
             if latest is None or joined > latest[0]:
                 latest=(joined,left)
         if latest:
@@ -485,16 +627,32 @@ def cumulative_effective_join(cursor, guild_id, group_id, player_id, joined_at):
     on top of recorded WOM join/leave events.
     """
     reset_at = get_tenure_reset(cursor, guild_id, group_id, player_id)
+    anchor = joined_at
+    if joined_at is not None:
+        row = cursor.execute("""SELECT observed_at FROM tenure_grace_decisions
+            WHERE guild_id=? AND group_id=? AND player_id=? AND joined_at=?
+            ORDER BY departure_at DESC LIMIT 1""",
+            (guild_id, group_id, player_id, iso(joined_at))).fetchone()
+        if row and (observed := parse_timestamp(row[0])):
+            anchor = latest_possible_join(joined_at, observed)
+    if guild_id == NOVUS_GUILD_ID and group_id == 25802 and player_id not in (730257, 3089518):
+        # Review is a conservative calculation floor, not a permanent reset receipt.
+        review_rows = cursor.execute("""SELECT joined_at FROM tenure_grace_decisions
+            WHERE guild_id=? AND group_id=? AND player_id=? AND decision='review'""",
+            (guild_id, group_id, player_id)).fetchall()
+        reviews = [stamp for (raw,) in review_rows if (stamp := parse_timestamp(raw))
+                   and joined_at is not None and stamp <= joined_at]
+        reset_at = max([*reviews, *([reset_at] if reset_at else [])], default=None)
     if reset_at is not None and (joined_at is None or joined_at <= reset_at):
-        return reset_at.astimezone(EASTERN), datetime.timedelta(0)
+        return max(reset_at, anchor or reset_at).astimezone(EASTERN), datetime.timedelta(0)
     if joined_at is None:
         return None, datetime.timedelta(0)
-    recorded = prior_tenure(cursor, guild_id, group_id, player_id, joined_at, not_before=reset_at)
+    recorded = prior_tenure(cursor, guild_id, group_id, player_id, anchor, not_before=reset_at)
     # Manual historical credit predates the reset and must not resurrect it.
     manual = get_manual_previous_tenure(cursor, guild_id, group_id, player_id) if reset_at is None else datetime.timedelta(0)
     past = max(recorded, manual)
     # Subtract elapsed service in UTC, not local wall-clock time across DST.
-    effective = (joined_at.astimezone(UTC) - past).astimezone(joined_at.tzinfo)
+    effective = (anchor.astimezone(UTC) - past).astimezone(joined_at.tzinfo)
     return effective, past
 
 

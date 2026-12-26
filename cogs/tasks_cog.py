@@ -31,6 +31,7 @@ from tenure_history import (
     cumulative_effective_join, record_roster, refresh_activity_history,
     set_manual_previous_tenure, prior_tenure, get_tenure_diagnostics,
     apply_tenure_resets, get_tenure_reset, REJOIN_POLICY_EFFECTIVE, parse_timestamp,
+    tenure_grace_review_required,
 )
 
 
@@ -2117,7 +2118,7 @@ class TasksCog(commands.Cog):
         # Audit all members; apply only explicitly verified retrospective receipts.
         if guild.id == NOVUS_GUILD_ID and group_id == 25802:
             try:
-                from tenure_reconciliation import live_audit_report, apply_live_confirmed_rejoins
+                from tenure_reconciliation import live_audit_report, apply_live_confirmed_rejoins, historical_grace_audit, historical_grace_holds
                 for correction in apply_live_confirmed_rejoins(cursor, guild.id, group_id, memberships):
                     logger.info("Novus verified retrospective tenure correction: %s", correction)
                 cursor.connection.commit()
@@ -2130,6 +2131,16 @@ class TasksCog(commands.Cog):
                     for row in report:
                         if row["status"] != "already_correct":
                             logger.info("Novus retrospective tenure audit rsn=%s record=%s", names.get(row["player_id"]), row)
+                historical = historical_grace_audit(cursor, guild.id, group_id, memberships)
+                self._historical_grace_holds = historical_grace_holds(historical)
+                if historical != getattr(self, "_historical_grace_audit", None):
+                    self._historical_grace_audit = historical
+                    from collections import Counter
+                    logger.info("Novus 48h historical tenure audit counts=%s",
+                                dict(Counter(row["historical_status"] for row in historical)))
+                    for row in historical:
+                        if row["historical_status"].startswith(("review_", "historical_")):
+                            logger.info("Novus 48h historical tenure audit candidate=%s", row)
             except Exception:
                 cursor.connection.rollback()
                 logger.exception("Novus retrospective tenure audit deferred")
@@ -2452,6 +2463,12 @@ class TasksCog(commands.Cog):
             effective_joined_at, prior_service = cumulative_effective_join(
                 cursor, guild_id, group_id, player_id, joined_at,
             )
+            tenure_review = tenure_grace_review_required(cursor, guild_id, group_id, player_id, joined_at)
+            if (guild_id == NOVUS_GUILD_ID and group_id == 25802 and joined_at is not None
+                    and getattr(self, "_historical_grace_holds", {}).get(player_id) == joined_at):
+                tenure_review = True
+            if tenure_review:
+                effective_joined_at = None
             if reset_at and (joined_at is None or joined_at < reset_at):
                 joined_at = reset_at
 
@@ -2475,6 +2492,7 @@ class TasksCog(commands.Cog):
                     "wom_role": wom_role,
                     "joined_at": joined_at,
                     "effective_joined_at": effective_joined_at,
+                    "tenure_review": tenure_review,
                     "prior_service": prior_service,
                     "reset_at": reset_at,
                     "expected_rank": expected_rank,
@@ -2492,6 +2510,8 @@ class TasksCog(commands.Cog):
         account_tenures: list
     ):
         """Choose the highest independently earned linked-account tenure rank."""
+        if any(account.get("tenure_review") for account in account_tenures):
+            return None
 
         eligible = [
             account
@@ -8013,3 +8033,4 @@ async def setup(bot: commands.Bot):
     await bot.add_cog(
         TasksCog(bot)
     )
+

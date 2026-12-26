@@ -51,7 +51,7 @@ def build_rank_evidence(snapshot, guild, group, tasks, cursor):
         if did in active:
             accounts=tasks.get_linked_account_tenures(cursor,GUILD_ID,GROUP_ID,did,group["memberships"])
             valid=[]
-            for a in accounts:
+            for a in ([] if any(a.get("tenure_review") for a in accounts) else accounts):
                 if a.get("player_id") not in linked.get(did,set()) or a.get("expected_rank") not in TENURE_NAMES:
                     continue
                 start=a.get("effective_joined_at")
@@ -163,3 +163,4 @@ def prestige_kc_evidence(profile,wid,rsn,now):
         count=row.get("kills") if isinstance(row,dict) else None
         result[key]=count if type(count) is int and count>=0 else None
     return result
+

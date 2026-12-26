@@ -73,7 +73,8 @@ def build_rows(guild,group,primary,alts,stamp,tasks,path):
             months=None
             if membership=="member":
                 candidates=[]
-                for account in tasks.get_linked_account_tenures(db.cursor(),GUILD_ID,GROUP_ID,did,group["memberships"]):
+                account_rows=tasks.get_linked_account_tenures(db.cursor(),GUILD_ID,GROUP_ID,did,group["memberships"])
+                for account in ([] if any(a.get("tenure_review") for a in account_rows) else account_rows):
                     start=account.get("effective_joined_at")
                     if (account.get("player_id") not in current.get(did,set()) or account.get("expected_rank") not in TENURE_NAMES
                             or not isinstance(start,dt.datetime) or start.tzinfo is None or start.date()>today):
@@ -164,7 +165,8 @@ def diagnose_evidence(guild,group,primary,alts,stamp,tasks,path):
                           and v in roster_ids and link_counts[v]==1}
                 try:
                     valid=False
-                    for account in tasks.get_linked_account_tenures(db.cursor(),GUILD_ID,GROUP_ID,did,group["memberships"]):
+                    account_rows=tasks.get_linked_account_tenures(db.cursor(),GUILD_ID,GROUP_ID,did,group["memberships"])
+                    for account in ([] if any(a.get("tenure_review") for a in account_rows) else account_rows):
                         start=account.get("effective_joined_at")
                         if (account.get("player_id") in eligible and account.get("expected_rank") in TENURE_NAMES
                                 and isinstance(start,dt.datetime) and start.tzinfo is not None
@@ -422,5 +424,6 @@ def attach_cohort(bot,app,env):
     attach_website_readback(app,root,env)
     from cp_migration_reminder import start as start_migration_reminder
     start_migration_reminder(bot,root,path,load,env)
+
 
 
