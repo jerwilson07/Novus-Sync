@@ -59,13 +59,21 @@ async def publish(bot,guild):
         try:bind_application_sprites(await bot.fetch_application_emojis())
         except Exception:pass
     desired=await guide.build_guide(guild)
+    from panel_editor import create_editor
+    editor,bridge=create_editor(bot,checked,desired)
     existing=[m async for m in checked.history(limit=100,oldest_first=True)]
     if len(existing)>len(desired):raise ValueError("Unexpected clan points channel history")
     for i,m in enumerate(existing):
         if (m.author.id!=guild.me.id or m.webhook_id or m.content or m.attachments or m.components
             or len(m.embeds)!=1 or m.embeds[0].title!=desired[i].title):
             raise ValueError("Unexpected clan points channel content; preserved")
+    # A durable journal protects manually saved descriptions across restarts;
+    # recover interrupted edits before any card can be overwritten.
+    if editor:
+        for i in range(len(desired)):
+            editor.recover(i,existing[i] if i<len(existing) else None)
     for i,embed in enumerate(desired):
+        if editor:embed=editor.desired(i)
         if i<len(existing):
             msg=existing[i]
             if (msg.embeds[0].description!=embed.description or msg.embeds[0].thumbnail.url!=embed.thumbnail.url or msg.embeds[0].colour!=embed.colour):
@@ -75,5 +83,12 @@ async def publish(bot,guild):
         if (len(fresh.embeds)!=1 or fresh.embeds[0].title!=embed.title or fresh.embeds[0].description!=embed.description
             or fresh.embeds[0].thumbnail.url!=embed.thumbnail.url or fresh.embeds[0].colour!=embed.colour):
             raise ValueError("Clan points card readback mismatch")
+        if editor:editor.snapshot_row(i,fresh)
     guide.PUBLISHED_GUIDE_ID=checked.id
     LOG.info("Clan points channel verified channel=%s cards=%s position=%s",checked.id,len(desired),checked.position)
+
+    if editor and bridge:
+        LOG.info("Panel editor inventory verified cards=%s",len(editor.snapshot()))
+        task=getattr(bot,"_panel_editor_task",None)
+        if task is None or task.done():
+            bot._panel_editor_task=asyncio.create_task(editor.exchange(*bridge),name="council-panel-editor")
