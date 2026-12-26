@@ -84,6 +84,12 @@ class WinnerClaimsTests(unittest.TestCase):
         self.assertIsNone(card.thumbnail.url)
         self.assertEqual(w.weekly_activity_icon(SimpleNamespace(emojis=[]), "nex"), "")
 
+    def test_botw_definite_article_uses_boss_icon(self):
+        boss = Mock(name="boss")
+        boss.name, boss.available = "leviathan", True
+        boss.__str__ = Mock(return_value="<:leviathan:123>")
+        self.assertEqual(w.weekly_activity_icon(SimpleNamespace(emojis=[boss]), "the_leviathan"), "<:leviathan:123> ")
+
     def test_toa_expert_never_uses_normal_icon(self):
         normal = Mock()
         normal.name, normal.available = "toa", True
