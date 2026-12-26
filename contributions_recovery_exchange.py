@@ -22,6 +22,18 @@ PATH="/contributions/recovery-copy"
 URL="https://novus-sync-production.up.railway.app"+PATH
 HEADERS={"Cache-Control":"no-store, private","X-Content-Type-Options":"nosniff"}
 
+SAFE_REASONS=frozenset(["Bounded recovery transfer required","Recovery transfer exceeds declared size","Incomplete recovery transfer","Expected Sync persistent data directory","Discord guild not ready","Novus guild unavailable","Discord roster changed during recovery inventory","Apex off-volume checkpoint not acknowledged","Independent Apex checkpoint receipt differs","Sync encrypted checkpoint unavailable","Pinned Sync HTTPS host required","Expected persistent Apex data directory","Pinned recovery scope required","Dedicated recovery encryption and transport credentials required","Independent persistent recovery volume required","Unsafe recovery directory","Unsafe recovery direction","Unsafe recovery file","Recovery retention capacity reached; explicit review required","Required recovery file unavailable","Invalid recovery file size","Unsafe source WAL","Recovered SQLite integrity failed","Recovered database schema mismatch","Recovered WOM guild scope mismatch","Role snapshot missing","Role inventory digest or guild mismatch","Nine pinned rank roles required","Incomplete Discord role inventory","Invalid encrypted recovery format","Invalid encrypted recovery magic","Truncated encrypted recovery","Unexpected recovery archive inventory","Recovery manifest mismatch","Invalid checkpoint time","Invalid recovery manifest file","Recovered file digest mismatch","Oversize role inventory","Exact recovery databases required","Recovery database scope exceeds transfer bound","Recovery archive exceeds size bound","Conflicting immutable recovery scope"])
+
+def safe_reason(exc):
+    detail=str(exc)
+    if type(exc) is ValueError and detail in SAFE_REASONS:
+        return detail
+    for name in ("review.sqlite3","manual_achievements.sqlite3","wom_multi.db"):
+        prefix=name+": "
+        if type(exc) is ValueError and detail.startswith(prefix) and detail[len(prefix):] in SAFE_REASONS:
+            return detail
+    return type(exc).__name__
+
 def announce(kind,receipt):
     # Only content digests, configured scope, aggregate verification and size.
     log.info("NOVUS recovery %s %s",kind,json.dumps(receipt,sort_keys=True,separators=(",",":")))
@@ -82,7 +94,7 @@ def attach_routes(app,config,root,sync_sources,role_loader,*,require_mount=True)
                 announce("apex_off_volume_restore_verified_on_sync",result)
                 return web.json_response(result,headers=HEADERS)
         except Exception as exc:
-            log.warning("NOVUS recovery exchange withheld reason=%s",type(exc).__name__)
+            log.warning("NOVUS recovery exchange withheld reason=%s",safe_reason(exc))
             return web.Response(status=503,headers=HEADERS)
     app.router.add_get(PATH,serve,allow_head=False)
     app.router.add_post(PATH,serve)
@@ -117,6 +129,7 @@ async def exchange(config,root,sources,*,url=URL,require_mount=True):
     incoming=directory(root,"incoming",require_mount=require_mount)
     outgoing=directory(root,"outgoing",require_mount=require_mount)
     path,source_receipt=await asyncio.to_thread(create,outgoing,sources,key,"apex",scope)
+    announce("apex_local_checkpoint_verified",source_receipt)
     headers={"Authorization":"Bearer "+token,"X-Novus-Recovery-Scope":scope}
     timeout=aiohttp.ClientTimeout(total=180,connect=10,sock_read=120)
     async with aiohttp.ClientSession(timeout=timeout,trust_env=False,auto_decompress=False) as session:
@@ -125,6 +138,7 @@ async def exchange(config,root,sources,*,url=URL,require_mount=True):
                        headers={**headers,"Content-Type":"application/octet-stream"}) as response:
                 if (response.status!=200 or response.content_type!="application/json"
                         or response.content_length is None or response.content_length>8192):
+                    log.warning("NOVUS recovery POST not acknowledged status=%d",response.status)
                     raise ValueError("Apex off-volume checkpoint not acknowledged")
                 receipt=await response.json()
                 if receipt!=source_receipt:
@@ -135,6 +149,7 @@ async def exchange(config,root,sources,*,url=URL,require_mount=True):
             length=response.content_length
             if (response.status!=200 or response.content_type!="application/octet-stream"
                     or type(length) is not int or not 0<length<=MAX_BYTES):
+                log.warning("NOVUS recovery GET not acknowledged status=%d",response.status)
                 raise ValueError("Sync encrypted checkpoint unavailable")
             space(incoming,3*length)
             with tempfile.TemporaryDirectory(prefix=".incoming-",dir=incoming) as temp:
@@ -158,7 +173,7 @@ async def run_apex(bot,env):
             raise ValueError("Expected persistent Apex data directory")
         sources={name:cp/name for name in ("review.sqlite3","manual_achievements.sqlite3")}
     except Exception as exc:
-        log.warning("NOVUS recovery setup withheld reason=%s",type(exc).__name__)
+        log.warning("NOVUS recovery setup withheld reason=%s",safe_reason(exc))
         return
     await bot.wait_until_ready()
     for attempt in range(1,7):
@@ -166,6 +181,6 @@ async def run_apex(bot,env):
             await exchange(cfg,root,sources)
             return
         except Exception as exc:
-            log.warning("NOVUS reciprocal recovery deferred attempt=%d reason=%s",attempt,type(exc).__name__)
+            log.warning("NOVUS reciprocal recovery deferred attempt=%d reason=%s",attempt,safe_reason(exc))
             if attempt<6:
                 await asyncio.sleep(300)
