@@ -63,12 +63,13 @@ def weekly_activity_icon(guild, metric):
         "chambersofxeric": ("cox",),
         "chambersofxericchallengemode": ("coxcm", "cm", "cox"),
         "tombsofamascut": ("toa",),
-        "tombsofamascutexpert": ("toaexpert", "toa"),
+        "tombsofamascutexpert": ("toaem", "toaexpert"),
         "thefracturedarchive": ("tfa",),
     }
     emojis = {re.sub(r"[^a-z0-9]", "", emoji.name.lower()): emoji
               for emoji in getattr(guild, "emojis", ()) if getattr(emoji, "available", True)}
-    for candidate in (key, *aliases.get(key, ())):
+    candidates = (*aliases[key], key) if key == "tombsofamascutexpert" else (key, *aliases.get(key, ()))
+    for candidate in candidates:
         if candidate in emojis:
             return f"{emojis[candidate]} "
     return ""
