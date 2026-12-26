@@ -127,6 +127,104 @@ CONFIRMED_REJOIN_DATES = {
 }
 
 
+def initialize_confirmed_departures(cursor):
+    """Tenure-only receipts; never used to award or reset CP."""
+    cursor.execute("""CREATE TABLE IF NOT EXISTS tenure_confirmed_departures (
+        guild_id INTEGER NOT NULL, group_id INTEGER NOT NULL,
+        player_id INTEGER NOT NULL, discord_id INTEGER NOT NULL,
+        departed_at TEXT NOT NULL, confirmed_at TEXT NOT NULL,
+        previous_join TEXT,
+        PRIMARY KEY(guild_id,group_id,player_id,departed_at))""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS tenure_confirmed_departure_returns (
+        guild_id INTEGER NOT NULL, group_id INTEGER NOT NULL,
+        player_id INTEGER NOT NULL, departed_at TEXT NOT NULL, joined_at TEXT NOT NULL,
+        PRIMARY KEY(guild_id,group_id,player_id,departed_at))""")
+
+
+def account_owners(cursor, guild_id, player_id):
+    return cursor.execute(
+        "SELECT discord_id FROM links WHERE guild_id=? AND wom_id=? UNION ALL "
+        "SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?",
+        (guild_id, player_id, guild_id, player_id),
+    ).fetchall()
+
+
+def record_confirmed_tenure_departure(cursor, guild_id, group_id, discord_id,
+                                       accounts, departures, *, now):
+    """Archive the departure guard's final verified absence independently of CP.
+
+    The caller must have verified a complete fresh roster, unchanged stable
+    linked identities, latest leave events, and name history. This records
+    proof immediately when confirmed, not after a CP grace period.
+    """
+    if guild_id != 1532817291048124466 or group_id != 25802:
+        return 0
+    ids = [pid for _, pid in accounts]
+    if (not ids or len(ids) != len(set(ids)) or set(ids) != set(departures)
+            or any(type(pid) is not int for pid in ids)
+            or any(account_owners(cursor, guild_id, pid) != [(discord_id,)] for pid in ids)
+            or account_owners(cursor, guild_id, 730257) == [(discord_id,)]):
+        return 0
+    if any(left.tzinfo is None or left > now for left in departures.values()):
+        return 0
+    initialize_confirmed_departures(cursor)
+    added = 0
+    for pid in ids:
+        if pid in (730257, 3089518):
+            continue
+        left = departures[pid]
+        prior = [parse_timestamp(value) for (value,) in cursor.execute(
+            """SELECT joined_at FROM tenure_observed
+               WHERE guild_id=? AND group_id=? AND player_id=?""",
+            (guild_id, group_id, pid))]
+        prior = max((value for value in prior if value is not None and value <= left), default=None)
+        cursor.execute("""INSERT OR IGNORE INTO tenure_confirmed_departures
+            VALUES (?,?,?,?,?,?,?)""", (guild_id, group_id, pid, discord_id,
+                                       iso(left), iso(now), iso(prior) if prior else None))
+        added += cursor.rowcount
+    return added
+
+
+def confirmed_departure_rejoins(cursor, guild_id, group_id, memberships, *, now=None):
+    """Resolve current in-game join dates from previously confirmed departures.
+
+    A same-day return is valid only with an independently recorded older
+    stint. WOM's in-game join day is often midnight rather than exact time.
+    Preserve any uncertain or re-linked identity.
+    """
+    initialize_confirmed_departures(cursor)
+    now = now or datetime.now(UTC)
+    rows = cursor.execute("""SELECT player_id,discord_id,departed_at,confirmed_at,previous_join
+        FROM tenure_confirmed_departures WHERE guild_id=? AND group_id=?
+        ORDER BY confirmed_at DESC""", (guild_id, group_id)).fetchall()
+    active = {row["player"]["id"]: row for row in memberships}
+    confirmed = {}
+    seen = set()
+    for pid, did, left_raw, checked_raw, previous_raw in rows:
+        if pid in seen:
+            continue
+        seen.add(pid)
+        if cursor.execute("""SELECT 1 FROM tenure_confirmed_departure_returns
+                WHERE guild_id=? AND group_id=? AND player_id=? AND departed_at=?""",
+                (guild_id, group_id, pid, left_raw)).fetchone():
+            continue
+        if (pid not in active or pid in (730257, 3089518)
+                or account_owners(cursor, guild_id, pid) != [(did,)]
+                or account_owners(cursor, guild_id, 730257) == [(did,)]):
+            continue
+        entry = active[pid]
+        joined = parse_timestamp(entry.get("clientSyncJoinedAt") or entry["player"].get("clientSyncJoinedAt"))
+        left, checked, previous = map(parse_timestamp, (left_raw, checked_raw, previous_raw))
+        if not joined or not left or not checked or left > checked or joined > now:
+            continue
+        if joined.date() < checked.date() or (previous and joined <= previous):
+            continue
+        if joined <= checked and previous is None:
+            continue
+        confirmed[pid] = (iso(joined), left_raw)
+    return confirmed
+
+
 def backup_live_tenure_database(cursor):
     """Create and integrity-check a persistent SQLite backup before any reset."""
     import os
@@ -167,7 +265,8 @@ def apply_live_confirmed_rejoins(cursor, guild_id, group_id, memberships, *,
     founder = next(row["player_id"] for row in report if row["status"] == "founder_exempt")
     if founder != 730257:
         raise ValueError("Founder ID differs from verified production identity")
-    confirmed = {}
+    returned = confirmed_departure_rejoins(cursor, guild_id, group_id, memberships)
+    confirmed = {pid: value[0] for pid, value in returned.items()}
     for player_id, date in CONFIRMED_REJOIN_DATES.items():
         primaries = cursor.execute(
             "SELECT discord_id FROM links WHERE guild_id=? AND wom_id=?",
@@ -178,13 +277,22 @@ def apply_live_confirmed_rejoins(cursor, guild_id, group_id, memberships, *,
             (guild_id, player_id),
         ).fetchall()
         if len(primaries) == 1 and not alts:
-            confirmed[player_id] = date
+            confirmed.setdefault(player_id, date)
     candidates = audit_tenure(cursor, guild_id, group_id, memberships,
                               founder_id=founder, confirmed_rejoins=confirmed)
-    if not any(row["status"] == "verified_rejoin" for row in candidates):
-        return []
-    backup_path = backup_database(cursor)
-    import logging
-    logging.getLogger("WOMBot").info("Verified tenure correction pre-write backup=%s", backup_path)
-    return apply_verified_rejoins(cursor, guild_id, group_id, memberships,
-                                  founder_id=founder, confirmed_rejoins=confirmed)
+    changes = []
+    if any(row["status"] == "verified_rejoin" for row in candidates):
+        backup_path = backup_database(cursor)
+        import logging
+        logging.getLogger("WOMBot").info("Verified tenure correction pre-write backup=%s", backup_path)
+        changes = apply_verified_rejoins(cursor, guild_id, group_id, memberships,
+                                         founder_id=founder, confirmed_rejoins=confirmed)
+    # Bind the first proven return once, even if legacy sync already corrected
+    # its tenure. A later client-sync timestamp cannot reuse this departure.
+    completed = {row["player_id"] for row in candidates
+                 if row["status"] in ("already_correct", "verified_rejoin")}
+    for pid, (joined, departed) in returned.items():
+        if pid in completed:
+            cursor.execute("""INSERT OR IGNORE INTO tenure_confirmed_departure_returns
+                VALUES (?,?,?,?,?)""", (guild_id, group_id, pid, departed, joined))
+    return changes
