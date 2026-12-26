@@ -1,0 +1,387 @@
+{
+  "version": "council-draft-2026-12-14",
+  "approved": false,
+  "activation": {
+    "observe": false,
+    "award": false,
+    "promote": false,
+    "discord_post": false
+  },
+  "drop": {
+    "gp_per_point": 1000000,
+    "minimum_points": 1,
+    "manual_window_days": 7,
+    "review": {
+      "required": true,
+      "channel_id": "1532827868155871342",
+      "primary_source": "dink",
+      "manual_fallback": true,
+      "public_card": true,
+      "actions": [
+        "approve",
+        "deny"
+      ],
+      "terminal_buttons": false,
+      "approved_indicator": "novus_animated_green_check",
+      "no_self_approval": true,
+      "atomic_awards": true,
+      "require_claimed_rewards": true,
+      "retain_original_evidence": true,
+      "embed_accent": "#00A8E1",
+      "denied_card": "delete_after_durable_audit",
+      "denial_reason_required": true,
+      "denial_reason_private": true,
+      "notify_submitter": "dm_reason",
+      "retain_denied_evidence_private": true,
+      "denial_award_points": 0
+    },
+    "cap_scope": "per_eligible_person_after_split",
+    "rounding": "half_up_per_person_after_split",
+    "minimum_effective_gp": 1000000,
+    "minimum_award_scope": "individual_after_split",
+    "maximum_points_per_person_per_drop": 250
+  },
+  "rank_gates": [
+    {
+      "rank": "squire",
+      "months": 0,
+      "points": 0,
+      "approval": "existing"
+    },
+    {
+      "rank": "duellist",
+      "months": 1,
+      "points": 300,
+      "approval": "automatic"
+    },
+    {
+      "rank": "inquisitor",
+      "months": 3,
+      "points": 1000,
+      "approval": "automatic"
+    },
+    {
+      "rank": "expert",
+      "months": 6,
+      "points": 2000,
+      "approval": "automatic"
+    },
+    {
+      "rank": "knight",
+      "months": 9,
+      "points": 3500,
+      "approval": "automatic"
+    },
+    {
+      "rank": "paladin",
+      "months": 12,
+      "points": 5000,
+      "approval": "automatic"
+    },
+    {
+      "rank": "templar",
+      "months": 18,
+      "points": 8000,
+      "approval": "staff",
+      "minimum_ca_tier": "master",
+      "minimum_raid_kc": {
+        "cox_cm": 25,
+        "tob_hm": 25,
+        "toa_expert": 25,
+        "tfa": 25
+      }
+    },
+    {
+      "rank": "sovereign",
+      "months": 24,
+      "points": 12000,
+      "approval": "staff",
+      "minimum_ca_tier": "master",
+      "minimum_raid_kc": {
+        "cox_cm": 50,
+        "tob_hm": 50,
+        "toa_expert": 50,
+        "tfa": 50
+      }
+    },
+    {
+      "rank": "ascendant",
+      "months": 24,
+      "points": 20000,
+      "approval": "staff",
+      "minimum_ca_tier": "grandmaster",
+      "minimum_raid_kc": {
+        "cox_cm": 100,
+        "tob_hm": 100,
+        "toa_expert": 100,
+        "tfa": 100
+      }
+    }
+  ],
+  "skill_gates": [
+    {
+      "rank": "challenger",
+      "months": 3,
+      "points": 1000,
+      "achievement": "diary_4"
+    },
+    {
+      "rank": "vanguard",
+      "months": 3,
+      "points": 2000,
+      "achievement": "diary_7"
+    },
+    {
+      "rank": "paragon",
+      "months": 3,
+      "points": 3500,
+      "achievement": "diary_10"
+    },
+    {
+      "rank": "master",
+      "months": 3,
+      "points": 2000,
+      "achievement": "master_ca"
+    },
+    {
+      "rank": "grandmaster",
+      "months": 3,
+      "points": 3500,
+      "achievement": "grandmaster_ca"
+    }
+  ],
+  "community": {
+    "raid_kc": 0,
+    "boss_kc": 0,
+    "botw_participation": 25,
+    "rotw_participation": 25,
+    "botw_winner": 50,
+    "rotw_winner": 50,
+    "winner_stacks": false,
+    "geotw_attendance": 20,
+    "event_host": 30,
+    "learner_raid_teacher": 25,
+    "successful_recruitment": 50,
+    "bingo": {
+      "participation": 100,
+      "third": 200,
+      "second": 300,
+      "first": 500,
+      "mvp_bonus": 150,
+      "placement_stacks": false,
+      "requires_verified_contribution": true
+    },
+    "special_events": {
+      "tournament_participation": 25,
+      "tournament_winner": 100,
+      "winner_stacks": false,
+      "custom_rewards_require_council_approval": true
+    },
+    "server_boost": 50,
+    "standard_event_attendance": 20,
+    "member_of_month": 50,
+    "server_boost_cap_per_member_month": 50,
+    "competition_minimum_kc": {
+      "standard_boss": 10,
+      "long_or_wave_boss": 10,
+      "raid": 5
+    },
+    "competition_boss_overrides": {}
+  },
+  "minimum_gp_millions": {
+    "cox": {
+      "prayer scrolls": 20,
+      "twisted buckler": 50,
+      "dragon hunter crossbow": 80,
+      "ancestral pieces": 80,
+      "dinh's bulwark": 100,
+      "dragon claws": 100,
+      "elder maul": 100,
+      "kodai insignia": 150
+    },
+    "tob": {
+      "avernic defender hilt": 40,
+      "justiciar pieces": 50,
+      "sanguinesti staff": 100,
+      "ghrazi rapier": 75
+    },
+    "toa": {
+      "lightbearer": 15,
+      "osmumten's fang": 25,
+      "elidinis' ward": 25,
+      "masori pieces": 60
+    },
+    "tfa": {
+      "rondache": 30,
+      "zorya's tome": 50,
+      "horn of bran": 200,
+      "ascension crossbows": 150
+    },
+    "nightmare": {
+      "nightmare staff": 50,
+      "inquisitor's great helm": 50,
+      "inquisitor's hauberk": 75,
+      "inquisitor's plateskirt": 75,
+      "inquisitor's mace": 150,
+      "orbs": 100
+    },
+    "yama": {
+      "soulflame horn": 30,
+      "oathplate pieces": 100
+    },
+    "dt2": {
+      "virtus mask": 20,
+      "virtus robe top": 40,
+      "virtus robe bottom": 30,
+      "vestiges": 50,
+      "soulreaper axe components": 75
+    },
+    "colosseum": {
+      "sunfire fanatic pieces": 5,
+      "tonalztics of ralos": 75
+    },
+    "nex": {
+      "ancient hilt": 50,
+      "zaryte vambraces": 100,
+      "torva pieces": 150,
+      "nihil horn": 300
+    },
+    "doom": {
+      "mokhaiotl cloth": 50,
+      "eye of ayak": 50,
+      "avernic treads": 150
+    }
+  },
+  "megarares": [
+    "twisted bow",
+    "scythe of vitur",
+    "tumeken's shadow",
+    "obligator"
+  ],
+  "excluded_fixed_rewards": [
+    "ava's assembler ornament kit",
+    "zulrah mutagen"
+  ],
+  "fixed_points": {
+    "pvm pet": 100,
+    "skilling pet": 50,
+    "twisted ancestral kit": 50,
+    "metamorphic dust": 75,
+    "sanguine ornament kit": 50,
+    "holy ornament kit": 50,
+    "sanguine dust": 75,
+    "fang ornament kit": 100,
+    "infernal cape": 100,
+    "dizana's quiver": 100,
+    "blorva": 200,
+    "radiant oathplate": 200,
+    "master ca": 500,
+    "grandmaster ca": 1000,
+    "masori crafting kit": 50,
+    "menaphite ornament kit": 50,
+    "ancient remnant": 75,
+    "remnant of akkha": 75,
+    "remnant of ba-ba": 75,
+    "remnant of kephri": 75,
+    "remnant of zebak": 75,
+    "jalrek-jad": 50,
+    "ancient fabric": 50
+  },
+  "transition": {
+    "membership_launch_mode": "squire_retroactive_placement",
+    "preserve_held_skill_ranks": true,
+    "grandfather": false,
+    "preserve_tenure": true,
+    "require_cp_all_membership_ranks": true,
+    "unverified_achievement_credit": "verified_only",
+    "retroactive_achievements": true,
+    "prior_pets": false,
+    "repeat_pets_kits": {
+      "pets": true,
+      "kits": false
+    },
+    "historical_drops": false,
+    "historical_kc": false,
+    "historical_events": false,
+    "grandfather_membership_max_rank": "inquisitor",
+    "grandfather_exceptions": [
+      "master",
+      "grandmaster"
+    ],
+    "retroactive_achievement_keys": [
+      "infernal cape",
+      "dizana's quiver",
+      "fang ornament kit",
+      "blorva",
+      "radiant oathplate",
+      "master ca",
+      "grandmaster ca",
+      "masori crafting kit",
+      "menaphite ornament kit",
+      "ancient remnant",
+      "remnant of akkha",
+      "remnant of ba-ba",
+      "remnant of kephri",
+      "remnant of zebak",
+      "jalrek-jad",
+      "ancient fabric"
+    ],
+    "permanent_achievement_once_per_member": true,
+    "ca_rewards_stack": true
+  },
+  "trial_membership": {
+    "status": "conditional_council_proposal",
+    "activation": false,
+    "condition": "retire_gnome_child_trial_rank_icon",
+    "entry_rank": "squire",
+    "entry_icon": "bronze_scimitar",
+    "replaces_trial_icon": "gnome_child",
+    "approval_rank": "duellist",
+    "approval_icon": "iron_scimitar",
+    "require_completed_months_from_trial_join": false,
+    "require_pathway_completion": true,
+    "eligible_pathways": [
+      "kc_requirements",
+      "raid_prep_program",
+      "raid_trial"
+    ],
+    "require_verified_trial_identity": true,
+    "trial_points_eligible": true,
+    "require_reviewed_points": true,
+    "carry_approved_trial_points_to_member": true,
+    "require_staff_approval": true,
+    "direct_entry_unchanged": false,
+    "deadline_policy": "staff_approved_extension_if_pathway_complete_cp_shortfall",
+    "completed_pathway_before_month": "no_separate_minimum_tenure_proposed",
+    "notes": "Verified current trial window, 300 net reviewed eligible CP excluding cosmetics, pathway completion and staff approval. All approved CP and tenure carry into full membership without deduction. Direct full-member entry is Duellist. At the deadline, a completed pathway with fewer than 300 qualifying CP retains trial status for staff-approved extension; no automatic promotion, extension, or removal. No activation.",
+    "trial_points_required": 300,
+    "points_scope": "verified_current_trial_window",
+    "graduation_cp_cost": 0,
+    "retroactive_rewards_eligible_for_lifetime": true,
+    "retroactive_rewards_count_toward_trial_gate": false,
+    "undated_achievement_rewards_count_toward_trial_gate": false,
+    "cosmetic_rewards_count_toward_trial_gate": false,
+    "direct_entry_rank": "duellist"
+  },
+  "pb": {
+    "placement_points": {
+      "1": 50,
+      "2": 35,
+      "3": 25,
+      "4": 10,
+      "5": 10
+    },
+    "placement_at": "approval",
+    "ties": "existing_pb_competition_rank",
+    "full_reward_per_eligible_participant": true,
+    "placement_identity": "activity_bracket_unique_team_or_solo_member",
+    "allow_multiple_distinct_teams_per_member_per_bracket": true,
+    "stack": false,
+    "require_personal_improvement": true,
+    "retain_when_overtaken": true,
+    "historical": false,
+    "repeat_cooldown_days": null
+  }
+}
+
+
