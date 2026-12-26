@@ -6,7 +6,8 @@ from novus_brand_palette import CHAMPAGNE
 NAME="ranking-system"
 TOPIC="NOVUS | Ranking System • Official Clan Points guide"
 TITLES=tuple("NOVUS | "+t for t in ("Ranking System","Rank Progression","Achievements & Cosmetics",
-    "Community & Personal Bests","Drop Valuation","Drop Floors • Raids","Drop Floors • Bosses"))
+    "Community & Personal Bests","Drop Valuation","Chambers of Xeric","Theatre of Blood","Tombs of Amascut","The Fractured Archive",
+    "Nightmare / Phosani","Yama","Desert Treasure II","Fortis Colosseum","Nex","Doom of Mokhaiotl"))
 TRIAL_CP_TEXT="Complete your pathway, earn **300 eligible trial CP**, and obtain staff approval. Cosmetics and retroactive achievements do not count toward the trial requirement. Approved CP and tenure carry forward."
 
 def guide_channel(guild):

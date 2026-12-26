@@ -79,7 +79,7 @@ def progress_text(data,*,include_lifetime=True):
     status="CP requirement met" if points>=required else f"{required-points:,} CP remaining"
     balance=f"\nLifetime CP: **{lifetime:,}**" if include_lifetime else ""
     return (f"{bar} **{points:,}/{required:,} CP**"+balance+
-            f"\n-# {status} • Retroactive credit does not count toward graduation.")
+            f"\n-# {status} • Cosmetic and retroactive CP do not count toward graduation. Use `/rank` for details.")
 
 def notice_content_key(embed):
     """Ignore server-populated CDN/proxy attributes when comparing owned cards."""
