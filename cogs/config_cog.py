@@ -888,6 +888,10 @@ class ConfigCog(commands.Cog):
                     key
                 )
 
+        if not unique_accounts or any(not name for name in unique_accounts):
+            conn.close()
+            await notice(interaction, False, "Enter valid RuneScape names.", ephemeral=True)
+            return
         primary_rsn = unique_accounts[0]
         alt_rsns = unique_accounts[1:]
 
@@ -906,63 +910,76 @@ class ConfigCog(commands.Cog):
             )
             return
 
-        c.execute(
-            """
-            INSERT INTO links (
-                guild_id,
-                discord_id,
-                rsn,
-                wom_id
-            )
-            VALUES (?, ?, ?, NULL)
-            ON CONFLICT(guild_id, discord_id)
-            DO UPDATE SET
-                rsn = excluded.rsn,
-                wom_id = NULL
-            """,
-            (
-                interaction.guild_id,
-                user.id,
-                primary_rsn
-            )
-        )
-
-        c.execute(
-            """
-            DELETE FROM alt_links
-            WHERE guild_id = ?
-            AND discord_id = ?
-            """,
-            (
-                interaction.guild_id,
-                user.id
-            )
-        )
-
-        for alt_rsn in alt_rsns:
-            c.execute(
-                """
-                INSERT INTO alt_links (
-                    guild_id,
-                    discord_id,
-                    rsn,
-                    wom_id
-                )
-                VALUES (?, ?, ?, NULL)
-                """,
-                (
-                    interaction.guild_id,
-                    user.id,
-                    alt_rsn
-                )
-            )
-
-        conn.commit()
-
-        # Staff-authorized manual linking sets the nickname immediately.
-        # Subsequent WOM-driven automatic edits still require a stable
-        # 24-hour candidate; they are not part of this manual action.
+        conn.close()
         await interaction.response.defer(ephemeral=True)
+        clan_member = not has_non_clan_role(user) and (
+            has_novus_member_role(user) or any(
+                getattr(role,"name","").strip().casefold()=="trial member" for role in user.roles
+            ))
+        ids = {}
+        if clan_member:
+            try:
+                roster = await self.fetch_autolink_roster(interaction.guild_id)
+                if not has_verifiable_wom_roster(roster, config[0]):
+                    raise ValueError("Incomplete WOM roster.")
+                by_name = {}
+                for entry in roster["memberships"]:
+                    player=entry["player"]
+                    by_name.setdefault(sanitize_rsn(player["username"]).casefold(),[]).append(player["id"])
+                for name in unique_accounts:
+                    matches=by_name.get(name.casefold(),[])
+                    if len(matches)!=1:
+                        raise ValueError(f"RSN `{name}` is not uniquely present in the Novus WOM roster.")
+                    ids[name.casefold()]=matches[0]
+                if len(set(ids.values()))!=len(unique_accounts):
+                    raise ValueError("The submitted names resolve to the same WOM account.")
+            except ValueError as exc:
+                await notice(interaction, True, f"{exc} No links or nickname were changed.", ephemeral=True)
+                return
+            except Exception:
+                logger.exception("Manual link WOM verification failed")
+                await notice(interaction, True, "WOM verification unavailable. No links or nickname were changed.", ephemeral=True)
+                return
+
+        # Serialize with Auto-Link and check both name and stable-ID ownership
+        # before replacing any of the member's account slots.
+        lock=self._autolink_locks.setdefault(interaction.guild_id,asyncio.Lock())
+        async with lock:
+            with sqlite3.connect("wom_multi.db") as conn:
+                c=conn.cursor()
+                c.execute("BEGIN IMMEDIATE")
+                current=c.execute("SELECT group_id FROM guild_configs WHERE guild_id=?",(interaction.guild_id,)).fetchone()
+                if current!=config:
+                    conn.rollback()
+                    await notice(interaction,True,"WOM configuration changed; retry. No links were changed.",ephemeral=True)
+                    return
+                claims=c.execute(
+                    "SELECT discord_id,rsn,wom_id FROM links WHERE guild_id=? "
+                    "UNION ALL SELECT discord_id,rsn,wom_id FROM alt_links WHERE guild_id=?",
+                    (interaction.guild_id,interaction.guild_id),
+                ).fetchall()
+                selected_names={name.casefold() for name in unique_accounts}
+                if not clan_member:
+                    for owner,name,pid in claims:
+                        if owner==user.id and pid is not None and sanitize_rsn(name or "").casefold() in selected_names:
+                            ids[sanitize_rsn(name or "").casefold()]=pid
+                selected_ids=set(ids.values())
+                if any(owner!=user.id and (
+                        sanitize_rsn(name or "").casefold() in selected_names or
+                        (pid is not None and pid in selected_ids)) for owner,name,pid in claims):
+                    conn.rollback()
+                    await notice(interaction, True,"An entered account is already linked to another Discord member. No links or nickname were changed.",ephemeral=True)
+                    return
+                c.execute(
+                    "INSERT INTO links (guild_id,discord_id,rsn,wom_id) VALUES (?,?,?,?) "
+                    "ON CONFLICT(guild_id,discord_id) DO UPDATE SET rsn=excluded.rsn,wom_id=excluded.wom_id",
+                    (interaction.guild_id,user.id,primary_rsn,ids.get(primary_rsn.casefold())),
+                )
+                c.execute("DELETE FROM alt_links WHERE guild_id=? AND discord_id=?",(interaction.guild_id,user.id))
+                c.executemany("INSERT INTO alt_links (guild_id,discord_id,rsn,wom_id) VALUES (?,?,?,?)",
+                    [(interaction.guild_id,user.id,name,ids.get(name.casefold())) for name in alt_rsns])
+
+        # Staff-entered exact accounts update the display immediately.
         nickname_status = f"**Discord nickname:** `{desired_nickname}`"
         nickname_applied = user.nick == desired_nickname
         if not nickname_applied:
@@ -992,12 +1009,11 @@ class ConfigCog(commands.Cog):
 
         if nickname_applied:
             # Clear any stale automatic candidate after a successful staff edit.
-            nickname_change_confirmed(
-                c, interaction.guild_id, user.id,
-                desired_nickname, desired_nickname,
-            )
-            conn.commit()
-        conn.close()
+            with sqlite3.connect("wom_multi.db") as conn:
+                nickname_change_confirmed(
+                    conn.cursor(), interaction.guild_id, user.id,
+                    desired_nickname, desired_nickname,
+                )
 
         alt_text = (
             "\n".join(f"- `{alt}`" for alt in alt_rsns)
@@ -1008,8 +1024,8 @@ class ConfigCog(commands.Cog):
                 "Saved as a non-clan link. Clan Friend is excluded "
                 "from clan rank sync and tenure reports."
             )
-        elif has_novus_member_role(user):
-            link_status = ""
+        elif clan_member:
+            link_status = "WOM accounts verified and linked."
         else:
             link_status = (
                 "Account link saved. Linking does not grant clan membership or a tenure role."
@@ -2414,61 +2430,17 @@ class ConfigCog(commands.Cog):
 
     @app_commands.command(
         name="autolink",
-        description="Automatically link Discord members to Novus WOM accounts."
+        description="Link WOM accounts and synchronize Novus nicknames, tenure and roles."
     )
-    async def autolink(
-        self,
-        interaction: discord.Interaction
-    ):
-        if not has_novus_command_permission(
-            interaction.user
-        ):
-            await notice(interaction, False, 
-                "You must be a Founder, Council member, Moderator, or Trial Moderator "
-                "to use this command.",
-                ephemeral=True
-            )
+    async def autolink(self, interaction: discord.Interaction):
+        if not has_novus_command_permission(interaction.user):
+            await notice(interaction, False, "You must be Novus staff to use this command.", ephemeral=True)
             return
-
-        await interaction.response.defer(
-            ephemeral=True,
-            thinking=True
-        )
-
-        guild = interaction.guild
-
-        if guild is None:
-            await notice(interaction, True, 
-                "This command can only be used inside the Novus server.",
-                ephemeral=True
-            )
+        sync=self.bot.get_cog("TasksCog")
+        if sync is None:
+            await notice(interaction, False, "Novus synchronization is temporarily unavailable.", ephemeral=True)
             return
-
-        try:
-            data = await self.fetch_autolink_roster(guild.id)
-        except ValueError as exc:
-            await notice(interaction, True, str(exc), ephemeral=True)
-            return
-        except Exception:
-            logger.exception("/autolink WOM request failed")
-            await notice(interaction, True, "Could not retrieve the Novus WOM group.", ephemeral=True)
-            return
-
-        if not guild.chunked:
-            await guild.chunk()
-        result = await self.run_autolink_for_guild(
-            guild,
-            data
-        )
-
-        await notice(interaction, True, 
-            self.format_autolink_result(
-                result
-            ),
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-            wait=bool(result.get("unmatched_members")),
-        )
+        await sync.run_full_sync(interaction)
 
     # ========================================================
     # STAFF AUDIT
