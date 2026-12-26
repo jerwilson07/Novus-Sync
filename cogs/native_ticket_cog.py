@@ -571,7 +571,7 @@ class StandardInfoView(discord.ui.View):
                 f"\n\nUse `/diary` to view your qualifying times and eligibility.\n\n[Open a PvM Diary Application]({target}) once eligible for a tier.")
             filename="pvm-diary.png"
         if kind in ("requirements","trials") and guide_channel(guild) is not None:
-            embed.description+="\n\n"+TRIAL_CP_TEXT+" See **Ranking System** in this menu."
+            embed.description+="\n\n**From the January 1 CP launch:** "+TRIAL_CP_TEXT+" See **Ranking System** in this menu."
         # Acknowledge the component by replacing its view with an unselected
         # menu. Keep the information private in a followup, not on the panel.
         await interaction.response.edit_message(view=StandardInfoView(self.cog),

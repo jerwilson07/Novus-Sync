@@ -69,7 +69,7 @@ def build_embed(name, guild=None):
             f"- **{title}:** {duration}. {action}"
             for title, duration, action in PATHWAYS)
         e.description += "\n\n-# Use `!trial` for additional information."
-        if guide:e.description+="\n\n"+TRIAL_CP_TEXT
+        if guide:e.description+="\n\n**From the January 1 CP launch:** "+TRIAL_CP_TEXT
         return e
     if name == "trial":
         sections = []
@@ -79,10 +79,10 @@ def build_embed(name, guild=None):
         return discord.Embed(color=COLOR, description=
             "## NOVUS | Trial Membership Pathways\n"
             "Applicants may satisfy entry requirements by completing **one** of the following pathways:\n\n"
-            + "\n\n".join(sections)+(("\n\n"+TRIAL_CP_TEXT) if guide else ""))
+            + "\n\n".join(sections)+(("\n\n**From the January 1 CP launch:** "+TRIAL_CP_TEXT) if guide else ""))
     if name == "ranks":
         if guide:
-            return discord.Embed(color=COLOR,description=f"## NOVUS | Ranking System\n\nUse **/rank** for personal progression and achievement submissions. Read the full guide in <#{guide.id}> or select **Ranking System** in The Standard menu.")
+            return discord.Embed(color=COLOR,description=f"## NOVUS | Ranking System\n\nFrom the January 1 launch, use **/rank** for personal progression and achievement submissions. Select **Ranking System** in The Standard menu, or open the pinned reference in <#{guide.id}>.")
         sections = []
         for title, entries in RANK_SECTIONS:
             sections.append("### " + title + "\n" + "\n\n".join(
