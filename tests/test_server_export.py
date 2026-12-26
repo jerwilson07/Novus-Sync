@@ -138,3 +138,32 @@ class ChannelCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         channel=object()
         guild=SimpleNamespace(fetch_channels=AsyncMock(return_value=[channel]))
         self.assertEqual(await fetch_export_channels(guild),([channel],{}))
+
+
+class RecoveryInventoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_export_reuses_complete_member_fetch_and_holds_missing_role_catalogue(self):
+        from unittest.mock import AsyncMock, patch
+        from rank_recovery_snapshot import TRACKED, verify_snapshot
+        from cogs import server_export_cog as export
+        roles=[SimpleNamespace(id=rid,name=name,position=i,managed=False) for i,(name,rid) in enumerate(TRACKED.items())]
+        roles.append(SimpleNamespace(id=export.EVENTS_ROLE_ID,name="Events",position=50,managed=False))
+        by_id={r.id:r for r in roles}
+        member=SimpleNamespace(id=1,display_name="Fixture",nick="Fixture",bot=False,
+                               roles=[by_id[TRACKED["member"]],by_id[TRACKED["ascendant"]]])
+        former=SimpleNamespace(id=2,display_name="Former",nick=None,bot=False,
+                               roles=[by_id[TRACKED["paladin"]]])
+        async def fetch_members(*,limit):
+            self.assertIsNone(limit)
+            yield member
+            yield former
+        guild=SimpleNamespace(id=export.GUILD_ID,member_count=2,get_role=by_id.get,
+                              fetch_members=fetch_members,fetch_roles=AsyncMock(return_value=roles))
+        with patch("cogs.server_export_cog.read_link_snapshot",return_value={}):
+            result=await export.add_roster_inventory({},guild,"unused")
+            self.assertEqual(verify_snapshot(result["rank_recovery_snapshot"])["tracked_members"],2)
+            self.assertEqual(len(result["member_roster"]["members"]),1)
+            guild.fetch_roles.assert_awaited_once()
+            guild.fetch_roles.return_value=[r for r in roles if r.id!=TRACKED["ascendant"]]
+            result=await export.add_roster_inventory({},guild,"unused")
+            self.assertIsNone(result["rank_recovery_snapshot"])
+            self.assertEqual(len(result["member_roster"]["members"]),1)

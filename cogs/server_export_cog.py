@@ -170,6 +170,18 @@ async def add_roster_inventory(data, guild, db_path):
     data["schema_version"] = 4
     data["scope"] = ("Council-only configuration and eligible Member/Trial Member roster, "
                      "including assigned roles and Sync-linked RSNs. No messages, threads or topics.")
+    # Reuse the same complete member enumeration; fetch authoritative role
+    # catalogue once. A failed recovery inventory never implies zero holdings.
+    from rank_recovery_snapshot import build_snapshot, verify_snapshot
+    try:
+        roles = await guild.fetch_roles()
+        if guild.member_count != len(members):
+            raise ValueError("Roster changed while capturing roles")
+        snapshot = build_snapshot(guild.id, guild.member_count, members, roles)
+        verify_snapshot(snapshot)
+        data["rank_recovery_snapshot"] = snapshot
+    except (discord.HTTPException, ValueError):
+        data["rank_recovery_snapshot"] = None
     return data
 
 
@@ -319,6 +331,8 @@ class ServerExportCog(commands.Cog):
             f"Events role: {coverage['with_events']}/{coverage['total']} Members and Trials\n"
             "Council only. Includes member roles, linked RSNs and explicit permission overrides; keep private."
         )
+        if data.get("rank_recovery_snapshot") is None:
+            summary += "\nRank recovery snapshot unavailable; retry before a rank migration."
         omitted = data["channel_inventory"]["unsupported_count"]
         if omitted:
             summary += f"\n{omitted} unsupported channel(s) omitted; member roster unaffected."
