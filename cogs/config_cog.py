@@ -3098,8 +3098,8 @@ class ConfigCog(commands.Cog):
             "**/syncuser @member**\n"
             "Sync one linked member using tenure-based promotion rules and WOM staff data.\n\n"
 
-            "**/syncall**\n"
-            "Sync all linked members. Tenure can promote automatically but never demotes.\n\n"
+            "**/autolink**\n"
+            "Reconcile WOM account links, Discord nicknames, verified tenure and roles in one pass.\n\n"
 
             "**/accounts @member**\n"
             "Show a member's primary RSN, alts, WOM IDs, and current WOM rank.\n\n"
@@ -3118,16 +3118,12 @@ class ConfigCog(commands.Cog):
             "Show current WOM clan accounts that are not "
             "associated with a Discord user.\n\n"
 
-            "**/autolink**\n"
-            "Automatically link exact Discord/WOM name matches. "
-            "Supports `Main | Alt` and `Main / Alt`.\n\n"
+
 
             "**/linkuser @member RSN**\n"
-            "Manually link a Discord user, including users with only Verified. "
-            "Put the primary RSN first, "
-            "then optional alts separated by `|` or `/`. "
-            "Primary and alt tenure are separate; the highest independently earned "
-            "linked-account tenure can set the Discord tenure role.\n\n"
+            "Staff-set primary RSN and optional alts (separate with `|` or `/`). "
+            "Clan accounts must be verified in WOM; duplicate ownership is blocked. "
+            "Non-clan access links do not grant clan membership.\n\n"
 
             "**/unlinkuser @member**\n"
             "Remove the member's primary and alt account links.\n\n"
