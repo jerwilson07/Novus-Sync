@@ -4719,12 +4719,9 @@ class TasksCog(commands.Cog):
                 row[0]
             )
 
-            if not isinstance(
-                group_data,
-                dict
-            ):
-                await notice(interaction, True, 
-                    "Could not retrieve the Novus WOM group.",
+            if api_status != 200 or not has_verifiable_wom_roster(group_data, row[0]):
+                await notice(interaction, True,
+                    "Could not verify a complete Novus WOM roster. Please retry /audit.",
                     ephemeral=True
                 )
                 return
@@ -5085,20 +5082,7 @@ class TasksCog(commands.Cog):
         finally:
             conn.close()
 
-    # ========================================================
-    # /SYNCALL
-    # ========================================================
-
-    @app_commands.command(
-        name="syncall",
-        description="Compatibility alias for /autolink (full Novus sync)."
-    )
-    async def syncall(
-        self,
-        interaction: discord.Interaction
-    ):
-        await self.run_full_sync(interaction)
-
+    # Shared reconciliation for /autolink.
     async def run_full_sync(self, interaction):
         if not has_novus_command_permission(
             interaction.user
@@ -6191,7 +6175,7 @@ class TasksCog(commands.Cog):
                     pass
             return
 
-        # Noon workflow mirrors /autolink first, then /syncall-style syncing.
+        # Noon workflow links accounts first, then reconciles membership.
         autolink_result = None
         config_cog = self.bot.get_cog(
             "ConfigCog"
@@ -6532,7 +6516,7 @@ class TasksCog(commands.Cog):
                     )
 
             # Nicknames are already reconciled in sync_one_member, including
-            # /syncall, with a rename-safe grace period. Do not re-enforce
+            # /autolink, with a rename-safe grace period. Do not re-enforce
             # against raw WOM roster results here or bypass that safeguard.
 
         conn.commit()

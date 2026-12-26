@@ -1376,7 +1376,6 @@ class WOMBot(
         # /linkuser is a staff-only manual account-linking command.
         allowed_commands = {
             "audit",
-            "syncall",
             "autolink",
             "linkuser",
             "vouch",

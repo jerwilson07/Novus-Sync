@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import discord
 
-from cogs.verify_cog import VerifyCog, welcome_panel_embeds, welcome_panel_matches, WELCOME_BANNER_URL
+from cogs.verify_cog import VerifyCog, VerifyModal, VerifyView, NOVUS_GUILD_ID, welcome_panel_embeds, welcome_panel_matches, WELCOME_BANNER_URL
 from novus_brand_palette import CHAMPAGNE
 
 
@@ -68,3 +68,22 @@ class WelcomePanelTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await cog.migrate_welcome_panel(NS(fetch_message=AsyncMock(return_value=foreign)), foreign)
         foreign.edit.assert_not_called()
+
+
+class VerificationEntryPointTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slash_and_green_button_share_verification(self):
+        cog = NS(verify_rsn=AsyncMock())
+        interaction = NS(guild_id=NOVUS_GUILD_ID, response=NS(send_modal=AsyncMock()))
+        await VerifyCog.rsn.callback(cog, interaction, "Fixture")
+        cog.verify_rsn.assert_awaited_once_with(interaction, "Fixture")
+        cog.verify_rsn.reset_mock()
+        view = VerifyView(cog)
+        button = view.children[0]
+        self.assertEqual(button.custom_id, "novus:verify:rsn:v1")
+        self.assertEqual(button.style, discord.ButtonStyle.success)
+        await button.callback(interaction)
+        modal = interaction.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, VerifyModal)
+        self.assertIs(modal.cog, cog)
+        await VerifyModal.on_submit(NS(cog=modal.cog, username=NS(value="Fixture")), interaction)
+        cog.verify_rsn.assert_awaited_once_with(interaction, "Fixture")

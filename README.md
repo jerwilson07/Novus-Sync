@@ -67,9 +67,11 @@ python3 main.py
 Core Novus staff commands include:
 
 * `/audit`: Review current Novus WOM accounts and eligible linked Discord members.
-* `/syncall`: Temporary compatibility alias for `/autolink`.
 * `/autolink`: Reconcile verified WOM links, Discord nicknames, tenure and roles in one pass.
-* `/trials`: Review current in-game Trial Members and trial deadlines.
+* `/linkuser`: Staff-only verified individual account linking.
+* `/rsn` or the green Verify Your RSN button: Member self-service verification and nickname synchronization.
+
+The scheduled daily audit and automatic synchronization remain active without a slash command.
 
 Historical tenure runs automatically, without a staff command. Every confirmed genuine departure starts a new tenure stint on the latest verified in-game rejoin, independent of CP grace; verified founder account ownership and confirmed name changes preserve continuity. Retrospective tenure-only corrections use explicit evidence, and the departure guard records verified member-wide absences for future returns. Legacy historical calculations still require evidence and are not a substitute for verification. The first-rejoin 48-hour Clan Points grace is independent of tenure and is evaluated separately. Only confirmed stable WOM identity, departure and fresh in-game join evidence qualify; name changes or roster omissions alone do not count. Earlier departures retain the prior rule and confirmed reset history. The bot
 periodically imports WOM group join and leave activity in small, API-friendly
