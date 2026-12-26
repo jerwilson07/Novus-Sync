@@ -5,3 +5,4 @@ prompt-toolkit
 python-dotenv
 matplotlib>=3.8,<4
 Pillow>=10,<13
+cryptography>=44,<51

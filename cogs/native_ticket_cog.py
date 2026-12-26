@@ -767,6 +767,13 @@ class NativeTicketCog(commands.Cog):
                     attach_rejoin_export(self.bot,app,os.environ)
                 except Exception:
                     logger.warning("CP rejoin evidence export withheld")
+            if os.environ.get("NOVUS_RECOVERY_EXCHANGE_ENABLED")=="true":
+                try:
+                    from contributions_recovery_exchange import attach_sync
+                    attach_sync(self.bot,app,os.environ)
+                    logger.info("NOVUS reciprocal recovery exchange attached; encrypted scoped transfer only")
+                except Exception as exc:
+                    logger.warning("NOVUS reciprocal recovery attachment withheld reason=%s",type(exc).__name__)
             runner=web.AppRunner(app,access_log=None)
             await runner.setup()
             try:
