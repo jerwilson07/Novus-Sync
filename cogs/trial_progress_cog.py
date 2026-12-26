@@ -38,6 +38,14 @@ TRIAL_RESOURCE_PANEL="## ✦ Novus | Trial Member Resources\n\n**Membership & El
 VOUCH_GUIDE_MESSAGE_ID=1574465292791320678
 OLD_VOUCH_GUIDE="## ✦ Raid Trial Vouches\n\nFor applicants on the **Raid Trial** pathway (see `!trial`):\n\n• Earn **3 unique vouches** from Novus members you've raided with within **2 weeks**.\n• Have each member use `/vouch` and select your Discord name.\n• At **3/3 vouches**, staff is automatically notified to review your trial.\n\n-# Vouches do not guarantee full membership approval."
 VOUCH_GUIDE="## ✦ Raid Trial Vouches\n\nFor applicants on the **Raid Trial** pathway (see `!trial`):\n\n• Earn **3 unique vouches** from full Novus members or staff you've raided with during your **2-week trial**.\n• Ask each person to use `/vouch` and select your Discord name.\n• Track your vouches in the pinned trial progress report.\n• At **3/3 vouches**, staff is automatically notified for review.\n\n-# Vouches do not guarantee full membership approval."
+from ranking_guide import guide_channel,TRIAL_CP_TEXT
+LAUNCH_TRIAL_RESOURCE_PANEL=TRIAL_RESOURCE_PANEL.replace(
+    "Keep Wise Old Man updated and enable RuneProfile. Open Combat Achievements and Collection Log in-game to sync your progress.",
+    "Keep Wise Old Man updated. RuneProfile can automatically detect achievements; otherwise use `/rank` to submit proof."
+).replace("**Ready for Full Membership?**","**Clan Points**\n"+TRIAL_CP_TEXT+"\nUse `/rank` to see CP and progression. Select Ranking System in The Standard for the full guide.\n\n**Ready for Full Membership?**")
+LAUNCH_VOUCH_GUIDE=VOUCH_GUIDE.replace("-# Vouches do not guarantee full membership approval.",
+    "**Full membership:** "+TRIAL_CP_TEXT+" Use `/rank` for progress.")
+
 IMMEDIATE_REFRESH_KEY="2026-12-18-trial-report-known-unmet-v7"
 RPP_SYNC_NOTE="-# ? CAs: Enable `RuneProfile` and open Combat Achievements and Collection Log in-game to sync."
 
@@ -313,14 +321,18 @@ async def refresh_trial_resource_panel(hub,bot_id):
     """Edit only the exact known resource panel, and only when authored by Novus."""
     if hub.id!=HUB or hub.guild.id!=GUILD:
         raise ValueError("Unexpected trial resource channel")
+    desired=LAUNCH_TRIAL_RESOURCE_PANEL if guide_channel(hub.guild) else TRIAL_RESOURCE_PANEL
     old=normalized_resource_text(OLD_TRIAL_RESOURCE_PANEL)
-    current=normalized_resource_text(TRIAL_RESOURCE_PANEL)
+    previous=normalized_resource_text(TRIAL_RESOURCE_PANEL)
+    launched=normalized_resource_text(LAUNCH_TRIAL_RESOURCE_PANEL)
+    current=normalized_resource_text(desired)
+    recognized=(old,previous,launched)
     # Pinned resources may be older than the bounded history window. Check both
     # sources and deduplicate by message ID, never by title or approximate text.
     candidates={}
     pinned_title_ids=[]
     async for m in hub.pins(limit=None):
-        if normalized_resource_text(m.content) in (old,current):
+        if normalized_resource_text(m.content) in recognized:
             candidates[m.id]=m
         elif m.content.splitlines()[:1]==["## ✦ Novus | Trial Member Resources"]:
             pinned_title_ids.append(m.id)
@@ -335,7 +347,7 @@ async def refresh_trial_resource_panel(hub,bot_id):
                 if owned and plain:
                     logger.info("Trial resource drift audit bot-owned resource copy=%r",m.content)
     async for m in hub.history(limit=300):
-        if normalized_resource_text(m.content) in (old,current):
+        if normalized_resource_text(m.content) in recognized:
             candidates[m.id]=m
     if len(candidates)!=1:
         logger.info("Trial resource panel not changed: %s exact matches; other pinned title IDs=%s",
@@ -345,7 +357,7 @@ async def refresh_trial_resource_panel(hub,bot_id):
         logger.info("Trial resource panel not changed: additional pinned title IDs=%s",pinned_title_ids)
         return "ambiguous"
     message=next(iter(candidates.values()))
-    if normalized_resource_text(message.content)==current:
+    if normalized_resource_text(message.content) in (current,launched):
         logger.info("Trial resource panel already current message=%s",message.id)
         return "current"
     if message.author.id!=bot_id or message.webhook_id or message.attachments or message.embeds or message.components:
@@ -353,14 +365,14 @@ async def refresh_trial_resource_panel(hub,bot_id):
         return "manual"
     # Re-fetch to avoid overwriting a concurrent staff change.
     live=await hub.fetch_message(message.id)
-    if (live.author.id!=bot_id or live.webhook_id or normalized_resource_text(live.content)!=old
+    if (live.author.id!=bot_id or live.webhook_id or normalized_resource_text(live.content) not in (old,previous)
             or live.attachments or live.embeds or live.components):
         logger.info("Trial resource panel changed before edit message=%s",message.id)
         return "changed"
     was_pinned=live.pinned
-    await live.edit(content=TRIAL_RESOURCE_PANEL,allowed_mentions=discord.AllowedMentions.none())
+    await live.edit(content=desired,allowed_mentions=discord.AllowedMentions.none())
     confirmed=await hub.fetch_message(live.id)
-    if (confirmed.id!=live.id or confirmed.author.id!=bot_id or confirmed.content!=TRIAL_RESOURCE_PANEL
+    if (confirmed.id!=live.id or confirmed.author.id!=bot_id or confirmed.content!=desired
             or confirmed.pinned!=was_pinned or confirmed.attachments or confirmed.components):
         raise RuntimeError("Trial resource panel readback failed")
     logger.info("Trial resource panel updated and verified message=%s",confirmed.id)
@@ -371,14 +383,15 @@ async def rotate_trial_resources(hub, bot_id, now):
     """Only the distinct static resource panel; never the linked vouch guide or report."""
     if hub.id!=HUB or hub.guild.id!=GUILD:
         raise ValueError("Unexpected trial resource channel")
+    desired=LAUNCH_TRIAL_RESOURCE_PANEL if guide_channel(hub.guild) else TRIAL_RESOURCE_PANEL
     async def candidates():
         return [m async for m in hub.pins(limit=None)
                 if m.content.splitlines()[:1]==["## ✦ Novus | Trial Member Resources"]]
     def matches(message):
-        return (message.author.id==bot_id and message.content==TRIAL_RESOURCE_PANEL
+        return (message.author.id==bot_id and message.content==desired
                 and not message.embeds and not message.components)
     async def send():
-        return await hub.send(TRIAL_RESOURCE_PANEL,allowed_mentions=discord.AllowedMentions.none(),
+        return await hub.send(desired,allowed_mentions=discord.AllowedMentions.none(),
                               silent=True,suppress_embeds=True)
     return await rotate_edited_static_panel("wom_multi.db","trial-member-resources",hub,
                                             candidates=candidates,matches=matches,send=send,now=now)
@@ -397,16 +410,17 @@ async def refresh_raid_trial_guide(hub,bot_id):
             or message.webhook_id or message.attachments or message.embeds or message.components):
         logger.info("Raid trial guide requires manual edit message=%s",message.id)
         return "manual"
-    if message.content==VOUCH_GUIDE:
+    desired=LAUNCH_VOUCH_GUIDE if guide_channel(hub.guild) else VOUCH_GUIDE
+    if message.content in (desired,LAUNCH_VOUCH_GUIDE):
         logger.info("Raid trial guide already current message=%s",message.id)
         return "current"
-    if normalized_resource_text(message.content)!=normalized_resource_text(OLD_VOUCH_GUIDE):
+    if normalized_resource_text(message.content) not in (normalized_resource_text(OLD_VOUCH_GUIDE),normalized_resource_text(VOUCH_GUIDE)):
         logger.info("Raid trial guide content differs from supplied copy message=%s",message.id)
         return "changed"
-    await message.edit(content=VOUCH_GUIDE,allowed_mentions=discord.AllowedMentions.none())
+    await message.edit(content=desired,allowed_mentions=discord.AllowedMentions.none())
     confirmed=await hub.fetch_message(VOUCH_GUIDE_MESSAGE_ID)
     if (confirmed.id!=VOUCH_GUIDE_MESSAGE_ID or not confirmed.pinned or confirmed.author.id!=bot_id
-            or confirmed.content!=VOUCH_GUIDE or confirmed.webhook_id
+            or confirmed.content!=desired or confirmed.webhook_id
             or confirmed.attachments or confirmed.embeds or confirmed.components):
         raise RuntimeError("Raid trial guide readback failed")
     logger.info("Raid trial guide updated and verified message=%s",confirmed.id)
@@ -830,10 +844,11 @@ class TrialProgressCog(commands.Cog):
             perms=hub.permissions_for(guild.me)
             if not (perms.send_messages and perms.read_message_history):
                 return
-            if not getattr(self,"_resource_panel_checked",False):
+            guide_live=guide_channel(guild) is not None
+            if getattr(self,"_resource_panel_checked",None)!=guide_live:
                 try:
                     await refresh_trial_resource_panel(hub,self.bot.user.id)
-                    self._resource_panel_checked=True
+                    self._resource_panel_checked=guide_live
                 except (discord.HTTPException,RuntimeError):
                     # Resource-panel maintenance must not interrupt the scheduled report.
                     logger.exception("Trial resource panel refresh pending")
@@ -844,10 +859,10 @@ class TrialProgressCog(commands.Cog):
                         logger.info("Trial resource static panel daily rotation result=%s",result)
                 except Exception:
                     logger.exception("Trial resource static panel rotation withheld; report unaffected")
-            if not getattr(self,"_raid_trial_guide_checked",False):
+            if getattr(self,"_raid_trial_guide_checked",None)!=guide_live:
                 try:
                     await refresh_raid_trial_guide(hub,self.bot.user.id)
-                    self._raid_trial_guide_checked=True
+                    self._raid_trial_guide_checked=guide_live
                 except (discord.HTTPException,RuntimeError):
                     logger.exception("Raid trial guide refresh pending")
             def owned_report(msg):

@@ -79,7 +79,7 @@ def progress_text(data,*,include_lifetime=True):
     status="CP requirement met" if points>=required else f"{required-points:,} CP remaining"
     balance=f"\nLifetime CP: **{lifetime:,}**" if include_lifetime else ""
     return (f"{bar} **{points:,}/{required:,} CP**"+balance+
-            f"\n-# {status} • Retroactive credit does not count toward graduation.")
+            f"\n-# {status} • Cosmetic and retroactive CP do not count toward graduation. Use `/rank` for details.")
 
 def notice_content_key(embed):
     """Ignore server-populated CDN/proxy attributes when comparing owned cards."""
@@ -116,3 +116,25 @@ async def add_trial_cp_notice(embed,bot,guild,member,episode_id,*,include_lifeti
     else:
         embed.add_field(name="Clan Points",value=value,inline=False)
     return "unverified" if data is None else "met" if data["trial_points"]>=data["required_trial_points"] else "remaining"
+
+
+def require_graduation_projection(expected, *, discord_id, episode_id, pathway,
+                                  deadline, projection, now):
+    """Bind the reviewed pathway to the same current episode and deadline.
+
+    The authenticated provider is still required; the UI flag or an earlier
+    display result cannot authorize membership. A changed extension requires
+    a fresh staff review even if the CP threshold was previously met.
+    """
+    import datetime as dt
+    if (not isinstance(expected,dict) or set(expected)!={"episode_id","pathway","deadline"}
+            or not positive(episode_id) or expected["episode_id"]!=episode_id
+            or pathway not in ("kc","rpp","raidtrial") or expected["pathway"]!=pathway
+            or not isinstance(deadline,dt.datetime) or deadline.utcoffset() is None
+            or expected["deadline"]!=deadline):
+        raise ValueError("Trial episode, pathway or deadline changed. Refresh the application review.")
+    if (not valid_projection(projection,discord_id=discord_id,episode_id=episode_id,now=now)
+            or projection["deadline"]!=int(deadline.timestamp())):
+        raise ValueError("Current trial CP verification unavailable. Refresh and retry.")
+    if projection["trial_points"]<projection["required_trial_points"]:
+        raise ValueError("Trial member has not earned 300 eligible CP.")

@@ -75,3 +75,80 @@ class TrialCPNoticeTests(unittest.IsolatedAsyncioTestCase):
         raw["thumbnail"]["proxy_url"]="https://example.com/proxy.png"
         raw["thumbnail"]["width"]=512
         self.assertEqual(notice_content_key(card),notice_content_key(discord.Embed.from_dict(raw)))
+
+
+    def test_graduation_requires_current_extension_and_exact_episode(self):
+        from datetime import datetime,timezone
+        from trial_cp_notice import require_graduation_projection
+        deadline=datetime.fromtimestamp(2000,timezone.utc)
+        reviewed={"episode_id":7,"pathway":"raidtrial","deadline":deadline}
+        enough=dict(self.data,trial_points=300)
+        context=dict(discord_id=20,episode_id=7,pathway="raidtrial",deadline=deadline,
+                     projection=enough,now=1000)
+        require_graduation_projection(reviewed,**context)
+        for change in ({"episode_id":8},{"pathway":"rpp"},{"deadline":datetime.fromtimestamp(3000,timezone.utc)},
+                       {"projection":dict(enough,deadline=3000)},{"projection":dict(enough,trial_points=299)},
+                       {"projection":dict(enough,observed_at=800)},{"now":2000}):
+            with self.assertRaises(ValueError):
+                require_graduation_projection(reviewed,**dict(context,**change))
+        extended=datetime.fromtimestamp(3000,timezone.utc)
+        require_graduation_projection(dict(reviewed,deadline=extended),
+            **dict(context,deadline=extended,projection=dict(enough,deadline=3000)))
+
+
+class TrialMembershipTransitionTests(unittest.IsolatedAsyncioTestCase):
+    async def exercise(self,*,stale_deadline=False,shortfall=False,success=False):
+        import asyncio
+        from datetime import datetime,timezone,timedelta
+        from unittest.mock import MagicMock,Mock
+        from cogs.verify_cog import VerifyCog,NOVUS_COMMAND_ROLE_IDS,CLAN_FRIEND_ROLE_ID
+        now=datetime.now(timezone.utc).replace(microsecond=0)
+        deadline=now+timedelta(days=3)
+        roles={rid:Obj(id=rid) for rid in set(ROLE_IDS.values())|{CLAN_FRIEND_ROLE_ID}}
+        member=Obj(id=20,bot=False,roles=[roles[ROLE_IDS[k]] for k in ("verified","trial member","squire")],
+                   edit=AsyncMock(),add_roles=AsyncMock(),remove_roles=AsyncMock())
+        confirmed=Obj(id=20,bot=False,roles=[roles[ROLE_IDS[k]] for k in ("verified","member","duellist")])
+        guild=Obj(id=GUILD_ID,get_role=roles.get,
+                  fetch_member=AsyncMock(side_effect=[member,member,confirmed,confirmed]))
+        actor=Obj(id=99,roles=[Obj(id=next(iter(NOVUS_COMMAND_ROLE_IDS)))])
+        tc=Obj(trial_timing=AsyncMock(return_value=("raidtrial",now-timedelta(days=1),deadline)))
+        cog=Obj(lock=lambda _:asyncio.Lock(),bot=Obj(get_cog=lambda _:tc),log_approval=AsyncMock(return_value=True))
+        projection=dict(guild_id=GUILD_ID,discord_id=20,episode_id=7,
+            observed_at=int(now.timestamp()),membership_observed_at=int(now.timestamp()),
+            deadline=int(deadline.timestamp()),trial_points=299 if shortfall else 300,
+            lifetime_points=600,required_trial_points=300)
+        reviewed={"episode_id":7,"pathway":"raidtrial",
+                  "deadline":deadline-timedelta(days=1) if stale_deadline else deadline}
+        intent=Mock()
+        connection=MagicMock()
+        connection.__enter__.return_value.execute.return_value.fetchall.return_value=[(7,)]
+        with patch.dict("os.environ",{"CP_MEMBERSHIP_APPROVAL_ENABLED":"true"}), \
+             patch("cogs.verify_cog.sqlite3.connect",return_value=connection), \
+             patch("cogs.trial_kc_eligibility_cog.episode",return_value={"episode_id":7}), \
+             patch("trial_cp_projection_client.projection_provider",return_value=AsyncMock(return_value=projection)):
+            if success:
+                result=await VerifyCog.approve_member(cog,guild,actor,member,pathway="Raid Trial",
+                    pathway_verified=True,authorize_transition=intent,trial_evidence=reviewed)
+                self.assertEqual(result[0],confirmed)
+                intent.assert_called_once()
+                self.assertEqual(intent.call_args.args[0],7)
+                member.edit.assert_awaited_once()
+                target={r.id for r in member.edit.call_args.kwargs["roles"]}
+                self.assertEqual(target,{ROLE_IDS[key] for key in ("verified","member","duellist")})
+            else:
+                with self.assertRaises(ValueError):
+                    await VerifyCog.approve_member(cog,guild,actor,member,pathway="Raid Trial",
+                        pathway_verified=True,authorize_transition=intent,trial_evidence=reviewed)
+                intent.assert_not_called()
+                member.edit.assert_not_awaited()
+            member.add_roles.assert_not_awaited()
+            member.remove_roles.assert_not_awaited()
+
+    async def test_review_open_during_extension_cannot_graduate(self):
+        await self.exercise(stale_deadline=True)
+
+    async def test_pathway_complete_below_300_cannot_graduate(self):
+        await self.exercise(shortfall=True)
+
+    async def test_current_trial_graduates_to_duellist_in_one_edit(self):
+        await self.exercise(success=True)

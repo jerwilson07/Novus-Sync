@@ -186,3 +186,26 @@ class StandardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["embed"].to_dict(),community_rules_embed().to_dict())
         self.assertNotIn("file",kwargs)
         self.assertEqual(interaction.response.edit_message.call_args.kwargs["view"].children[0].options[0].value,"rules")
+
+
+    async def test_ranking_selection_reuses_apex_guide_ephemerally(self):
+        from unittest.mock import patch
+        from ranking_guide import TITLES
+        from cogs.native_ticket_cog import panel_channel
+        bot=NS(user=NS(id=42))
+        cog=NS(public_enabled=True,standard_message_id=123,bot=bot)
+        interaction=NS(guild_id=GUILD_ID,channel_id=panel_channel("application"),
+            guild=NS(emojis=[]),message=NS(id=123,author=bot.user),
+            response=NS(edit_message=AsyncMock()),followup=NS(send=AsyncMock()))
+        embeds=[discord.Embed(title=t,description="x"*1100) for t in TITLES]
+        with patch("ranking_guide.guide_channel",return_value=NS(id=55)),patch(
+                "ranking_guide.read_guide",new=AsyncMock(return_value=(NS(id=55),embeds))):
+            await StandardInfoView(cog).show_info(interaction,"ranks")
+        interaction.response.edit_message.assert_awaited_once()
+        sent=[]
+        for call in interaction.followup.send.await_args_list:
+            self.assertTrue(call.kwargs["ephemeral"])
+            self.assertLessEqual(sum(len(e) for e in call.kwargs["embeds"]),6000)
+            sent.extend(e.title for e in call.kwargs["embeds"])
+        self.assertEqual(sent,list(TITLES))
+        self.assertIn(("ranks","Ranking System"),STANDARD_OPTIONS)
