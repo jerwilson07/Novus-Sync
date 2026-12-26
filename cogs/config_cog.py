@@ -1376,13 +1376,13 @@ class ConfigCog(commands.Cog):
             config = conn.execute("SELECT group_id FROM guild_configs WHERE guild_id = ?", (guild_id,)).fetchone()
         if not config or not config[0]:
             raise ValueError("No WOM group is configured.")
-        async with self.bot.http_session.get(
-            f"https://api.wiseoldman.net/v2/groups/{config[0]}",
-            headers=build_wom_headers(), timeout=30,
-        ) as response:
-            if response.status != 200:
-                raise ValueError(f"Wise Old Man returned API error {response.status}.")
-            return await response.json()
+        sync = self.bot.get_cog("TasksCog")
+        if sync is None:
+            raise ValueError("WOM roster verification is temporarily unavailable.")
+        data, status = await sync.get_wom_group(config[0])
+        if not has_verifiable_wom_roster(data, config[0]):
+            raise ValueError(f"WOM roster verification failed (HTTP {status}). No links were changed.")
+        return data
 
     async def run_autolink_for_guild(
         self,
@@ -2209,6 +2209,8 @@ class ConfigCog(commands.Cog):
                     reason = "Candidate WOM account already linked to another Discord user"
                 elif any(len(wom_by_key.get(key, [])) > 1 for key in keys):
                     reason = "Ambiguous WOM name match"
+                elif stored_id is not None and stored_id not in wom_by_id and matches:
+                    reason = "Stored WOM identity differs from current name match"
                 elif matches:
                     reason = "No safe primary match; staff review required"
                 elif stored_rsn:
@@ -2307,7 +2309,8 @@ class ConfigCog(commands.Cog):
                 short_reason = {
                     "Candidate WOM account already linked to another Discord user": "Already linked elsewhere",
                     "Ambiguous WOM name match": "Ambiguous match",
-                    "Stored RSN and Discord names not matched in WOM roster": "Not in WOM roster",
+                    "Stored RSN and Discord names not matched in WOM roster": "Not matched in WOM",
+                    "Stored WOM identity differs from current name match": "WOM identity mismatch",
                     "No stored primary RSN or matching Discord name in WOM": "No RSN on file",
                 }.get(reason, "Needs review")
                 rows.append(f"- {member.mention} · {short_reason}")
@@ -2451,6 +2454,8 @@ class ConfigCog(commands.Cog):
             await notice(interaction, True, "Could not retrieve the Novus WOM group.", ephemeral=True)
             return
 
+        if not guild.chunked:
+            await guild.chunk()
         result = await self.run_autolink_for_guild(
             guild,
             data
