@@ -1,4 +1,4 @@
-"""One authorized, private reminder per member; no CP, role or account writes."""
+"""One authorized, private reminder per member; no NP, role or account writes."""
 import asyncio
 import logging
 import os
@@ -14,7 +14,7 @@ MESSAGE=(
     "You have two options:\n\n"
     "**Automatic tracking:** sync RuneProfile on your verified primary account.\n"
     "**Manual proof:** in Novus, use `/rank` → Submit Achievement to privately submit any of the 16 eligible achievements.\n\n"
-    "RuneProfile is optional. Only your primary account's one-time achievements qualify for retroactive CP. "
+    "RuneProfile is optional. Only your primary account's one-time achievements qualify for retroactive NP. "
     "Eligible drops from registered in-clan alts remain separate. No action is required if you have nothing to claim."
 )
 MISSING=frozenset(("profile_missing","incomplete_provider_evidence"))
