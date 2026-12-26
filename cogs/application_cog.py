@@ -522,7 +522,7 @@ def final_approval(channel_id, message_id):
 
 def record_approval_intent(channel_id, report_id, applicant_id, reviewer_id, pathway, trial_episode_id, rsn,
                           required_roles, forbidden_roles, already_member):
-    """Called only after the fresh identity, role, pathway and CP authorization checks."""
+    """Called only after the fresh identity, role, pathway and NP authorization checks."""
     now=datetime.datetime.now(datetime.timezone.utc).isoformat()
     required=json.dumps(sorted(required_roles))
     forbidden=json.dumps(sorted(forbidden_roles))
@@ -643,7 +643,7 @@ def graduation_welcome(applicant_id,pathway,*,rank="Squire"):
     completed="your Raid Trial" if pathway=="raidtrial" else "your trial membership requirements"
     message=("You've been approved for full Novus membership." if pathway=="manual_trial"
              else f"You've successfully completed {completed} and are now a full Novus member.")
-    # Do not claim Duellist or CP retention before the separate ranking launch
+    # Do not claim Duellist or NP retention before the separate ranking launch
     # transaction has actually verified those outcomes.
     return (f"## Congratulations, <@{applicant_id}>!\n\n"
             f"{message}\n\n"
@@ -1018,7 +1018,7 @@ def report_embed(rsn, payload, test=False, note=None, reviewer_id=None, trial=No
         from trial_cp_notice import PENDING_STATES,completion_status
         state=trial.get("cp_state")
         if trial.get("cp_display"):
-            embed.add_field(name="Clan Points",value=trial["cp_display"],inline=False)
+            embed.add_field(name="Novus Points",value=trial["cp_display"],inline=False)
         embed.add_field(name="Application Status",value=completion_status(state) if state is not None else "▫️ Staff approval pending",inline=False)
         embed.color=discord.Color(CHAMPAGNE)
         if logo_url:embed.set_thumbnail(url=logo_url)
@@ -3187,7 +3187,7 @@ class ApplicationCog(commands.Cog):
         trial=await self.trial_context(channel,row[0])
         from trial_cp_notice import notice_enabled
         if trial and notice_enabled() and trial.get("cp_state")!="met":
-            return await notice(interaction,False,"Verified trial-earned CP requirement is still pending.",ephemeral=True)
+            return await notice(interaction,False,"Verified trial-earned NP requirement is still pending.",ephemeral=True)
         graduating=trial.get("approval_pathway") if graduation_ready(trial) else False
         if not graduating and not form_submission(channel.id, row[2]):
             await notice(interaction, False, "The applicant must complete the application form before approval.", ephemeral=True)
@@ -3309,7 +3309,7 @@ class ApplicationCog(commands.Cog):
             trial=await self.trial_context(await self.bot.fetch_channel(channel.id),row[0],fresh=True) if row else None
             from trial_cp_notice import notice_enabled
             if trial and notice_enabled() and trial.get("cp_state")!="met":
-                return await notice(interaction,False,"Verified trial-earned CP requirement is still pending.",ephemeral=True)
+                return await notice(interaction,False,"Verified trial-earned NP requirement is still pending.",ephemeral=True)
             graduating=bool(graduation_ready(trial) and trial.get("approval_pathway")==pathway)
             if not row or row[2] != message_id or final_approval(channel.id, message_id) or (not graduating and (not form_submission(channel.id, message_id) or not gear_reviewer(channel.id, message_id))):
                 await notice(interaction, True, "Approval is no longer available. Check gear verification and application status.", ephemeral=True)

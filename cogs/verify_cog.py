@@ -747,10 +747,10 @@ class VerifyCog(commands.Cog):
                 from trial_cp_projection_client import projection_provider
                 provider = projection_provider()
                 if graduation_episode is None or provider is None:
-                    raise ValueError("Trial CP verification unavailable.")
+                    raise ValueError("Trial NP verification unavailable.")
                 projection = await provider(member.id, graduation_episode)
                 if projection["trial_points"] < projection["required_trial_points"]:
-                    raise ValueError("Trial member has not earned 300 eligible CP.")
+                    raise ValueError("Trial member has not earned 300 eligible NP.")
                 if not pathway or pathway_verified is not True:
                     raise ValueError("Verified trial pathway completion is required.")
             add = []
@@ -772,7 +772,7 @@ class VerifyCog(commands.Cog):
                 if authorize_transition is None:
                     raise ValueError("Verified application ticket approval required.")
                 # One Discord role edit avoids an intermediate mixed Member/Trial
-                # state that would invalidate the CP projection or close the episode.
+                # state that would invalidate the NP projection or close the episode.
                 target={r.id:r for r in member.roles if r.id!=guild.id and r not in remove}
                 target.update({r.id:r for r in add})
                 required={full.id,verified.id} | (set(target)&TENURE_IDS)
