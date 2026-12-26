@@ -245,5 +245,27 @@ class SubmittedAutolinkTests(unittest.TestCase):
         self.assertEqual(primary, [])
 
 
+class SharedRosterFetchTests(unittest.TestCase):
+    def test_autolink_uses_authoritative_sync_snapshot_and_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = directory + "/test.db"
+            real_connect = sqlite3.connect
+            with real_connect(path) as conn:
+                conn.execute("CREATE TABLE guild_configs (guild_id INTEGER,group_id INTEGER)")
+                conn.execute("INSERT INTO guild_configs VALUES (1,25802)")
+            data = {"id":25802,"memberCount":1,"memberships":[wom(71,"main")]}
+            sync = SimpleNamespace(get_wom_group=AsyncMock(return_value=(data,200)))
+            bot = SimpleNamespace(get_cog=lambda name: sync if name=="TasksCog" else None)
+            cog = ConfigCog(bot)
+            with patch("cogs.config_cog.sqlite3.connect", side_effect=lambda *_: real_connect(path)):
+                self.assertEqual(asyncio.run(cog.fetch_autolink_roster(1)),data)
+                sync.get_wom_group.assert_awaited_once_with(25802)
+                sync.get_wom_group.return_value = (dict(data,memberCount=2),200)
+                with self.assertRaises(ValueError):
+                    asyncio.run(cog.fetch_autolink_roster(1))
+                sync.get_wom_group.return_value = (None,503)
+                with self.assertRaises(ValueError):
+                    asyncio.run(cog.fetch_autolink_roster(1))
+
 if __name__ == "__main__":
     unittest.main()
