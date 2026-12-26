@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 
 from tenure_history import initialize_tenure_tables, NOVUS_GUILD_ID, UTC
-from tenure_reconciliation import audit_tenure, apply_verified_rejoins
+from tenure_reconciliation import audit_tenure, apply_verified_rejoins, live_audit_report
 
 
 class RetrospectiveTenureAuditTests(unittest.TestCase):
@@ -44,6 +44,21 @@ class RetrospectiveTenureAuditTests(unittest.TestCase):
         self.assertEqual(apply_verified_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, self.roster, **kwargs), [])
         self.assertEqual(self.cursor.execute("SELECT COUNT(*) FROM tenure_rejoin_episodes").fetchone()[0], 0)
         self.assertEqual(self.cursor.execute("SELECT COUNT(*) FROM tenure_manual_credit").fetchone()[0], 4)
+
+    def test_live_report_resolves_unique_founder_link(self):
+        self.cursor.execute("CREATE TABLE links (guild_id, discord_id, rsn, wom_id)")
+        self.cursor.execute("CREATE TABLE alt_links (guild_id, discord_id, rsn, wom_id)")
+        self.cursor.execute("INSERT INTO links VALUES (?, ?, ?, ?)",
+                            (NOVUS_GUILD_ID, 100, "Vecs", 1))
+        before = list(self.db.iterdump())
+        rows = live_audit_report(self.cursor, NOVUS_GUILD_ID, self.group, self.roster)
+        self.assertEqual(rows[0]["status"], "founder_exempt")
+        self.assertEqual(rows[1]["status"], "review_departure_or_rename")
+        self.assertEqual(list(self.db.iterdump()), before)
+        self.cursor.execute("INSERT INTO alt_links VALUES (?, ?, ?, ?)",
+                            (NOVUS_GUILD_ID, 101, "Other", 1))
+        with self.assertRaises(ValueError):
+            live_audit_report(self.cursor, NOVUS_GUILD_ID, self.group, self.roster)
 
     def test_stale_confirmation_does_not_apply(self):
         rows = self.audit(confirmed_rejoins={2: "2026-12-17T00:00:00+00:00"})
