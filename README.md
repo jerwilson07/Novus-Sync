@@ -83,6 +83,10 @@ Group membership timestamps can differ slightly from in-game clan dates.
 
 The operational allowlist in `main.py` controls Discord slash-command registration. Unlisted diagnostic commands are not published.
 
+## Private prelaunch migration evidence
+
+When the explicitly configured audit run and Council website run match, the existing evidence-only RuneProfile audit can refresh its immutable provider snapshot after 48 hours, for the first 14 days from the pinned baseline. At most one attempt per UTC day is persisted across restarts; the prior valid snapshot remains selected when a refresh is paused or unavailable. Council readback chooses the newest complete scoped snapshot within seven days and uses fresh roster/ledger reconciliation separately. This does not send reminders, award CP, or change roles.
+
 ## Native information commands
 
 `!reqs`, `!trial`, `!ranks`, `!welcome`, `!icon`, and `!banner` use consistent Novus branding. They are disabled by default during the MEE6 migration. Enable only after validating artwork and message-content intent; restrict initial testing with `NOVUS_NATIVE_INFO_CHANNELS` and `NOVUS_NATIVE_INFO_ENABLED=true`. Server-wide activation requires explicit `NOVUS_NATIVE_INFO_GLOBAL=true` and no channel restriction. Keep the existing ranking policy until Council approves its replacement.
