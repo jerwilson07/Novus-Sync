@@ -38,10 +38,11 @@ def fixture(root):
     source.commit()
     ap={"review.sqlite3":apex/"review.sqlite3","manual_achievements.sqlite3":apex/"manual_achievements.sqlite3"}
     with sqlite3.connect(ap["review.sqlite3"]) as db:
-        db.execute("CREATE TABLE reviewed_points (points INTEGER)")
-        db.execute("CREATE TABLE reviewed_submissions (state TEXT)")
-        db.execute("CREATE VIEW reviewed_current_points AS SELECT * FROM reviewed_points")
-        db.execute("INSERT INTO reviewed_points VALUES (42)")
+        db.execute("CREATE TABLE reviewed_points (event_key TEXT, discord_id INTEGER, category TEXT, direction INTEGER, points INTEGER, revision INTEGER, occurred_at INTEGER, policy_version TEXT)")
+        db.execute("CREATE TABLE reviewed_submissions (event_key TEXT, state TEXT, revision INTEGER)")
+        db.execute("CREATE TABLE reviewed_proposals (event_key TEXT, revision INTEGER, evidence_ref TEXT)")
+        db.execute("CREATE TABLE reviewed_unlock_acquisitions (event_key TEXT, revision INTEGER, acquired_at INTEGER, evidence_ref TEXT)")
+        db.execute("INSERT INTO reviewed_points(points) VALUES (42)")
     with sqlite3.connect(ap["manual_achievements.sqlite3"]) as db:
         db.execute("CREATE TABLE manual_achievement_claims (proof TEXT)")
         db.execute("INSERT INTO manual_achievement_claims VALUES ('secret-proof')")
@@ -87,6 +88,11 @@ class BundleTests(unittest.TestCase):
                 with self.assertRaises(ValueError):create(outgoing,sources,KEY,"sync",SCOPE)
                 self.assertFalse(target_for(outgoing,"sync",SCOPE).exists())
                 with self.assertRaises(ValueError):create(outgoing,{},KEY,"apex",SCOPE)
+                with sqlite3.connect(ap["review.sqlite3"]) as broken:
+                    broken.execute("DROP TABLE reviewed_proposals")
+                with self.assertRaisesRegex(ValueError,"schema mismatch"):
+                    create(outgoing,ap,KEY,"apex",SCOPE)
+                self.assertFalse(target_for(outgoing,"apex",SCOPE).exists())
             finally:db.close()
 
 class ExchangeTests(unittest.IsolatedAsyncioTestCase):
