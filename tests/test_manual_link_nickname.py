@@ -52,6 +52,10 @@ class ManualLinkNicknameTests(unittest.IsolatedAsyncioTestCase):
             followup=SimpleNamespace(send=AsyncMock()),
         )
         self.cog = ConfigCog.__new__(ConfigCog)
+        self.cog._autolink_locks={}
+        names=["Mavara","Ozilda"]
+        self.cog.fetch_autolink_roster=AsyncMock(return_value={"id":123,"memberCount":len(names),
+            "memberships":[{"player":{"id":100+i,"username":name}} for i,name in enumerate(names)]})
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -78,11 +82,11 @@ class ManualLinkNicknameTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             self.read("SELECT rsn,wom_id FROM links"),
-            [("Mavara", None)],
+            [("Mavara", 100)],
         )
         self.assertEqual(
             self.read("SELECT rsn,wom_id FROM alt_links"),
-            [("Ozilda", None)],
+            [("Ozilda", 101)],
         )
         self.assertIn(
             "Discord nickname:** `Mavara | Ozilda`",
@@ -145,6 +149,34 @@ class ManualLinkNicknameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.read("SELECT * FROM nickname_change_candidates"), []
         )
+
+    async def test_missing_roster_account_does_not_change_links_or_nickname(self):
+        with self.real_connect(self.path) as c:
+            c.execute("INSERT INTO links VALUES (1,2,'Mavara',100)")
+        await self.link("Not In Clan")
+        self.assertEqual(self.read("SELECT rsn,wom_id FROM links"),[("Mavara",100)])
+        self.member.edit.assert_not_awaited()
+
+    async def test_stable_id_conflict_cannot_be_reassigned(self):
+        with self.real_connect(self.path) as c:
+            c.execute("INSERT INTO links VALUES (1,3,'OldName',100)")
+        await self.link("Mavara")
+        self.assertEqual(self.read("SELECT discord_id,rsn,wom_id FROM links"),[(3,"OldName",100)])
+        self.member.edit.assert_not_awaited()
+
+    async def test_recycled_name_cannot_replace_saved_identity(self):
+        with self.real_connect(self.path) as c:
+            c.execute("INSERT INTO links VALUES (1,2,'Mavara',999)")
+        await self.link("Mavara")
+        self.assertEqual(self.read("SELECT rsn,wom_id FROM links"),[("Mavara",999)])
+        self.member.edit.assert_not_awaited()
+
+    async def test_confirmed_rename_preserves_stable_identity(self):
+        with self.real_connect(self.path) as c:
+            c.execute("INSERT INTO links VALUES (1,2,'OldName',100)")
+        await self.link("Mavara")
+        self.assertEqual(self.read("SELECT rsn,wom_id FROM links"),[("Mavara",100)])
+        self.member.edit.assert_awaited_once()
 
     async def test_overlength_refuses_without_changing_links(self):
         with self.real_connect(self.path) as c:
