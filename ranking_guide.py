@@ -40,13 +40,13 @@ def render(policy,*,preview=False,icons=None):
     def section(name,lines):
         return "**"+name+"**\n"+"\n".join(lines)
     def points(value):
-        return f"**{value:,} CP**"
+        return f"`{value:,} CP`"
 
     drop,trial,community,pb=policy["drop"],policy["trial_membership"],policy["community"],policy["pb"]
     intro="\n\n".join((
         "**Clan Points (CP) + tenure**\nUse **/rank** for progress or achievement proof.\nRuneProfile recommended, not required; verified primary accounts only.",
         f"**Trials**\nPathway + {points(trial['trial_points_required'])} during trial + staff approval.\nCosmetics/retroactive CP excluded; earned CP and tenure carry over.",
-        "**Tenure**\nReturn within 48 hours: keep earned tenure, excluding time away. After 48 hours: reset.\nVerified RSN changes preserve tenure.",
+        "**Tenure**\nReturn within `48 hours`: keep earned tenure, excluding time away. After 48 hours: reset.\nVerified RSN changes preserve tenure.",
     ))
     if preview:intro=PREVIEW_BANNER+intro
 
@@ -61,7 +61,7 @@ def render(policy,*,preview=False,icons=None):
     prestige_rows=[r for r in policy["rank_gates"] if r.get("minimum_ca_tier") or r.get("minimum_raid_kc") or r.get("approval")=="staff"]
     shared_approval=bool(prestige_rows) and all(r.get("approval")=="staff" for r in prestige_rows)
     for row in policy["rank_gates"]:
-        line=f"**{rank_label(row['rank'])}** · {row['months']} mo · {points(row['points'])}"
+        line=f"**{rank_label(row['rank'])}** · `{row['months']} mo` · {points(row['points'])}"
         if row in prestige_rows:
             requirements=[]
             if row.get("minimum_ca_tier"):
@@ -69,7 +69,7 @@ def render(policy,*,preview=False,icons=None):
                 requirements.append(with_achievement_icon(ca+" ca",label(ca)+" CA"))
             kc=row.get("minimum_raid_kc",{})
             if kc:
-                requirements.append(f"{next(iter(kc.values()))} KC each" if shared_raid_display else " · ".join(f"{raid_label(k)} {v}" for k,v in kc.items()))
+                requirements.append(f"`{next(iter(kc.values()))} KC` each" if shared_raid_display else " · ".join(f"{raid_label(k)} `{v} KC`" for k,v in kc.items()))
             if row.get("approval")=="staff" and not shared_approval:requirements.append("Staff approval")
             prestige.append(line+("\n"+ " · ".join(requirements) if requirements else ""))
         else:
@@ -80,8 +80,8 @@ def render(policy,*,preview=False,icons=None):
     for row in skill_rows:
         achievement=row["achievement"]
         # These are Novus PvM Diary challenges, not in-game achievement diaries.
-        achievement_text={"diary_4":"4 Diary tasks","diary_7":"7 Diary tasks","diary_10":"10 Diary tasks"}.get(achievement,label(achievement))
-        tenure=f"{row['months']} mo · " if shared_months is None else ""
+        achievement_text={"diary_4":"`4` Diary tasks","diary_7":"`7` Diary tasks","diary_10":"`10` Diary tasks"}.get(achievement,label(achievement))
+        tenure=f"`{row['months']} mo` · " if shared_months is None else ""
         skills.append(f"**{rank_label(row['rank'])}** · {tenure}{points(row['points'])} · {achievement_text}")
     rank_sections=[section("Membership ranks",normal)]
     if prestige:
@@ -92,7 +92,7 @@ def render(policy,*,preview=False,icons=None):
             preface.extend(" · ".join(raid_label(k) for k in shared_raid_keys[i:i+2]) for i in range(0,len(shared_raid_keys),2))
         rank_sections.append(section("Prestige ranks",preface+([""] if preface else [])+prestige))
     skill_title="Achievement ranks"
-    if shared_months is not None:skills.insert(0,f"{shared_months} mo minimum · PvM Diary / CA")
+    if shared_months is not None:skills.insert(0,f"`{shared_months} mo` minimum · PvM Diary / CA")
     rank_sections.append(section(skill_title,skills))
     rank_sections.append(f"{rank_label('raid_elder')} · Staff-approved mentor.")
     ranks="\n\n".join(rank_sections)
@@ -129,7 +129,7 @@ def render(policy,*,preview=False,icons=None):
     else:
         weekly.extend(f"{name} · {points(community[prefix+'_participation'])} / {points(community[prefix+'_winner'])}" for name,prefix in (("Boss","botw"),("Raid","rotw")))
         weekly.append("Participation / winner")
-    weekly.append(f"Min. {community['competition_minimum_kc']['standard_boss']} boss KC / {community['competition_minimum_kc']['raid']} raid KC. Winner replaces participation.")
+    weekly.append(f"Min. `{community['competition_minimum_kc']['standard_boss']}` boss KC / `{community['competition_minimum_kc']['raid']}` raid KC. Winner replaces participation.")
     boost=community["server_boost"]
     boost_cap=community["server_boost_cap_per_member_month"]
     boost_label=f"{points(boost)} (once/mo)" if boost==boost_cap else f"{points(boost)} (max {boost_cap} CP/mo)"
@@ -142,7 +142,7 @@ def render(policy,*,preview=False,icons=None):
             placement_groups[-1][0].append(n)
         else:
             placement_groups.append(([n],v))
-    placement_labels=[f"{'/'.join('#'+n for n in ns)} **{v:,}**" for ns,v in placement_groups]
+    placement_labels=[f"{'/'.join('#'+n for n in ns)} `{v:,}`" for ns,v in placement_groups]
     comm="\n\n".join((
         section("Boss & Raid of the Week",weekly),
         section("Community",[
@@ -158,36 +158,36 @@ def render(policy,*,preview=False,icons=None):
             "Placement at approval; keep CP if overtaken.",
         ]),
         section("Special events (CP)",[
-            f"Bingo · **{b['participation']:,}** participation",
-            f"1st **{b['first']:,}** · 2nd **{b['second']:,}** · 3rd **{b['third']:,}**",
-            f"MVP bonus · **{b['mvp_bonus']:,}**",
-            f"Tournament · **{t['tournament_participation']:,}** participation / **{t['tournament_winner']:,}** win",
+            f"Bingo · `{b['participation']:,}` participation",
+            f"1st `{b['first']:,}` · 2nd `{b['second']:,}` · 3rd `{b['third']:,}`",
+            f"MVP bonus · `{b['mvp_bonus']:,}`",
+            f"Tournament · `{t['tournament_participation']:,}` participation / `{t['tournament_winner']:,}` win",
             "No placement stacking. Other events: Council approval.",
         ]),
         "Verified participation; approval where required. Ordinary KC earns no CP.",
     ))
 
     valuation="\n\n".join((
-        f"**{drop['gp_per_point']//1000000}M GP = 1 CP**\n{drop['minimum_points']} CP min · {drop['maximum_points_per_person_per_drop']} CP cap per member/drop.",
+        f"`{drop['gp_per_point']//1000000}M GP = 1 CP`\n`{drop['minimum_points']} CP` min · `{drop['maximum_points_per_person_per_drop']} CP` cap per member/drop.",
         section("Eligibility",[
             "• Clan recipient only; no FFA.",
             "• Duo: both clan. Teams of 3+: at least 2 clan.",
             "• Split by total party size; clan members earn CP.",
-            f"• Dink preferred; manual proof within {drop['manual_window_days']} days.",
+            f"• Dink preferred; manual proof within `{drop['manual_window_days']} days`.",
         ]),
         "**Floor values**\nHigher of verified Wiki value or listed floor. Megarares use market value. Floors below are in millions of GP.",
-        "**Example**\n200M / 5 players (3 clan) → **40 CP each** for clan members.",
+        "**Example**\n`200M` / 5 players (3 clan) → `40 CP` each for clan members.",
     ))
 
     def floors(src):
         lines=[]
         notes={"vestiges":"Ring value minus 5M","soulreaper axe components":"Axe value ÷ 4","mokhaiotl cloth":"Value derived from completed gear"}
         for item,v in policy["minimum_gp_millions"][src].items():
-            lines.append(f"{with_achievement_icon(item,label(item))} · **{v}M**")
+            lines.append(f"{with_achievement_icon(item,label(item))} · `{v}M`")
             if item in notes:
                 lines.append(f"*{notes[item]}; floor applies.*")
         if src in MEGAS and MEGAS[src].lower() in policy["megarares"]:
-            lines.append(f"{with_achievement_icon(MEGAS[src].lower(),label(MEGAS[src]))} · **Market value**")
+            lines.append(f"{with_achievement_icon(MEGAS[src].lower(),label(MEGAS[src]))} · `Market value`")
         return "\n".join(lines)
     sections=(intro,ranks,fixed,comm,valuation)+tuple(floors(k) for k in SOURCES)
     result=[(("NOVUS | "+t) if i==0 else t,body) for i,(t,body) in enumerate(zip(TITLES,sections))]
