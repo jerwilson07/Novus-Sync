@@ -20,3 +20,28 @@ class RankingSpritesTests(TestCase):
         self.assertIn("Twisted Buckler · **50M GP**",cards["Chambers of Xeric"])
         self.assertEqual(label("dinh's bulwark"),"Dinh's Bulwark")
         self.assertEqual(label("master ca"),"Master CA")
+
+    def test_npc_models_cover_every_source(self):
+        from ranking_guide import SOURCES
+        from ranking_guide_sprites import NPC_MODELS
+        self.assertEqual(set(SOURCES),set(NPC_MODELS))
+        self.assertTrue(all(key in WIKI_SPRITES for key,_ in NPC_MODELS.values()))
+
+    def test_large_npc_png_resized_and_inventory_sprite_preserved(self):
+        from PIL import Image
+        import io
+        from ranking_guide_sprites import prepare_sprite
+        for dim in (32,600):
+            out=io.BytesIO()
+            Image.new("RGBA",(dim,dim),(10,30,70,128)).save(out,format="PNG")
+            result=prepare_sprite(out.getvalue())
+            with Image.open(io.BytesIO(result)) as img:
+                self.assertEqual(img.size,(min(dim,128),min(dim,128)))
+                self.assertEqual(img.mode,"RGBA")
+            if dim==32:self.assertEqual(result,out.getvalue())
+
+    def test_wiki_redirect_is_restricted(self):
+        from ranking_guide_sprites import allowed_image_url
+        self.assertTrue(allowed_image_url("https://oldschool.runescape.wiki/images/Nex.png"))
+        self.assertFalse(allowed_image_url("https://example.com/images/Nex.png"))
+        self.assertFalse(allowed_image_url("https://oldschool.runescape.wiki/api.php"))
