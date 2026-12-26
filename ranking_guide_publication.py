@@ -37,8 +37,9 @@ def channel_owned(channel):
 
 def branded_name(name):
     """Only rename the old guide suffix, preserving its category and icon prefix."""
-    if name.endswith("novus-points"):return name
-    if name.endswith("clan-points"):return name[:-len("clan-points")]+"novus-points"
+    if name.endswith("novus-points-system"):return name
+    for suffix in ("clan-points","novus-points"):
+        if name.endswith(suffix):return name[:-len(suffix)]+"novus-points-system"
     raise ValueError("Unexpected points channel name; preserved")
 
 async def publish(bot,guild):

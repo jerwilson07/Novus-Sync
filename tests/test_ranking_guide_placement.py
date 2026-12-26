@@ -18,8 +18,9 @@ class GuidePlacementTests(TestCase):
         self.assertFalse(channel_owned(channel))
 
     def test_novus_points_branding_preserves_channel_identity(self):
-        self.assertEqual(branded_name("📊│clan-points"),"📊│novus-points")
-        self.assertEqual(branded_name("📊│novus-points"),"📊│novus-points")
+        self.assertEqual(branded_name("📊│clan-points"),"📊│novus-points-system")
+        self.assertEqual(branded_name("📊│novus-points"),"📊│novus-points-system")
+        self.assertEqual(branded_name("📊│novus-points-system"),"📊│novus-points-system")
         with self.assertRaises(ValueError):
             branded_name("unrelated")
         channel=Mock(spec=discord.TextChannel)
