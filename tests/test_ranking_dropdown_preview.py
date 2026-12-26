@@ -1,7 +1,7 @@
 from unittest import TestCase
 from types import SimpleNamespace
 from cogs.native_ticket_cog import STANDARD_OPTIONS
-from ranking_guide import embed_batches,TITLES
+from ranking_guide import embed_batches,TITLES,guide_policy,render
 
 class RankingDropdownTests(TestCase):
     def test_persistent_key_and_new_label(self):
@@ -15,3 +15,8 @@ class RankingDropdownTests(TestCase):
         batches=list(embed_batches(embeds))
         self.assertEqual(sum(map(len,batches)),15)
         self.assertTrue(all(len(b)<=10 and sum(map(len,b))<=5900 for b in batches))
+
+    def test_guide_independent_from_drops_pin(self):
+        policy,preview=guide_policy({})
+        self.assertTrue(preview)
+        self.assertEqual(tuple(t.removeprefix("NOVUS | ") for t,_ in render(policy,preview=True)),TITLES)
