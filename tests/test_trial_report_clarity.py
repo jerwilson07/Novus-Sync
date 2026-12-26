@@ -117,6 +117,21 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("updated daily",TRIAL_RESOURCE_PANEL)
         self.assertNotIn("300 CP",TRIAL_RESOURCE_PANEL)
 
+    async def test_launch_resource_panel_updates_existing_copy_only(self):
+        from unittest.mock import patch
+        from cogs.trial_progress_cog import LAUNCH_TRIAL_RESOURCE_PANEL
+        original=self.panel(TRIAL_RESOURCE_PANEL)
+        confirmed=self.panel(LAUNCH_TRIAL_RESOURCE_PANEL)
+        hub=self.hub(original)
+        hub.fetch_message.side_effect=[original,confirmed]
+        with patch("cogs.trial_progress_cog.guide_channel",return_value=Obj(id=123)):
+            self.assertEqual(await refresh_trial_resource_panel(hub,55),"updated")
+        self.assertEqual(original.edit.await_args.kwargs["content"],LAUNCH_TRIAL_RESOURCE_PANEL)
+        self.assertIn("300 eligible trial CP",LAUNCH_TRIAL_RESOURCE_PANEL)
+        self.assertIn("`/rank`",LAUNCH_TRIAL_RESOURCE_PANEL)
+        self.assertLess(len(LAUNCH_TRIAL_RESOURCE_PANEL),2000)
+        self.assertEqual(await refresh_trial_resource_panel(self.hub(confirmed),55),"current")
+
     async def test_unowned_or_changed_panel_not_replaced(self):
         unowned=self.panel(author=99)
         hub=self.hub(unowned)
