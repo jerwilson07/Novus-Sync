@@ -30,7 +30,7 @@ from clan_chat_spelling import (CHANNEL_ID as CLAN_CHAT_CHANNEL_ID, WEBHOOK_NAME
 from tenure_history import (
     cumulative_effective_join, record_roster, refresh_activity_history,
     set_manual_previous_tenure, prior_tenure, get_tenure_diagnostics,
-    apply_tenure_resets, get_tenure_reset, REJOIN_POLICY_EFFECTIVE,
+    apply_tenure_resets, get_tenure_reset, REJOIN_POLICY_EFFECTIVE, parse_timestamp,
 )
 
 
@@ -2113,10 +2113,13 @@ class TasksCog(commands.Cog):
             self.reconcile_silky_rejoin(cursor, guild, group_id, memberships)
         record_roster(cursor, guild.id, group_id, memberships)
         cursor.connection.commit()
-        # Retrospective audit is read-only. A failed audit must not affect live sync.
+        # Audit all members; apply only explicitly verified retrospective receipts.
         if guild.id == NOVUS_GUILD_ID and group_id == 25802:
             try:
-                from tenure_reconciliation import live_audit_report
+                from tenure_reconciliation import live_audit_report, apply_live_confirmed_rejoins
+                for correction in apply_live_confirmed_rejoins(cursor, guild.id, group_id, memberships):
+                    logger.info("Novus verified retrospective tenure correction: %s", correction)
+                cursor.connection.commit()
                 report = live_audit_report(cursor, guild.id, group_id, memberships)
                 if report != getattr(self, "_retrospective_tenure_report", None):
                     self._retrospective_tenure_report = report
@@ -2127,6 +2130,7 @@ class TasksCog(commands.Cog):
                         if row["status"] != "already_correct":
                             logger.info("Novus retrospective tenure audit rsn=%s record=%s", names.get(row["player_id"]), row)
             except Exception:
+                cursor.connection.rollback()
                 logger.exception("Novus retrospective tenure audit deferred")
         if guild.id == NOVUS_GUILD_ID and group_id == 25802:
             try:
@@ -2152,8 +2156,16 @@ class TasksCog(commands.Cog):
             AND NOT EXISTS (SELECT 1 FROM tenure_reset_role_receipts r
                 WHERE r.guild_id=g.guild_id AND r.group_id=g.group_id
                 AND r.player_id=g.player_id AND r.reset_at=g.reset_at)
-            ORDER BY g.reset_at,g.player_id""",(guild.id,group_id,REJOIN_POLICY_EFFECTIVE.isoformat())).fetchall()
+            UNION SELECT e.player_id,e.reset_at FROM tenure_staff_exceptions e
+            WHERE e.guild_id=? AND e.group_id=? AND e.request_key LIKE 'verified-retrospective-rejoin:%'
+            AND NOT EXISTS (SELECT 1 FROM tenure_reset_role_receipts r
+                WHERE r.guild_id=e.guild_id AND r.group_id=e.group_id
+                AND r.player_id=e.player_id AND r.reset_at=e.reset_at)
+            ORDER BY reset_at,player_id""",(guild.id,group_id,REJOIN_POLICY_EFFECTIVE.isoformat(),
+                                             guild.id,group_id)).fetchall()
         for player_id,reset_at in pending:
+            if get_tenure_reset(cursor, guild.id, group_id, player_id) != parse_timestamp(reset_at):
+                continue
             if player_id not in active_ids:
                 continue
             owners=cursor.execute("""SELECT discord_id FROM links WHERE guild_id=? AND wom_id=?

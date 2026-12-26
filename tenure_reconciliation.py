@@ -103,3 +103,71 @@ def live_audit_report(cursor, guild_id, group_id, memberships):
         raise ValueError("Founder identity has ambiguous ownership")
     rows = audit_tenure(cursor, guild_id, group_id, memberships, founder_id=founder_id)
     return sorted(rows, key=lambda row: row["player_id"])
+
+
+# Council explicitly confirmed the return. The production read-only audit
+# independently matched the exact stable identity and current in-game join.
+CONFIRMED_REJOIN_DATES = {280086: "2026-12-21T00:00:00+00:00"}
+
+
+def backup_live_tenure_database(cursor):
+    """Create and integrity-check a persistent SQLite backup before any reset."""
+    import os
+    import sqlite3
+    import tempfile
+    from contextlib import closing
+
+    connection = cursor.connection
+    if connection.in_transaction:
+        raise RuntimeError("Tenure backup requires a committed database")
+    rows = cursor.execute("PRAGMA database_list").fetchall()
+    main = next((row[2] for row in rows if row[1] == "main"), "")
+    if not main:
+        raise RuntimeError("Persistent main database not available")
+    directory = os.path.join(os.path.dirname(main), "backups")
+    os.makedirs(directory, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix="tenure-before-", suffix=".tmp", dir=directory)
+    os.close(fd)
+    try:
+        with closing(sqlite3.connect(temp)) as destination:
+            connection.backup(destination)
+            if destination.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise RuntimeError("Tenure backup integrity check failed")
+        final = temp.removesuffix(".tmp") + ".db"
+        os.replace(temp, final)
+        return final
+    finally:
+        if os.path.exists(temp):
+            os.unlink(temp)
+
+
+def apply_live_confirmed_rejoins(cursor, guild_id, group_id, memberships, *,
+                                backup_database=backup_live_tenure_database):
+    """Apply staff-confirmed retrospective receipts; skip stale or unlinked IDs."""
+    if guild_id != 1532817291048124466 or group_id != 25802:
+        return []
+    report = live_audit_report(cursor, guild_id, group_id, memberships)
+    founder = next(row["player_id"] for row in report if row["status"] == "founder_exempt")
+    if founder != 730257:
+        raise ValueError("Founder ID differs from verified production identity")
+    confirmed = {}
+    for player_id, date in CONFIRMED_REJOIN_DATES.items():
+        primaries = cursor.execute(
+            "SELECT discord_id FROM links WHERE guild_id=? AND wom_id=?",
+            (guild_id, player_id),
+        ).fetchall()
+        alts = cursor.execute(
+            "SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?",
+            (guild_id, player_id),
+        ).fetchall()
+        if len(primaries) == 1 and not alts:
+            confirmed[player_id] = date
+    candidates = audit_tenure(cursor, guild_id, group_id, memberships,
+                              founder_id=founder, confirmed_rejoins=confirmed)
+    if not any(row["status"] == "verified_rejoin" for row in candidates):
+        return []
+    backup_path = backup_database(cursor)
+    import logging
+    logging.getLogger("WOMBot").info("Verified tenure correction pre-write backup=%s", backup_path)
+    return apply_verified_rejoins(cursor, guild_id, group_id, memberships,
+                                  founder_id=founder, confirmed_rejoins=confirmed)
