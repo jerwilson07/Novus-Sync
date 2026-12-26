@@ -3646,7 +3646,7 @@ class TasksCog(commands.Cog):
             else None
         )
 
-        # The CP system is the sole tenure-role writer after the explicit handoff.
+        # The NP system is the sole tenure-role writer after the explicit handoff.
         # This does not disable staff sync, nickname sync, or tenure history.
         if not legacy_tenure_writes(guild.id):
             tenure_roles_to_add.clear()
@@ -4471,7 +4471,7 @@ class TasksCog(commands.Cog):
             return
 
         if status == "inactive_cp_owned":
-            await notice(interaction, True, f"{member.mention} has no active linked RSN. CP owns tenure roles; no legacy role changes were made.", ephemeral=True)
+            await notice(interaction, True, f"{member.mention} has no active linked RSN. NP owns tenure roles; no legacy role changes were made.", ephemeral=True)
             return
 
         if status == "inactive_member_cleaned":
@@ -4616,7 +4616,7 @@ class TasksCog(commands.Cog):
         )
 
         tenure_messages = {
-            "cp_owned": "CP ranking owns tenure roles. No legacy rank changes were made.",
+            "cp_owned": "NP ranking owns tenure roles. No legacy rank changes were made.",
             "promoted": "Promoted upward based on tenure.",
             "reset_rank": "Adjusted the Discord tenure role after a confirmed rejoin.",
             "current": "Tenure rank is correct.",
@@ -5277,7 +5277,7 @@ class TasksCog(commands.Cog):
             checked += 1
 
             if result["status"] == "inactive_cp_owned":
-                inactive_member_cleanups.append(f"- {member.mention}: no active linked RSN; CP rank reconciliation pending")
+                inactive_member_cleanups.append(f"- {member.mention}: no active linked RSN; NP rank reconciliation pending")
                 continue
 
             if result["status"] == "inactive_member_cleaned":
@@ -6383,7 +6383,7 @@ class TasksCog(commands.Cog):
                 )
 
             if result["status"] == "inactive_cp_owned":
-                inactive_member_cleanups.append(f"- {member.mention}: no active linked RSN; CP rank reconciliation pending")
+                inactive_member_cleanups.append(f"- {member.mention}: no active linked RSN; NP rank reconciliation pending")
                 continue
 
             if result["status"] == "inactive_member_cleaned":

@@ -20,3 +20,12 @@ class RankingDropdownTests(TestCase):
         policy,preview=guide_policy({})
         self.assertTrue(preview)
         self.assertEqual(tuple(t.removeprefix("NOVUS | ") for t,_ in render(policy,preview=True)),TITLES)
+
+    def test_points_branding_all_guide_cards(self):
+        policy,preview=guide_policy({})
+        cards=render(policy,preview=preview)
+        body="\n".join(v for _,v in cards)
+        self.assertIn("Novus Points (NP)",body)
+        self.assertIn("1M GP = 1 NP",body)
+        self.assertNotRegex(body,r"\bCP\b")
+        self.assertNotIn("Clan Points",body)

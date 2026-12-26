@@ -562,7 +562,7 @@ class StandardInfoView(discord.ui.View):
                 lines.append(f"{icon(name)}**{label}:** {duration}")
             embed=discord.Embed(title="NOVUS | Ranking System Preview",color=CHAMPAGNE,
                 description="Clan tenure ranks are currently based on your in-game clan join date.\n\n"+"\n".join(lines)+
-                "\n\n**✦ Coming Soon**\nA new era of Novus progression. Earn **Clan Points (CP)** through PvM achievements and contributions, and work toward three new ranks:\n\n**Templar · Sovereign · Ascendant**\n\n*Preview only. Current rank requirements remain in effect.*")
+                "\n\n**✦ Coming Soon**\nA new era of Novus progression. Earn **Novus Points (NP)** through PvM achievements and contributions, and work toward three new ranks:\n\n**Templar · Sovereign · Ascendant**\n\n*Preview only. Current rank requirements remain in effect.*")
         else:
             binding=self.cog.public_panels.get("pvm-diary")
             target=f"https://discord.com/channels/{GUILD_ID}/{binding[0]}/{binding[1]}" if binding else f"https://discord.com/channels/{GUILD_ID}/{panel_channel('pvm-diary')}"
@@ -571,7 +571,7 @@ class StandardInfoView(discord.ui.View):
                 f"\n\nUse `/diary` to view your qualifying times and eligibility.\n\n[Open a PvM Diary Application]({target}) once eligible for a tier.")
             filename="pvm-diary.png"
         if kind in ("requirements","trials") and guide_channel(guild) is not None:
-            embed.description+="\n\n**From the January 1 CP launch:** "+TRIAL_CP_TEXT+" See **Ranking System** in this menu."
+            embed.description+="\n\n**From the January 1 NP launch:** "+TRIAL_CP_TEXT+" See **Ranking System** in this menu."
         # Acknowledge the component by replacing its view with an unselected
         # menu. Keep the information private in a followup, not on the panel.
         await interaction.response.edit_message(view=StandardInfoView(self.cog),

@@ -1,4 +1,4 @@
-"""Description-only editor for the known Novus clan-points cards.
+"""Description-only editor for the known Novus Novus Points cards.
 
 Sync initiates an authenticated outbound exchange. No inbound Discord mutation
 endpoint, no arbitrary message IDs, and no CP/member/role writes.

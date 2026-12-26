@@ -7,10 +7,11 @@ from novus_channels import GUILD_ID
 from novus_brand_palette import CHAMPAGNE
 from novus_emojis import EMOJIS,EMOJI_DATA
 DROP_CHANNEL_ID=1532827868155871342
-GUIDE_TOPIC="Novus maintained clan points reference | ranking-guide-v1"
+LEGACY_GUIDE_TOPIC="Novus maintained clan points reference | ranking-guide-v1"
+GUIDE_TOPIC="Novus Points reference | ranking-guide-v1"
 PUBLISHED_GUIDE_ID=None
 class GuidePublicationError(ValueError): pass
-TRIAL_CP_TEXT="Complete your pathway, earn **300 eligible trial CP**, and obtain staff approval. Cosmetics and retroactive achievements do not count toward the trial requirement. Approved CP and tenure carry forward."
+TRIAL_CP_TEXT="Complete your pathway, earn **300 eligible trial NP**, and obtain staff approval. Cosmetics and retroactive achievements do not count toward the trial requirement. Approved NP and tenure carry forward."
 PREVIEW_BANNER="**Effective January 1, 2027**\n\n"
 SOURCE_LABELS={"cox":"Chambers of Xeric","tob":"Theatre of Blood","toa":"Tombs of Amascut","tfa":"The Fractured Archive",
     "nightmare":"Nightmare / Phosani","yama":"Yama","dt2":"Desert Treasure II","colosseum":"Fortis Colosseum","nex":"Nex","doom":"Doom of Mokhaiotl"}
@@ -26,7 +27,7 @@ def label(key):
     return {"Pvm Pet":"PvM Pet","Master Ca":"Master CA","Grandmaster Ca":"Grandmaster CA","Jalrek-Jad":"JalRek-Jad"}.get(name,name)
 
 def render(policy,*,preview=False,icons=None):
-    """Member-facing copy only: all CP values and criteria come from policy."""
+    """Member-facing copy only: all NP values and criteria come from policy."""
     icons=icons or {}
     from ranking_guide_sprites import achievement_icon
     def marked(icon,name):
@@ -40,12 +41,12 @@ def render(policy,*,preview=False,icons=None):
     def section(name,lines):
         return "**"+name+"**\n"+"\n".join(lines)
     def points(value):
-        return f"`{value:,} CP`"
+        return f"`{value:,} NP`"
 
     drop,trial,community,pb=policy["drop"],policy["trial_membership"],policy["community"],policy["pb"]
     intro="\n\n".join((
-        "**Clan Points (CP) + tenure**\nUse **/rank** for progress or achievement proof.\nRuneProfile recommended, not required; verified primary accounts only.",
-        f"**Trials**\nPathway + {points(trial['trial_points_required'])} during trial + staff approval.\nCosmetics/retroactive CP excluded; earned CP and tenure carry over.",
+        "**Novus Points (NP) + tenure**\nUse **/rank** for progress or achievement proof.\nRuneProfile recommended, not required; verified primary accounts only.",
+        f"**Trials**\nPathway + {points(trial['trial_points_required'])} during trial + staff approval.\nCosmetics/retroactive NP excluded; earned NP and tenure carry over.",
         "**Tenure**\nReturn within `48 hours`: keep earned tenure, excluding time away. After 48 hours: reset.\nVerified RSN changes preserve tenure.",
     ))
     if preview:intro=PREVIEW_BANNER+intro
@@ -132,7 +133,7 @@ def render(policy,*,preview=False,icons=None):
     weekly.append(f"Min. `{community['competition_minimum_kc']['standard_boss']}` boss KC / `{community['competition_minimum_kc']['raid']}` raid KC. Winner replaces participation.")
     boost=community["server_boost"]
     boost_cap=community["server_boost_cap_per_member_month"]
-    boost_label=f"{points(boost)} (once/mo)" if boost==boost_cap else f"{points(boost)} (max {boost_cap} CP/mo)"
+    boost_label=f"{points(boost)} (once/mo)" if boost==boost_cap else f"{points(boost)} (max {boost_cap} NP/mo)"
     # Give equal adjacent placements one label, and keep the placement list on
     # two short lines rather than allowing Discord to wrap a number alone.
     placement=list(pb["placement_points"].items())
@@ -153,30 +154,30 @@ def render(policy,*,preview=False,icons=None):
             f"Server boost · {boost_label}",
             f"Member of the Month · {points(community['member_of_month'])}",
         ]),
-        section(marked(icons.get("pb1",EMOJIS.get("pb1","")),"PB improvements (CP)"),[
+        section(marked(icons.get("pb1",EMOJIS.get("pb1","")),"PB improvements (NP)"),[
             *(" · ".join(placement_labels[i:i+3]) for i in range(0,len(placement_labels),3)),
-            "Placement at approval; keep CP if overtaken.",
+            "Placement at approval; keep NP if overtaken.",
         ]),
-        section("Special events (CP)",[
+        section("Special events (NP)",[
             f"Bingo · `{b['participation']:,}` participation",
             f"1st `{b['first']:,}` · 2nd `{b['second']:,}` · 3rd `{b['third']:,}`",
             f"MVP bonus · `{b['mvp_bonus']:,}`",
             f"Tournament · `{t['tournament_participation']:,}` participation / `{t['tournament_winner']:,}` win",
             "No placement stacking. Other events: Council approval.",
         ]),
-        "Verified participation; approval where required. Ordinary KC earns no CP.",
+        "Verified participation; approval where required. Ordinary KC earns no NP.",
     ))
 
     valuation="\n\n".join((
-        f"`{drop['gp_per_point']//1000000}M GP = 1 CP`\n`{drop['minimum_points']} CP` min · `{drop['maximum_points_per_person_per_drop']} CP` cap per member/drop.",
+        f"`{drop['gp_per_point']//1000000}M GP = 1 NP`\n`{drop['minimum_points']} NP` min · `{drop['maximum_points_per_person_per_drop']} NP` cap per member/drop.",
         section("Eligibility",[
             "• Clan recipient only; no FFA.",
             "• Duo: both clan. Teams of 3+: at least 2 clan.",
-            "• Split by total party size; clan members earn CP.",
+            "• Split by total party size; clan members earn NP.",
             f"• Dink preferred; manual proof within `{drop['manual_window_days']} days`.",
         ]),
         "**Floor values**\nHigher of verified Wiki value or listed floor. Megarares use market value. Floors below are in millions of GP.",
-        "**Example**\n`200M` / 5 players (3 clan) → `40 CP` each for clan members.",
+        "**Example**\n`200M` / 5 players (3 clan) → `40 NP` each for clan members.",
     ))
 
     def floors(src):
@@ -233,10 +234,10 @@ async def build_guide(guild):
 async def read_guide(guild):
     import discord
     channel=guild.get_channel(PUBLISHED_GUIDE_ID) if PUBLISHED_GUIDE_ID else None
-    if channel and channel.topic==GUIDE_TOPIC:
+    if channel and channel.topic in (GUIDE_TOPIC,LEGACY_GUIDE_TOPIC):
         policy,_=guide_policy()
         drop=policy["drop"]
-        return channel,[discord.Embed(title="NOVUS | Ranking System",description=f"**Clan Points + tenure** determine rank progression. Use `/rank` for personal progress and achievement submissions.\n\n{drop['gp_per_point']//1000000}M GP = 1 CP · {drop['maximum_points_per_person_per_drop']} CP cap per eligible player per drop.\n\n**[Full ranking guide](https://discord.com/channels/{guild.id}/{channel.id})**",color=CHAMPAGNE)]
+        return channel,[discord.Embed(title="NOVUS | Ranking System",description=f"**Novus Points + tenure** determine rank progression. Use `/rank` for personal progress and achievement submissions.\n\n{drop['gp_per_point']//1000000}M GP = 1 NP · {drop['maximum_points_per_person_per_drop']} NP cap per eligible player per drop.\n\n**[Full ranking guide](https://discord.com/channels/{guild.id}/{channel.id})**",color=CHAMPAGNE)]
     return guide_channel(guild),await build_guide(guild)
 
 def embed_batches(embeds):
@@ -256,4 +257,4 @@ def welcome_rank_line(guild):
     if channel is None:return ""
     target=guild.get_channel(PUBLISHED_GUIDE_ID) if PUBLISHED_GUIDE_ID else None
     destination=f"<#{target.id}>" if target else f"the pinned reference in <#{channel.id}>"
-    return f"**Ranking System:** Use `/rank` for CP, tenure, rank progression and achievement submissions. Select **Ranking System** in Explore Novus or see {destination}."
+    return f"**Ranking System:** Use `/rank` for NP, tenure, rank progression and achievement submissions. Select **Ranking System** in Explore Novus or see {destination}."

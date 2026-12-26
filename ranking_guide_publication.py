@@ -1,4 +1,4 @@
-"""Idempotent, read-only clan-points channel, with the dropdown as its index."""
+"""Idempotent, read-only Novus Points channel, with the dropdown as its index."""
 import asyncio
 import logging
 import discord
@@ -33,40 +33,51 @@ def read_only_overwrites(join,bot_member):
 
 def channel_owned(channel):
     return (isinstance(channel,discord.TextChannel) and channel.guild.id==GUILD_ID
-            and channel.id==GUIDE_CHANNEL_ID and channel.topic==guide.GUIDE_TOPIC)
+            and channel.id==GUIDE_CHANNEL_ID and channel.topic in (guide.GUIDE_TOPIC,guide.LEGACY_GUIDE_TOPIC))
+
+def branded_name(name):
+    """Only rename the old guide suffix, preserving its category and icon prefix."""
+    if name.endswith("novus-points-system"):return name
+    for suffix in ("clan-points","novus-points"):
+        if name.endswith(suffix):return name[:-len(suffix)]+"novus-points-system"
+    raise ValueError("Unexpected points channel name; preserved")
 
 async def publish(bot,guild):
     if not guild or guild.id!=GUILD_ID or not guild.me:raise ValueError("Expected Novus guild")
     # The owner can move the existing channel freely. Its verified Discord ID
-    # is permanent routing; do not create, rename, relocate or sync a category.
+    # is permanent routing; rename only the approved suffix and topic, never move or recreate.
     channel=await guild.fetch_channel(GUIDE_CHANNEL_ID)
-    if not channel_owned(channel):raise ValueError("Unrecognized clan points channel")
+    if not channel_owned(channel):raise ValueError("Unrecognized Novus Points channel")
     expected=read_only_overwrites(channel,guild.me)
-    if channel.overwrites!=expected:
-        await channel.edit(overwrites=expected,reason="Maintain read-only clan points reference")
+    target_name=branded_name(channel.name)
+    edits={}
+    if channel.name!=target_name:edits["name"]=target_name
+    if channel.topic!=guide.GUIDE_TOPIC:edits["topic"]=guide.GUIDE_TOPIC
+    if channel.overwrites!=expected:edits["overwrites"]=expected
+    if edits:await channel.edit(**edits,reason="Maintain Novus Points reference and approved branding")
     checked=await guild.fetch_channel(GUIDE_CHANNEL_ID)
-    if not channel_owned(checked) or checked.overwrites!=expected or not checked.permissions_for(guild.me).send_messages:
-        raise ValueError("Clan points channel permission readback mismatch")
+    if not channel_owned(checked) or checked.name!=target_name or checked.topic!=guide.GUIDE_TOPIC or checked.overwrites!=expected or not checked.permissions_for(guild.me).send_messages:
+        raise ValueError("Novus Points channel permission readback mismatch")
     # Start with the existing authentic emojis, then resolve the missing Wiki sprites.
     try:
         bind_application_sprites(await bot.fetch_application_emojis())
         results,missing=await asyncio.wait_for(provision_achievement_sprites(bot),timeout=160)
-        LOG.info("Clan points OSRS sprites available=%s missing=%s",len(results)-len(missing),len(missing))
-        LOG.info("Clan points unresolved sprite keys=%s",[(key,results.get(key,"unknown")) for key in missing])
-        LOG.info("Clan points NPC models available=%s/%s",sum(bool(npc_icon(src)) for src in guide.SOURCES),len(guide.SOURCES))
+        LOG.info("Novus Points OSRS sprites available=%s missing=%s",len(results)-len(missing),len(missing))
+        LOG.info("Novus Points unresolved sprite keys=%s",[(key,results.get(key,"unknown")) for key in missing])
+        LOG.info("Novus Points NPC models available=%s/%s",sum(bool(npc_icon(src)) for src in guide.SOURCES),len(guide.SOURCES))
     except Exception as exc:
-        LOG.warning("Clan points sprite provisioning incomplete: %s",type(exc).__name__)
+        LOG.warning("Novus Points sprite provisioning incomplete: %s",type(exc).__name__)
         try:bind_application_sprites(await bot.fetch_application_emojis())
         except Exception:pass
     desired=await guide.build_guide(guild)
     from panel_editor import create_editor
     editor,bridge=create_editor(bot,checked,desired)
     existing=[m async for m in checked.history(limit=100,oldest_first=True)]
-    if len(existing)>len(desired):raise ValueError("Unexpected clan points channel history")
+    if len(existing)>len(desired):raise ValueError("Unexpected Novus Points channel history")
     for i,m in enumerate(existing):
         if (m.author.id!=guild.me.id or m.webhook_id or m.content or m.attachments or m.components
             or len(m.embeds)!=1 or m.embeds[0].title!=desired[i].title):
-            raise ValueError("Unexpected clan points channel content; preserved")
+            raise ValueError("Unexpected Novus Points channel content; preserved")
     # A durable journal protects manually saved descriptions across restarts;
     # recover interrupted edits before any card can be overwritten.
     if editor:
@@ -82,10 +93,10 @@ async def publish(bot,guild):
         fresh=await checked.fetch_message(msg.id)
         if (len(fresh.embeds)!=1 or fresh.embeds[0].title!=embed.title or fresh.embeds[0].description!=embed.description
             or fresh.embeds[0].thumbnail.url!=embed.thumbnail.url or fresh.embeds[0].colour!=embed.colour):
-            raise ValueError("Clan points card readback mismatch")
+            raise ValueError("Novus Points card readback mismatch")
         if editor:editor.snapshot_row(i,fresh)
     guide.PUBLISHED_GUIDE_ID=checked.id
-    LOG.info("Clan points channel verified channel=%s cards=%s position=%s",checked.id,len(desired),checked.position)
+    LOG.info("Novus Points channel verified channel=%s name=%s cards=%s position=%s",checked.id,checked.name,len(desired),checked.position)
 
     if editor and bridge:
         LOG.info("Panel editor inventory verified cards=%s",len(editor.snapshot()))

@@ -1,4 +1,4 @@
-"""Optional, read-only trial CP notice projection. No approval or role mutations.
+"""Optional, read-only trial NP notice projection. No approval or role mutations.
 
 A trusted async provider must be explicitly installed by the cross-bot adapter.
 Missing/stale/wrong-episode data stays unknown. Disabled by default.
@@ -17,9 +17,9 @@ PENDING_STATES=frozenset(("remaining","unverified"))
 
 def completion_status(state):
     if state=="remaining":
-        return "Pathway requirements met • CP requirement pending"
+        return "Pathway requirements met • NP requirement pending"
     if state=="unverified":
-        return "Pathway requirements met • CP verification pending"
+        return "Pathway requirements met • NP verification pending"
     return "Pathway requirements met • Staff approval pending"
 
 def set_completion_state(embed,state,*,prefix=None):
@@ -29,7 +29,7 @@ def set_completion_state(embed,state,*,prefix=None):
     return embed
 
 def graduation_credit_text():
-    return "All approved Clan Points and accumulated tenure carry forward. Graduation does not consume CP."
+    return "All approved Novus Points and accumulated tenure carry forward. Graduation does not consume NP."
 
 def set_notice_status(embed,state,*,prefix=None):
     set_completion_state(embed,state,prefix=prefix)
@@ -70,16 +70,16 @@ def valid_projection(data, *, discord_id, episode_id, now):
 
 def progress_text(data,*,include_lifetime=True):
     if data is None:
-        lifetime="\nLifetime CP: **Awaiting verification**" if include_lifetime else ""
-        return "Trial-earned CP: **Awaiting verification**"+lifetime+"\n-# CP requirement not yet confirmed."
+        lifetime="\nLifetime NP: **Awaiting verification**" if include_lifetime else ""
+        return "Trial-earned NP: **Awaiting verification**"+lifetime+"\n-# NP requirement not yet confirmed."
     points,required=data["trial_points"],data["required_trial_points"]
     lifetime=data["lifetime_points"]
     filled=min(10,points*10//required)
     bar="🟩"*filled+"⬛"*(10-filled)
-    status="CP requirement met" if points>=required else f"{required-points:,} CP remaining"
-    balance=f"\nLifetime CP: **{lifetime:,}**" if include_lifetime else ""
-    return (f"{bar} **{points:,}/{required:,} CP**"+balance+
-            f"\n-# {status} • Cosmetic and retroactive CP do not count toward graduation. Use `/rank` for details.")
+    status="NP requirement met" if points>=required else f"{required-points:,} NP remaining"
+    balance=f"\nLifetime NP: **{lifetime:,}**" if include_lifetime else ""
+    return (f"{bar} **{points:,}/{required:,} NP**"+balance+
+            f"\n-# {status} • Cosmetic and retroactive NP do not count toward graduation. Use `/rank` for details.")
 
 def notice_content_key(embed):
     """Ignore server-populated CDN/proxy attributes when comparing owned cards."""
@@ -110,11 +110,11 @@ async def add_trial_cp_notice(embed,bot,guild,member,episode_id,*,include_lifeti
             pass
     value=progress_text(data,include_lifetime=include_lifetime)
     for i,field in enumerate(embed.fields):
-        if field.name=="Clan Points":
-            embed.set_field_at(i,name="Clan Points",value=value,inline=False)
+        if field.name in ("Novus Points","Clan Points"):
+            embed.set_field_at(i,name="Novus Points",value=value,inline=False)
             break
     else:
-        embed.add_field(name="Clan Points",value=value,inline=False)
+        embed.add_field(name="Novus Points",value=value,inline=False)
     return "unverified" if data is None else "met" if data["trial_points"]>=data["required_trial_points"] else "remaining"
 
 
@@ -124,7 +124,7 @@ def require_graduation_projection(expected, *, discord_id, episode_id, pathway,
 
     The authenticated provider is still required; the UI flag or an earlier
     display result cannot authorize membership. A changed extension requires
-    a fresh staff review even if the CP threshold was previously met.
+    a fresh staff review even if the NP threshold was previously met.
     """
     import datetime as dt
     if (not isinstance(expected,dict) or set(expected)!={"episode_id","pathway","deadline"}
@@ -135,6 +135,6 @@ def require_graduation_projection(expected, *, discord_id, episode_id, pathway,
         raise ValueError("Trial episode, pathway or deadline changed. Refresh the application review.")
     if (not valid_projection(projection,discord_id=discord_id,episode_id=episode_id,now=now)
             or projection["deadline"]!=int(deadline.timestamp())):
-        raise ValueError("Current trial CP verification unavailable. Refresh and retry.")
+        raise ValueError("Current trial NP verification unavailable. Refresh and retry.")
     if projection["trial_points"]<projection["required_trial_points"]:
-        raise ValueError("Trial member has not earned 300 eligible CP.")
+        raise ValueError("Trial member has not earned 300 eligible NP.")
