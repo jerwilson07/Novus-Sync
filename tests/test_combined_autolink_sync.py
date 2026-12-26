@@ -1,4 +1,4 @@
-"""The two staff commands delegate to the same reconciliation pipeline."""
+"""The staff account reconciliation command uses the canonical pipeline."""
 import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
@@ -18,12 +18,11 @@ class CombinedCommandTests(unittest.IsolatedAsyncioTestCase):
         await ConfigCog.autolink.callback(cog,interaction)
         run.assert_awaited_once_with(interaction)
 
-    async def test_syncall_compatibility_alias(self):
-        cog=TasksCog.__new__(TasksCog)
-        cog.run_full_sync=AsyncMock()
-        interaction=NS()
-        await TasksCog.syncall.callback(cog,interaction)
-        cog.run_full_sync.assert_awaited_once_with(interaction)
+    def test_retired_alias_does_not_remove_scheduler(self):
+        self.assertFalse(hasattr(TasksCog, "syncall"))
+        self.assertTrue(callable(TasksCog.run_full_sync))
+        self.assertTrue(hasattr(TasksCog.sync_roles_loop, "start"))
+        self.assertTrue(callable(TasksCog.sync_guild))
 
     async def test_shared_pipeline_links_before_role_sync_and_holds_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -60,3 +59,20 @@ class CombinedCommandTests(unittest.IsolatedAsyncioTestCase):
                     await cog._run_full_sync(NS(),guild)
                 self.assertEqual(order,["links","tenure"])
                 self.assertEqual(cog.get_wom_group.await_count,2)
+
+    async def test_audit_refuses_partial_or_wrong_group_before_tenure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wom_multi.db"
+            connect = sqlite3.connect
+            with connect(path) as db:
+                db.execute("CREATE TABLE guild_configs(guild_id INTEGER,group_id INTEGER)")
+                db.execute("INSERT INTO guild_configs VALUES(1,123)")
+            cog = TasksCog.__new__(TasksCog)
+            cog.prepare_tenure_history = AsyncMock()
+            interaction = NS(user=NS(roles=[NS(id=COUNCIL_ROLE_ID)]), guild=NS(id=1), response=NS(defer=AsyncMock()))
+            for data, status in [({"id":123,"memberCount":2,"memberships":[{"player":{"id":100,"username":"Fixture"}}]},200), ({"id":456,"memberCount":1,"memberships":[{"player":{"id":100,"username":"Fixture"}}]},200), ({"id":123,"memberCount":1,"memberships":[{"player":{"id":100,"username":"Fixture"}}]},503)]:
+                cog.get_wom_group = AsyncMock(return_value=(data,status))
+                with patch("cogs.tasks_cog.sqlite3.connect",side_effect=lambda _:connect(path)), patch("cogs.tasks_cog.notice",new=AsyncMock()) as notice, patch("cogs.tasks_cog.has_novus_command_permission",return_value=True):
+                    await TasksCog.audit.callback(cog,interaction)
+                    cog.prepare_tenure_history.assert_not_awaited()
+                    self.assertIn("complete Novus WOM roster",notice.await_args.args[2])
