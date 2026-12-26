@@ -89,6 +89,32 @@ class RetrospectiveTenureAuditTests(unittest.TestCase):
         self.assertEqual(apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster, backup_database=lambda c: None), [])
         self.assertEqual(self.cursor.execute("SELECT COUNT(*) FROM tenure_rejoin_episodes").fetchone()[0], 0)
 
+    def test_iron_bridge_and_verified_founder_alt(self):
+        self.cursor.execute("CREATE TABLE links (guild_id, discord_id, rsn, wom_id)")
+        self.cursor.execute("CREATE TABLE alt_links (guild_id, discord_id, rsn, wom_id)")
+        self.cursor.execute("INSERT INTO links VALUES (?, ?, ?, ?)",
+                            (NOVUS_GUILD_ID, 100, "Vecs", 730257))
+        self.cursor.execute("INSERT INTO links VALUES (?, ?, ?, ?)",
+                            (NOVUS_GUILD_ID, 101, "Iron Bridge", 1813287))
+        self.cursor.execute("INSERT INTO alt_links VALUES (?, ?, ?, ?)",
+                            (NOVUS_GUILD_ID, 100, "Founder alt", 3089518))
+        date = "2026-12-14T00:00:00+00:00"
+        roster = [{"player": {"id": i}, "clientSyncJoinedAt": date}
+                  for i in (730257, 1813287, 3089518)]
+        for i in (730257, 1813287, 3089518):
+            self.cursor.execute("INSERT INTO tenure_manual_credit VALUES (?, ?, ?, ?, ?)",
+                                (NOVUS_GUILD_ID, self.group, i, 90, date))
+        report = {r["player_id"]: r for r in live_audit_report(self.cursor, NOVUS_GUILD_ID, self.group, roster)}
+        self.assertEqual(report[3089518]["status"], "founder_alt_exempt")
+        changed = apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster,
+                                              backup_database=lambda c: None)
+        self.assertEqual([r["player_id"] for r in changed], [1813287])
+        self.assertEqual(apply_live_confirmed_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, roster,
+                                                     backup_database=lambda c: None), [])
+        self.cursor.execute("UPDATE alt_links SET discord_id=102 WHERE wom_id=3089518")
+        report = {r["player_id"]: r for r in live_audit_report(self.cursor, NOVUS_GUILD_ID, self.group, roster)}
+        self.assertEqual(report[3089518]["status"], "review_departure_or_rename")
+
     def test_persistent_backup_contains_original_database(self):
         import tempfile
         from pathlib import Path
