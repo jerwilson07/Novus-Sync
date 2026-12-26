@@ -31,6 +31,7 @@ from tenure_history import (
     cumulative_effective_join, record_roster, refresh_activity_history,
     set_manual_previous_tenure, prior_tenure, get_tenure_diagnostics,
     apply_tenure_resets, get_tenure_reset, REJOIN_POLICY_EFFECTIVE, parse_timestamp,
+    tenure_grace_review_required,
 )
 
 
@@ -2452,6 +2453,9 @@ class TasksCog(commands.Cog):
             effective_joined_at, prior_service = cumulative_effective_join(
                 cursor, guild_id, group_id, player_id, joined_at,
             )
+            tenure_review = tenure_grace_review_required(cursor, guild_id, group_id, player_id, joined_at)
+            if tenure_review:
+                effective_joined_at = None
             if reset_at and (joined_at is None or joined_at < reset_at):
                 joined_at = reset_at
 
@@ -2475,6 +2479,7 @@ class TasksCog(commands.Cog):
                     "wom_role": wom_role,
                     "joined_at": joined_at,
                     "effective_joined_at": effective_joined_at,
+                    "tenure_review": tenure_review,
                     "prior_service": prior_service,
                     "reset_at": reset_at,
                     "expected_rank": expected_rank,
@@ -2492,6 +2497,8 @@ class TasksCog(commands.Cog):
         account_tenures: list
     ):
         """Choose the highest independently earned linked-account tenure rank."""
+        if any(account.get("tenure_review") for account in account_tenures):
+            return None
 
         eligible = [
             account
@@ -8013,3 +8020,4 @@ async def setup(bot: commands.Bot):
     await bot.add_cog(
         TasksCog(bot)
     )
+

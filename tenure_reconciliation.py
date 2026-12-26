@@ -4,7 +4,8 @@ Use an authoritative, complete roster snapshot and a SQLite backup. The caller
 must independently verify the founder's stable WOM player ID and any rename
 or departure history before applying a report.
 """
-from tenure_history import cumulative_effective_join, iso, parse_timestamp, UTC
+from tenure_history import (cumulative_effective_join, iso, parse_timestamp, UTC,
+                            TENURE_RESTORE_EFFECTIVE, current_grace_decision, record_tenure_grace, get_tenure_reset, tenure_grace_review_required)
 from datetime import datetime
 
 
@@ -52,6 +53,14 @@ def audit_tenure(cursor, guild_id, group_id, memberships, *, founder_id,
             elif parse_timestamp(confirmed_rejoins.get(player_id)) == joined:
                 row["proposed_join"] = iso(joined)
                 row["status"] = "verified_rejoin" if effective != joined else "already_correct"
+            elif tenure_grace_review_required(cursor, guild_id, group_id, player_id, joined):
+                row["status"] = "review_grace_boundary"
+            elif current_grace_decision(cursor, guild_id, group_id, player_id, joined) == "restore":
+                existing_reset = get_tenure_reset(cursor, guild_id, group_id, player_id)
+                row["status"] = ("review_existing_reset" if existing_reset and existing_reset >= joined
+                                 else "verified_grace_restore")
+            elif current_grace_decision(cursor, guild_id, group_id, player_id, joined) == "reset":
+                row["status"] = "verified_grace_reset"
             elif effective == joined:
                 row["status"] = "already_correct"
             else:
@@ -85,7 +94,7 @@ def apply_verified_rejoins(cursor, guild_id, group_id, memberships, *, founder_i
     return applied
 
 
-def live_audit_report(cursor, guild_id, group_id, memberships):
+def live_audit_report(cursor, guild_id, group_id, memberships, *, now=None):
     """Resolve the founder from a unique verified primary, then dry-run all players."""
     founder_links = cursor.execute(
         "SELECT wom_id FROM links WHERE guild_id=? AND lower(trim(rsn))='vecs'",
@@ -101,7 +110,7 @@ def live_audit_report(cursor, guild_id, group_id, memberships):
     ).fetchall()
     if len(owners) != 1:
         raise ValueError("Founder identity has ambiguous ownership")
-    rows = audit_tenure(cursor, guild_id, group_id, memberships, founder_id=founder_id)
+    rows = audit_tenure(cursor, guild_id, group_id, memberships, founder_id=founder_id, now=now)
     # Owner-confirmed alt: only exempt if its unique saved linkage matches the founder.
     if founder_id == 730257:
         alt_owners = cursor.execute(
@@ -257,16 +266,33 @@ def backup_live_tenure_database(cursor):
 
 
 def apply_live_confirmed_rejoins(cursor, guild_id, group_id, memberships, *,
-                                backup_database=backup_live_tenure_database):
+                                backup_database=backup_live_tenure_database, now=None):
     """Apply staff-confirmed retrospective receipts; skip stale or unlinked IDs."""
     if guild_id != 1532817291048124466 or group_id != 25802:
         return []
-    report = live_audit_report(cursor, guild_id, group_id, memberships)
+    now = now or datetime.now(UTC)
+    report = live_audit_report(cursor, guild_id, group_id, memberships, now=now)
     founder = next(row["player_id"] for row in report if row["status"] == "founder_exempt")
     if founder != 730257:
         raise ValueError("Founder ID differs from verified production identity")
-    returned = confirmed_departure_rejoins(cursor, guild_id, group_id, memberships)
-    confirmed = {pid: value[0] for pid, value in returned.items()}
+    returned = confirmed_departure_rejoins(cursor, guild_id, group_id, memberships, now=now)
+    # The confirmed departure guard is independent of WOM activity and can
+    # prove same-day returns even when WOM reports midnight. Apply the new
+    # grace policy here too, not the legacy unconditional retrospective reset.
+    grace = {pid: value for pid, value in returned.items()
+             if parse_timestamp(value[0]) >= TENURE_RESTORE_EFFECTIVE}
+    if grace:
+        backup_database(cursor)
+        for pid, (joined, departed) in grace.items():
+            row = cursor.execute("""SELECT previous_join FROM tenure_confirmed_departures
+                WHERE guild_id=? AND group_id=? AND player_id=? AND departed_at=?""",
+                (guild_id, group_id, pid, departed)).fetchone()
+            record_tenure_grace(cursor, guild_id, group_id, pid, parse_timestamp(departed),
+                                parse_timestamp(joined), now,
+                                parse_timestamp(row[0]) if row else None)
+            cursor.execute("""INSERT OR IGNORE INTO tenure_confirmed_departure_returns
+                VALUES (?,?,?,?,?)""", (guild_id, group_id, pid, departed, joined))
+    confirmed = {pid: value[0] for pid, value in returned.items() if pid not in grace}
     for player_id, date in CONFIRMED_REJOIN_DATES.items():
         primaries = cursor.execute(
             "SELECT discord_id FROM links WHERE guild_id=? AND wom_id=?",
@@ -279,14 +305,14 @@ def apply_live_confirmed_rejoins(cursor, guild_id, group_id, memberships, *,
         if len(primaries) == 1 and not alts:
             confirmed.setdefault(player_id, date)
     candidates = audit_tenure(cursor, guild_id, group_id, memberships,
-                              founder_id=founder, confirmed_rejoins=confirmed)
+                              founder_id=founder, confirmed_rejoins=confirmed, now=now)
     changes = []
     if any(row["status"] == "verified_rejoin" for row in candidates):
-        backup_path = backup_database(cursor)
+        backup_path = None if grace else backup_database(cursor)
         import logging
         logging.getLogger("WOMBot").info("Verified tenure correction pre-write backup=%s", backup_path)
         changes = apply_verified_rejoins(cursor, guild_id, group_id, memberships,
-                                         founder_id=founder, confirmed_rejoins=confirmed)
+                                         founder_id=founder, confirmed_rejoins=confirmed, now=now)
     # Bind the first proven return once, even if legacy sync already corrected
     # its tenure. A later client-sync timestamp cannot reuse this departure.
     completed = {row["player_id"] for row in candidates
