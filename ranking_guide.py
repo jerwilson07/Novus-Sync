@@ -26,60 +26,150 @@ def label(key):
     return {"Pvm Pet":"PvM Pet","Master Ca":"Master CA","Grandmaster Ca":"Grandmaster CA","Jalrek-Jad":"JalRek-Jad"}.get(name,name)
 
 def render(policy,*,preview=False,icons=None):
+    """Member-facing copy only: all CP values and criteria come from policy."""
     icons=icons or {}
-    def rank_label(key):return (icons.get(key,EMOJIS.get(key,''))+' '+label(key)).strip()
     from ranking_guide_sprites import achievement_icon
-    def with_achievement_icon(key,name):return (icons.get(key,achievement_icon(key))+' '+name).strip()
-    """Exact published requirements; no unverified automatic CP promises."""
+    def marked(icon,name):
+        return f"{icon} {name}" if icon else name
+    def rank_label(key):
+        return marked(icons.get(key,EMOJIS.get(key,"")),label(key))
+    def with_achievement_icon(key,name):
+        return marked(icons.get(key,achievement_icon(key)),name)
+    def source_heading(src,name):
+        return marked(icons.get(src,EMOJIS.get(src,"")),name)
+    def section(name,lines):
+        return "**"+name+"**\n"+"\n".join(lines)
+    def points(value):
+        return f"**{value:,} CP**"
+
     drop,trial,community,pb=policy["drop"],policy["trial_membership"],policy["community"],policy["pb"]
-    intro=(f"**Clan Points (CP)** reward verified achievements and contributions. Use **/rank** to see your current rank, tenure, CP and next requirements.\n\n"
-        "Sync RuneProfile for automatic achievement detection, or submit proof privately through **/rank → Submit Achievement**. Only the verified primary account qualifies. Unverified achievements earn no credit until verified.\n\n"
-        f"**Trials:** Complete your assigned pathway, earn {trial['trial_points_required']:,} eligible CP during the current trial, and obtain staff approval. Cosmetics and retroactive achievements do not count toward the trial requirement. Approved CP and tenure carry forward; graduation does not spend CP.\n\n"
-        "**Tenure:** A confirmed departure resets tenure. Rejoining within 48 hours restores the previous eligible tenure, excluding time outside Novus. After 48 hours, tenure starts from the latest rejoin. Confirmed name changes are not departures.\n\n"
-        "Rank placement requires both verified tenure and CP. Staff and separately earned skill ranks are independent of membership progression.")
+    intro="\n\n".join((
+        "**Your rank**\nClan Points (CP) + verified tenure determine progression. Use **/rank** to view your CP, rank and next requirements.",
+        "**Achievement credit**\nRuneProfile is recommended, not required. Use **/rank → Submit Achievement** for manual proof. Verified primary accounts only; no credit until verified.",
+        f"**Trials**\nComplete your pathway + {points(trial['trial_points_required'])} earned during trial + staff approval. Cosmetics and retroactive CP do not count. Approved CP and tenure carry forward without deduction.",
+        "**Tenure**\nConfirmed departure pauses tenure. Return within 48 hours to restore earned tenure (time away excluded); after 48 hours, tenure restarts at rejoin. Verified RSN changes preserve tenure.",
+        "Staff and separate achievement ranks are independent of membership progression.",
+    ))
     if preview:intro=PREVIEW_BANNER+intro
-    ranks=[]
+
+    normal=[];prestige=[]
     raid_labels={"cox_cm":"CoX CM","tob_hm":"ToB HM","toa_expert":"ToA Expert","tfa":"TFA"}
+    raid_art={"cox_cm":"cox_cm","tob_hm":"tob_hm","toa_expert":"toa","tfa":"tfa"}
+    def raid_label(key):
+        return marked(icons.get(raid_art.get(key,key),EMOJIS.get(raid_art.get(key,key),"")),raid_labels.get(key,label(key)))
+    prestige_gates=[r for r in policy["rank_gates"] if r.get("minimum_raid_kc")]
+    shared_raid_keys=tuple(prestige_gates[0]["minimum_raid_kc"]) if prestige_gates else ()
+    shared_raid_display=bool(shared_raid_keys) and all(tuple(r["minimum_raid_kc"])==shared_raid_keys and len(set(r["minimum_raid_kc"].values()))==1 for r in prestige_gates)
     for row in policy["rank_gates"]:
-        line=f"**{rank_label(row['rank'])}** · {row['months']} mo · {row['points']:,} CP"
-        if row.get("minimum_ca_tier"):
-            line+="\n"+label(row["minimum_ca_tier"])+" CA · "+", ".join(f"{raid_labels[k]} {v}" for k,v in row["minimum_raid_kc"].items())+" · Staff approval"
-        ranks.append(line)
-    ranks.append("\n**Separate achievement ranks**")
+        line=f"**{rank_label(row['rank'])}** · {row['months']} mo · {points(row['points'])}"
+        if row.get("minimum_ca_tier") or row.get("minimum_raid_kc") or row.get("approval")=="staff":
+            requirements=[]
+            if row.get("minimum_ca_tier"):
+                ca=row["minimum_ca_tier"]
+                requirements.append(with_achievement_icon(ca+" ca",label(ca)+" CA"))
+            kc=row.get("minimum_raid_kc",{})
+            if kc:
+                requirements.append(f"{next(iter(kc.values()))} KC each" if shared_raid_display else " · ".join(f"{raid_label(k)} {v}" for k,v in kc.items()))
+            if row.get("approval")=="staff":requirements.append("Staff approval")
+            prestige.append(line+("\n"+ " · ".join(requirements) if requirements else ""))
+        else:
+            normal.append(line)
+    skills=[]
     for row in policy["skill_gates"]:
-        ranks.append(f"{rank_label(row['rank'])} · {row['months']} mo · {row['points']:,} CP · "+label(row["achievement"]))
-    ranks.append("Raid Elder is a separate staff-approved mentor role.")
-    fixed=[]
+        achievement=row["achievement"]
+        skills.append(f"**{rank_label(row['rank'])}** · {row['months']} mo · {points(row['points'])} · {label(achievement)}")
+    rank_sections=[section("Membership ranks",normal)]
+    if prestige:
+        if shared_raid_display:prestige.insert(0," · ".join(raid_label(k) for k in shared_raid_keys))
+        rank_sections.append(section("Prestige ranks",prestige))
+    rank_sections.append(section("Separate achievement ranks",skills))
+    rank_sections.append(f"{rank_label('raid_elder')} · Staff-approved mentor role.")
+    ranks="\n\n".join(rank_sections)
+
+    # Group by content and eligibility, never infer retroactivity from a category.
+    # Unrecognized future rewards still render, with eligibility from the policy.
+    groups=(
+        ("Combat achievements",("master ca","grandmaster ca")),
+        ("Capes, Quiver & Jad",("infernal cape","dizana's quiver","jalrek-jad")),
+        (source_heading("toa","Tombs of Amascut"),("fang ornament kit","masori crafting kit","menaphite ornament kit","ancient remnant","remnant of akkha","remnant of ba-ba","remnant of kephri","remnant of zebak")),
+        ("Other cosmetics",("blorva","radiant oathplate","ancient fabric")),
+        (source_heading("cox","Chambers of Xeric"),("twisted ancestral kit","metamorphic dust")),
+        (source_heading("tob","Theatre of Blood"),("sanguine ornament kit","holy ornament kit","sanguine dust")),
+        ("Pets",("pvm pet","skilling pet")),
+    )
+    fixed_points=policy["fixed_points"]
     retro=set(policy["transition"]["retroactive_achievement_keys"])
-    for key,points in policy["fixed_points"].items():
-        fixed.append(f"{with_achievement_icon(key,label(key))} · **{points:,} CP**"+(" · Retroactive" if key in retro else ""))
-    fixed.append("\nRetroactive credit is limited to the marked verified one-time achievements. Master and Grandmaster CA rewards stack. Kits earn credit once; eligible new pet drops may repeat. Historical pets and drops do not earn launch credit.")
-    comm=[f"Boss/Raid of the Week participation · **{community['botw_participation']} / {community['rotw_participation']} CP**",
-          f"Boss/Raid of the Week winner · **{community['botw_winner']} / {community['rotw_winner']} CP**",
-          f"Minimum participation: {community['competition_minimum_kc']['standard_boss']} boss KC or {community['competition_minimum_kc']['raid']} raid KC; winner credit does not stack with participation.",
-          f"Group/standard event attendance · **{community['standard_event_attendance']} CP**",
-          f"Event host · **{community['event_host']} CP**","Learner raid teacher · **"+str(community["learner_raid_teacher"])+" CP**",
-          f"Successful recruitment · **{community['successful_recruitment']} CP**",
-          f"Server boost · **{community['server_boost']} CP** (monthly cap {community['server_boost_cap_per_member_month']})",
-          f"Member of the Month · **{community['member_of_month']} CP**",
-          "Council may approve variable special-event rewards based on documented contributions. Event rewards require verified participation and applicable approval. No CP for ordinary boss or raid KC.",
-          "\n**Personal best improvements**",
-          " · ".join(f"#{n}: {v} CP" for n,v in pb["placement_points"].items()),"Eligible personal improvements only; placement is measured at approval and earned CP is retained if overtaken."]
-    # Do not promise retired event formats; their configured awards apply only
-    # if an authorized competition is actually held.
+    grouped={key for _,keys in groups for key in keys}
+    groups+= (("Other rewards",tuple(k for k in fixed_points if k not in grouped)),)
+    fixed=[]
+    for title,eligible_keys in (("Retroactive at launch",retro),("New completions only",set(fixed_points)-retro)):
+        blocks=[f"**{title}**"]
+        for name,keys in groups:
+            rows=[f"{with_achievement_icon(k,label(k))} · {points(fixed_points[k])}" for k in keys if k in eligible_keys and k in fixed_points]
+            if rows:blocks.append(f"*{name}*\n"+"\n".join(rows))
+        if len(blocks)>1:fixed.append("\n\n".join(blocks))
+    fixed.append("Kits/upgrades count once. Master + Grandmaster CA stack. Eligible new pets may repeat; no historical pets/drops.")
+    fixed="\n\n".join(fixed)
+
     b=community["bingo"];t=community["special_events"]
-    comm.extend(["\n**Special events (when held)**",f"Bingo participation {b['participation']} CP · third {b['third']} · second {b['second']} · first {b['first']} · MVP bonus {b['mvp_bonus']}. Placement rewards do not stack.",
-        f"Tournament participation {t['tournament_participation']} CP · winner {t['tournament_winner']} CP; no stacking. Other special events require Council approval."])
-    valuation=(f"**{drop['gp_per_point']:,} GP = 1 CP** · minimum {drop['minimum_points']} CP after individual split · maximum {drop['maximum_points_per_person_per_drop']} CP per eligible person per drop.\n\n"
-        "Use the verified effective GP value (the greater of the current Wiki quote and the listed floor), split by actual party size, then round each eligible share half up. Both players must be clan members in a duo; parties of three or more require at least two clan members. The drop must be received by an eligible clan member; only eligible clan members receive CP. FFA is ineligible. Missing encounter, party or price evidence is held for review, not guessed. Dink is preferred; manual proof is available when needed.\n\n"
-        "Floors below are minimum **GP values in millions**, not guaranteed individual CP. Megarares use verified market valuation. DT2 vestiges use ring value less 5M; Soulreaper components use one quarter of the axe value; Mokhaiotl cloth uses derived value from the completed gear. All retain their listed floor.\n\n**Worked examples**\n• 180M drop, 3 eligible clan members: 60 CP each.\n• 200M drop, 3 clan members + 2 guests: 40 CP per eligible clan member.\n• 400M solo drop: 250 CP (capped).")
+    comm="\n\n".join((
+        section("Weekly competitions",[
+            f"Boss of the Week · {points(community['botw_participation'])} participation / {points(community['botw_winner'])} winner",
+            f"Raid of the Week · {points(community['rotw_participation'])} participation / {points(community['rotw_winner'])} winner",
+            f"Minimum: {community['competition_minimum_kc']['standard_boss']} boss KC / {community['competition_minimum_kc']['raid']} raid KC. Winner and participation do not stack.",
+        ]),
+        section("Community contributions",[
+            f"Group/standard event · {points(community['standard_event_attendance'])}",
+            f"Event host · {points(community['event_host'])}",
+            f"Learner raid teacher · {points(community['learner_raid_teacher'])}",
+            f"Successful recruitment · {points(community['successful_recruitment'])}",
+            f"Server boost · {points(community['server_boost'])} (max {community['server_boost_cap_per_member_month']} CP/mo)",
+            f"Member of the Month · {points(community['member_of_month'])}",
+        ]),
+        section(marked(icons.get("pb1",EMOJIS.get("pb1","")),"Personal best improvements"),[
+            " · ".join(f"#{n} {points(v)}" for n,v in pb["placement_points"].items()),
+            "Personal improvements only; place at approval. Keep earned CP if overtaken.",
+        ]),
+        section("Special events (when held)",[
+            f"Bingo · Participation {points(b['participation'])} / 3rd {points(b['third'])} / 2nd {points(b['second'])} / 1st {points(b['first'])}",
+            f"MVP bonus · {points(b['mvp_bonus'])}",
+            f"Tournament · Participation {points(t['tournament_participation'])} / winner {points(t['tournament_winner'])}",
+            "Placement rewards do not stack.",
+        ]),
+        "Verified participation and applicable approval required. Other special-event rewards require Council approval. Ordinary boss/raid KC earns no CP.",
+    ))
+
+    valuation="\n\n".join((
+        f"**{drop['gp_per_point']//1000000}M GP = 1 CP**\n{drop['minimum_points']} CP minimum · {drop['maximum_points_per_person_per_drop']} CP cap per eligible member, per drop.",
+        section("Drop eligibility",[
+            "• Recipient must be an eligible clan member; FFA excluded.",
+            "• Duo: both clan members. Team of 3+: at least two.",
+            "• Split by total party size; only eligible clan members earn CP.",
+            f"• Dink preferred; manual proof within {drop['manual_window_days']} days. Missing encounter, party or price evidence requires review.",
+        ]),
+        section("Valuation",[
+            "Use the higher of verified Wiki value or listed floor. Round each individual share half up.",
+            "Floors are GP values, not guaranteed CP; megarares use market value.",
+        ]),
+        section("Examples",[
+            "180M / 3 clan members → **60 CP each**",
+            "200M / 3 clan + 2 guests → **40 CP per clan member**",
+            "400M solo → **250 CP** (cap)",
+        ]),
+        section("Special valuations",[
+            with_achievement_icon("vestiges","DT2 vestiges")+": ring value minus 5M",
+            with_achievement_icon("soulreaper axe components","Soulreaper components")+": axe value ÷ 4",
+            with_achievement_icon("mokhaiotl cloth","Mokhaiotl cloth")+": derived completed-gear value",
+            "All retain their listed floor.",
+        ]),
+    ))
 
     def floors(src):
         lines=[f"{with_achievement_icon(item,label(item))} · **{v}M GP**" for item,v in policy["minimum_gp_millions"][src].items()]
         if src in MEGAS and MEGAS[src].lower() in policy["megarares"]:
-            lines.append(f"{with_achievement_icon(MEGAS[src].lower(),label(MEGAS[src]))} · Market value")
+            lines.append(f"{with_achievement_icon(MEGAS[src].lower(),label(MEGAS[src]))} · **Market value**")
         return "\n".join(lines)
-    sections=(intro,"\n".join(ranks),"\n".join(fixed),"\n".join(comm),valuation)+tuple(floors(k) for k in SOURCES)
+    sections=(intro,ranks,fixed,comm,valuation)+tuple(floors(k) for k in SOURCES)
     result=[(("NOVUS | "+t) if i==0 else t,body) for i,(t,body) in enumerate(zip(TITLES,sections))]
     if any(len(body)>4096 for _,body in result):raise GuidePublicationError("Ranking guide section exceeds Discord limits")
     return result
