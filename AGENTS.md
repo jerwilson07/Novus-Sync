@@ -7,7 +7,7 @@
 - Do not add routine commands or member-facing clutter without a clear need. Preserve the established Novus visual and command patterns.
 
 ## Membership and tenure
-- The latest genuine in-game clan join determines tenure following each confirmed departure. There is no tenure grace period. Preserve continuity for confirmed RSN changes and the verified founder account ownership exemption.
+- After a confirmed genuine departure, tenure is inactive. A verified return within 48 hours inclusive restores only earned prior tenure; any longer absence starts from the latest genuine in-game join. Ambiguous timing holds rank placement for review. Preserve existing historical receipts until independently reconciled. Preserve continuity for confirmed RSN changes and the verified founder account ownership exemption.
 - Stable WOM player IDs, complete roster validation, documented departure events, and name-change checks are authoritative. Never treat a transient API error, roster omission, ambiguous rename, or matching name alone as proof of departure or reassignment.
 - A confirmed member-wide departure may remove only clan-owned roles. Preserve unrelated roles, Clan Friend access and existing staff protection/review boundaries.
 - Clan Points have a separate policy and ledger. Do not modify CP or create CP events to implement tenure-only changes.
