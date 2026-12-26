@@ -11,6 +11,9 @@ ROLE_IDS = {
     "expert": 1533600535309975675,
     "knight": 1533600636313145505,
     "paladin": 1533600723273781438,
+    "templar": 1581963954723356773,
+    "sovereign": 1581964662847836160,
+    "ascendant": 1581964748151324762,
     "challenger": 1537939415429546045,
     "vanguard": 1537939281409081354,
     "paragon": 1537939200295444540,
@@ -35,6 +38,9 @@ STAFF_IDS = frozenset(ROLE_IDS[name] for name in ("founder", "council", "moderat
 
 TENURE_NAMES = ("squire", "duellist", "inquisitor", "expert", "knight", "paladin")
 TENURE_IDS = frozenset(ROLE_IDS[name] for name in TENURE_NAMES)
+# CP evidence recognizes all existing ranks; legacy tenure writers stay six-rank only.
+CP_TENURE_NAMES = TENURE_NAMES + ("templar", "sovereign", "ascendant")
+CP_TENURE_IDS = frozenset(ROLE_IDS[name] for name in CP_TENURE_NAMES)
 ROLE_NAMES_BY_ID = {role_id: name for name, role_id in ROLE_IDS.items()}
 
 def canonical_role_names(member):
