@@ -2,7 +2,7 @@
 import datetime as dt
 import json
 from common import sanitize_rsn
-from novus_roles import ROLE_IDS, TENURE_IDS, STAFF_IDS
+from novus_roles import ROLE_IDS, CP_TENURE_IDS, STAFF_IDS
 from tenure_history import parse_timestamp
 
 UTC = dt.timezone.utc
@@ -11,11 +11,15 @@ MAX_CHECK_GAP = dt.timedelta(minutes=45)
 MIN_CHECKS = 20
 UNCERTAINTY_WINDOW = dt.timedelta(hours=4)
 MIN_CONFIRMED_CHECKS = 2
-CLAN_ROLE_IDS = TENURE_IDS | frozenset(ROLE_IDS[name] for name in (
+CLAN_ROLE_IDS = CP_TENURE_IDS | frozenset(ROLE_IDS[name] for name in (
     "member", "trial member", "challenger", "vanguard", "paragon",
     "master", "grandmaster", "raid elder", "infernal",
 ))
 PROTECTED_STAFF_IDS = STAFF_IDS | {ROLE_IDS["event coordinator"]}
+
+def has_departure_roles(role_ids):
+    """Scan all managed clan roles, including Member without a tenure role."""
+    return bool(CLAN_ROLE_IDS.intersection(role_ids))
 
 def key(name):
     return sanitize_rsn(name).casefold() if isinstance(name, str) else ""

@@ -71,7 +71,7 @@ Core Novus staff commands include:
 * `/autolink`: Match eligible Discord Member-role accounts to the Novus WOM group.
 * `/trials`: Review current in-game Trial Members and trial deadlines.
 
-Historical tenure runs automatically, without a staff command. For verified departures from December 18, 2026 (ET), every genuine in-game rejoin resets tenure immediately, regardless of absence duration. The first-rejoin 48-hour Clan Points grace is independent of tenure and is evaluated separately. Only confirmed stable WOM identity, departure and fresh in-game join evidence qualify; name changes or roster omissions alone do not count. Earlier departures retain the prior rule and confirmed reset history. The bot
+Historical tenure runs automatically, without a staff command. Every confirmed genuine departure starts a new tenure stint on the latest verified in-game rejoin, independent of CP grace; verified founder account ownership and confirmed name changes preserve continuity. Retrospective tenure-only corrections use explicit evidence, and the departure guard records verified member-wide absences for future returns. Legacy historical calculations still require evidence and are not a substitute for verification. The first-rejoin 48-hour Clan Points grace is independent of tenure and is evaluated separately. Only confirmed stable WOM identity, departure and fresh in-game join evidence qualify; name changes or roster omissions alone do not count. Earlier departures retain the prior rule and confirmed reset history. The bot
 periodically imports WOM group join and leave activity in small, API-friendly
 batches and accumulates separate periods of confirmed Novus membership. Time
 spent outside Novus is not credited. The daily rank sync uses the recovered
@@ -82,6 +82,10 @@ preserves observed periods going forward even if older activity is incomplete.
 Group membership timestamps can differ slightly from in-game clan dates.
 
 The operational allowlist in `main.py` controls Discord slash-command registration. Unlisted diagnostic commands are not published.
+
+## Private prelaunch migration evidence
+
+When the explicitly configured audit run and Council website run match, the existing evidence-only RuneProfile audit can refresh its immutable provider snapshot after 48 hours, for the first 14 days from the pinned baseline. At most one attempt per UTC day is persisted across restarts; the prior valid snapshot remains selected when a refresh is paused or unavailable. Council readback chooses the newest complete scoped snapshot within seven days and uses fresh roster/ledger reconciliation separately. This does not send reminders, award CP, or change roles.
 
 ## Native information commands
 

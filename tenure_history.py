@@ -321,6 +321,7 @@ def get_tenure_reset(cursor, guild_id, group_id, player_id):
     staff = cursor.execute("""SELECT reset_at FROM tenure_staff_exceptions
         WHERE guild_id=? AND group_id=? AND player_id=?
         AND (request_key LIKE 'confirmed-long-absence-20261130:%'
+             OR request_key LIKE 'verified-retrospective-rejoin:%'
              OR (request_key=? AND player_id=? AND group_id=25802))""",
         (guild_id, group_id, player_id, NORAIN_REJOIN_KEY, NORAIN_REJOIN_ID)).fetchall()
     valid = [stamp for (value,) in staff if (stamp := parse_timestamp(value))]
@@ -675,3 +676,4 @@ def get_tenure_diagnostics(cursor, guild_id, group_id, player_id, joined_at):
             cursor, guild_id, group_id, player_id
         ).total_seconds() / 86400,
     }
+

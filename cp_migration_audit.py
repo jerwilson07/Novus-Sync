@@ -1,4 +1,4 @@
-"""Opt-in, one-shot evidence-only launch diagnostic; no role/CP or provider writes."""
+"""Opt-in immutable launch diagnostics and bounded refresh; no role/CP or provider writes."""
 import asyncio
 import collections
 import datetime as dt
@@ -177,6 +177,95 @@ async def run(bot,root,path,load,run_id):
     except Exception as exc:
         log.warning("CP migration evidence audit withheld reason=%s",type(exc).__name__)
 
+# Prelaunch refreshes are scoped to the explicitly configured website audit.
+# Each report remains immutable. A bounded window prevents indefinite scans
+# after the migration review; a partial/paused scan never replaces evidence.
+REFRESH_AGE_SECONDS=48*3600
+REFRESH_WINDOW_SECONDS=14*86400
+REFRESH_CHECK_SECONDS=1800
+REFRESH_TRANSIENT=frozenset(("provider_paused","provider_unavailable"))
+
+
+def refresh_id(run_id, now):
+    import hashlib
+    scope=hashlib.sha256(run_id.encode()).hexdigest()[:16]
+    day=dt.datetime.fromtimestamp(now,dt.timezone.utc).strftime("%Y%m%d")
+    return f"refresh-{scope}-{day}"
+
+
+def select_report(root,run_id,now,*,max_age=7*86400):
+    """Return the newest complete, immutable report in the pinned scope."""
+    candidates=[]
+    try:
+        candidates.append(read_report(root,run_id,now,max_age=max_age))
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+        pass
+    # Look only at deterministic scoped filenames, not unsolicited reports.
+    for day in range(8):
+        try:
+            doc=read_report(root,refresh_id(run_id,now-day*86400),now,max_age=max_age)
+            if not any(row.get("status") in REFRESH_TRANSIENT for row in doc["members"]):
+                candidates.append(doc)
+        except (OSError,ValueError,TypeError,KeyError,AttributeError):
+            continue
+    if not candidates:
+        raise ValueError("No fresh scoped report")
+    return max(candidates,key=lambda doc:doc["roster_revalidated_at"])
+
+
+def claim_refresh(root,run_id,now):
+    """At most one refresh attempt per scoped UTC day, including restarts."""
+    folder=root/"cp_migration_audit"
+    if folder.is_symlink() or not folder.is_dir() or folder.stat().st_mode&0o077:
+        raise ValueError("Private audit directory unavailable")
+    marker=folder/(refresh_id(run_id,now)+".attempt")
+    try:
+        fd=os.open(marker,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+    except FileExistsError:
+        return False
+    os.close(fd)
+    return True
+
+
+async def refresh_once(bot,root,path,load,run_id,now):
+    """Refresh an aged selected audit only during the configured launch window."""
+    try:
+        # Require the explicitly authorized original baseline. Never select
+        # unrelated audits or extend the window based on a refreshed snapshot.
+        read_report(root,run_id,now,max_age=REFRESH_WINDOW_SECONDS)
+    except (OSError,ValueError,TypeError,KeyError,AttributeError):
+        return False
+    try:
+        selected=select_report(root,run_id,now)
+        if now-selected["roster_revalidated_at"]<REFRESH_AGE_SECONDS:
+            return False
+    except ValueError:
+        pass
+    if not claim_refresh(root,run_id,now):
+        return False
+    log.info("CP migration scoped provider refresh started; previous report retained until validated")
+    await run(bot,root,path,load,refresh_id(run_id,now))
+    try:
+        selected=select_report(root,run_id,int(__import__("time").time()))
+        log.info("CP migration scoped provider refresh selected audit_epoch=%s",selected["roster_revalidated_at"])
+    except ValueError:
+        log.warning("CP migration scoped provider refresh unavailable; no actions authorized")
+    return True
+
+
+async def run_and_refresh(bot,root,path,load,run_id,web_run_id):
+    import time
+    await run(bot,root,path,load,run_id)
+    if run_id!=web_run_id:
+        return
+    while not bot.is_closed():
+        try:
+            await refresh_once(bot,root,path,load,run_id,int(time.time()))
+        except Exception as exc:
+            log.warning("CP migration scoped provider refresh deferred reason=%s",type(exc).__name__)
+        await asyncio.sleep(REFRESH_CHECK_SECONDS)
+
+
 def start(bot,root,path,load,env):
     global _current_source
     _current_source=(bot,path,load)
@@ -186,7 +275,7 @@ def start(bot,root,path,load,env):
     if not re.fullmatch(r"[a-z0-9-]{8,48}",run_id):
         log.warning("CP migration audit invalid run scope")
         return
-    asyncio.create_task(run(bot,root,path,load,run_id),name="cp-migration-evidence-audit")
+    asyncio.create_task(run_and_refresh(bot,root,path,load,run_id,env.get("CP_MIGRATION_WEB_RUN_ID","")),name="cp-migration-evidence-audit")
 
 def read_report(root,run_id,now,*,max_age=86400):
     """Read one explicitly selected, fresh private diagnostic; never follow links."""
@@ -272,7 +361,7 @@ def attach_website_readback(app,root,env):
             return web.Response(status=503,headers=headers)
         try:
             async with lock:
-                doc=await asyncio.to_thread(read_report,root,run_id,int(time.time()),max_age=7*86400)
+                doc=await asyncio.to_thread(select_report,root,run_id,int(time.time()),max_age=7*86400)
                 if request.headers.get("X-Novus-Current-Roster")!="1":
                     return web.json_response({"nonce":nonce,"generated_at":int(time.time()),"report":doc},headers=headers)
                 current=None

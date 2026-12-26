@@ -9,12 +9,12 @@ from urllib.parse import quote
 import discord
 from discord.ext import commands,tasks
 from common import WOM_API_KEY, has_non_clan_role
-from novus_roles import GUILD_ID, TENURE_IDS
+from novus_roles import GUILD_ID
 from tenure_history import store_group_activity
 from departure_guard import (
     CLAN_ROLE_IDS, PROTECTED_STAFF_IDS, initialize, clear, roster_index,
     missing_accounts, departure_events, signature_for, observe, possible_rename, key,
-    paired_rename_possible, observe_absence, mark_uncertainty_alerted, clear_confirmation,
+    paired_rename_possible, observe_absence, mark_uncertainty_alerted, clear_confirmation, has_departure_roles,
 )
 
 logger = logging.getLogger("WOMBot")
@@ -225,18 +225,22 @@ class ClanDepartureCog(commands.Cog):
         # still required for new/rejoining members who have no Member role.
         candidates = []
         unresolved = []
+        unlinked = []
         seen_at = dt.datetime.now(dt.timezone.utc)
         roster_names = {key(row["player"].get("username")) for row in roster.values()}
         with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
             c = conn.cursor()
             for member in guild.members:
                 roles = {role.id for role in member.roles}
-                if member.bot or has_non_clan_role(member) or not roles.intersection(TENURE_IDS):
+                if member.bot or has_non_clan_role(member) or not has_departure_roles(roles):
                     clear(c,guild.id,member.id)
                     continue
                 accounts = self.accounts(c,guild.id,member.id)
-                if (not accounts or any(not key(name) or pid in roster or key(name) in roster_names
-                                        for name,pid in accounts)):
+                if not accounts or any(not key(name) for name,pid in accounts):
+                    unlinked.append(member.id)
+                    clear(c,guild.id,member.id)
+                    continue
+                if any(pid in roster or key(name) in roster_names for name,pid in accounts):
                     clear(c,guild.id,member.id)
                     continue
                 absence_ready, alert_due = observe_absence(c,guild.id,member.id,accounts,seen_at)
@@ -246,6 +250,11 @@ class ClanDepartureCog(commands.Cog):
                     unresolved.append((member.id,alert_due))
                     continue
                 candidates.append((member.id,accounts,absent,absence_ready,alert_due))
+        audit = (tuple(sorted(unlinked)), tuple(sorted(did for did,_ in unresolved)),
+                 tuple(sorted(row[0] for row in candidates)))
+        if audit != getattr(self, '_departure_audit_signature', None):
+            self._departure_audit_signature = audit
+            logger.info('Novus former-member role audit: unlinked=%s uncertain=%s candidates=%s', *audit)
         for did,due in unresolved:
             await self.uncertainty_notice(guild,did,"WOM identity not confirmed",due)
         if not candidates:
@@ -349,10 +358,23 @@ class ClanDepartureCog(commands.Cog):
                     clear(c,guild.id,did)
                     continue
             role_ids = {role.id for role in member.roles}
-            if member.bot or has_non_clan_role(member) or not role_ids.intersection(TENURE_IDS):
+            if member.bot or has_non_clan_role(member) or not has_departure_roles(role_ids):
                 with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
                     clear(conn.cursor(),guild.id,did)
                 continue
+            # The final guard verified the departure and its name history.
+            # Keep an independent tenure receipt even when staff roles are protected.
+            try:
+                from tenure_reconciliation import record_confirmed_tenure_departure
+                with closing(sqlite3.connect("wom_multi.db")) as conn,conn:
+                    recorded = record_confirmed_tenure_departure(
+                        conn.cursor(), guild.id, GROUP_ID, did, accounts, last_evidence,
+                        now=dt.datetime.now(dt.timezone.utc),
+                    )
+                if recorded:
+                    logger.info("Novus verified tenure departure discord=%s accounts=%s", did, recorded)
+            except Exception:
+                logger.exception("Novus tenure departure receipt deferred; existing safeguards unchanged")
             # Archive the final verified member-wide departure independently
             # of role removal, including protected staff. Keep CP disabled.
             try:
