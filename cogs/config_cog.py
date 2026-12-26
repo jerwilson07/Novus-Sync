@@ -964,6 +964,13 @@ class ConfigCog(commands.Cog):
                         if owner==user.id and pid is not None and sanitize_rsn(name or "").casefold() in selected_names:
                             ids[sanitize_rsn(name or "").casefold()]=pid
                 selected_ids=set(ids.values())
+                if clan_member and any(owner==user.id and pid is not None
+                        and sanitize_rsn(name or "").casefold() in selected_names
+                        and ids[sanitize_rsn(name or "").casefold()]!=pid
+                        for owner,name,pid in claims):
+                    conn.rollback()
+                    await notice(interaction,True,"A saved account name now resolves to a different WOM identity. Staff review required; no links or nickname were changed.",ephemeral=True)
+                    return
                 if any(owner!=user.id and (
                         sanitize_rsn(name or "").casefold() in selected_names or
                         (pid is not None and pid in selected_ids)) for owner,name,pid in claims):

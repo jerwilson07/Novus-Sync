@@ -164,6 +164,13 @@ class ManualLinkNicknameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.read("SELECT discord_id,rsn,wom_id FROM links"),[(3,"OldName",100)])
         self.member.edit.assert_not_awaited()
 
+    async def test_recycled_name_cannot_replace_saved_identity(self):
+        with self.real_connect(self.path) as c:
+            c.execute("INSERT INTO links VALUES (1,2,'Mavara',999)")
+        await self.link("Mavara")
+        self.assertEqual(self.read("SELECT rsn,wom_id FROM links"),[("Mavara",999)])
+        self.member.edit.assert_not_awaited()
+
     async def test_confirmed_rename_preserves_stable_identity(self):
         with self.real_connect(self.path) as c:
             c.execute("INSERT INTO links VALUES (1,2,'OldName',100)")
