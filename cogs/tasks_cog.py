@@ -1208,6 +1208,7 @@ class TasksCog(commands.Cog):
         self._one_time_case_sync_task = None
         self._last_staff_report_message_ids = {}
         self._nickname_pass_lock = asyncio.Lock()
+        self._manual_reconciliation_locks = {}
         self._nickname_catchup_task = start_logged_task(
             self._run_requested_nickname_catchup(), name="novus-nickname-catchup-until-verified")
 
@@ -5090,12 +5091,15 @@ class TasksCog(commands.Cog):
 
     @app_commands.command(
         name="syncall",
-        description="Immediately sync all linked Novus members."
+        description="Compatibility alias for /autolink (full Novus sync)."
     )
     async def syncall(
         self,
         interaction: discord.Interaction
     ):
+        await self.run_full_sync(interaction)
+
+    async def run_full_sync(self, interaction):
         if not has_novus_command_permission(
             interaction.user
         ):
@@ -5119,6 +5123,15 @@ class TasksCog(commands.Cog):
             )
             return
 
+        # Both staff entry points share one in-flight reconciliation per guild.
+        lock=self._manual_reconciliation_locks.setdefault(guild.id,asyncio.Lock())
+        if lock.locked():
+            await notice(interaction,True,"Novus reconciliation is already running.",ephemeral=True)
+            return
+        async with lock:
+            await self._run_full_sync(interaction,guild)
+
+    async def _run_full_sync(self,interaction,guild):
         conn = sqlite3.connect(
             "wom_multi.db"
         )
@@ -5147,7 +5160,7 @@ class TasksCog(commands.Cog):
             config[0]
         )
 
-        if not has_verifiable_wom_roster(group_data):
+        if not has_verifiable_wom_roster(group_data, config[0]):
             clear_staff_role_removal_candidates(c, guild.id)
             conn.commit()
             conn.close()
@@ -5157,6 +5170,26 @@ class TasksCog(commands.Cog):
             )
             return
 
+        # Link first from the exact same complete roster used by role/name sync.
+        # No SQLite transaction is kept open during Auto-Link's own writes.
+        conn.close()
+        config_cog=self.bot.get_cog("ConfigCog")
+        try:
+            if config_cog is None:
+                raise ValueError("Auto-Link unavailable")
+            if not guild.chunked:
+                await guild.chunk()
+            if not guild.chunked:
+                raise ValueError("Discord membership cache incomplete")
+            autolink_result=await config_cog.run_autolink_for_guild(guild,group_data)
+            if autolink_result.get("error"):
+                raise ValueError("Auto-Link incomplete")
+        except Exception:
+            logger.exception("Manual reconciliation withheld: Auto-Link incomplete")
+            await notice(interaction,True,"Auto-Link could not complete. Role and nickname synchronization was not run.",ephemeral=True)
+            return
+        conn=sqlite3.connect("wom_multi.db")
+        c=conn.cursor()
         await self.prepare_tenure_history(c, guild, group_data)
 
         c.execute(
@@ -5173,6 +5206,7 @@ class TasksCog(commands.Cog):
 
         checked = 0
         changed = 0
+        nickname_updates = 0
         automatic_promotions = []
         wom_name_updates = []
         inactive_member_cleanups = []
@@ -5283,6 +5317,7 @@ class TasksCog(commands.Cog):
             ):
                 changed += 1
 
+            nickname_updates += bool(result.get("nickname_updated_from_wom"))
             if result.get(
                 "primary_rsn_changed"
             ):
@@ -5406,6 +5441,15 @@ class TasksCog(commands.Cog):
         conn.commit()
         conn.close()
 
+        # Reuse the same validated roster for trial-member nicknames; no second WOM request.
+        if guild.id == NOVUS_GUILD_ID:
+            try:
+                async with self._nickname_pass_lock:
+                    trial_names=await self.run_hourly_nickname_pass(group_data=group_data,trials_only=True)
+                nickname_updates += (trial_names or {}).get("updated",0)
+            except Exception:
+                logger.exception("Manual trial nickname pass failed")
+                failed_members.append("- Trial nickname pass could not finish; scheduled retry remains active.")
         clan_members = len(
             group_data.get("memberships", [])
         )
@@ -5415,7 +5459,8 @@ class TasksCog(commands.Cog):
         response = (
             "**Novus Sync Complete**\n\n"
             f"Clan accounts: **{clan_members}** | Linked members checked: **{checked}**\n"
-            f"Members changed: **{changed}**"
+            f"Members changed: **{changed}** | Nicknames updated: **{nickname_updates}**"
+            f"\nAuto-Link: **{len(autolink_result['linked_members'])}** new | **{len(autolink_result['repaired_members'])}** repaired | **{len(autolink_result['alt_links_added'])}** alts"
         )
         logger.info(
             "Manual sync guild=%s clan_accounts=%s checked=%s changed=%s "
@@ -5432,6 +5477,12 @@ class TasksCog(commands.Cog):
         )
 
         sections = []
+        if autolink_result.get("unmatched_members"):
+            reviews=autolink_result["unmatched_members"]
+            details=autolink_result.get("unmatched_discord_details",{})
+            rows=[f"- {member.mention}: {details.get(member.id,(None,'Needs review'))[1]}" for member in reviews[:10]]
+            if len(reviews)>10: rows.append(f"...and {len(reviews)-10} more.")
+            sections.append("**Unmatched Discord Members**\n"+"\n".join(rows))
 
         if inactive_member_cleanups:
             sections.append(
@@ -5561,7 +5612,7 @@ class TasksCog(commands.Cog):
 
         await notice(interaction, True, 
             response,
-            ephemeral=True
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
         )
         try:
             acknowledge_weekly_sync_issues(weekly_state, response.splitlines(), issue_day)
@@ -7092,7 +7143,7 @@ class TasksCog(commands.Cog):
                 logger.exception("Novus nickname catch-up pass failed; retrying")
             await asyncio.sleep(60)
 
-    async def run_hourly_nickname_pass(self):
+    async def run_hourly_nickname_pass(self, *, group_data=None, trials_only=False):
         guild = self.bot.get_guild(NOVUS_GUILD_ID)
         if guild is None:
             return
@@ -7107,7 +7158,10 @@ class TasksCog(commands.Cog):
             return
         if not links:
             return {}
-        group, status = await self.get_wom_group(config[0])
+        if group_data is None:
+            group, status = await self.get_wom_group(config[0])
+        else:
+            group,status=group_data,200
         if not has_verifiable_wom_roster(group) or group.get("id") != config[0]:
             logger.warning("Hourly nickname pass skipped: WOM roster unavailable (%s)", status)
             return
@@ -7121,11 +7175,15 @@ class TasksCog(commands.Cog):
             return
         linked_ids = {pid for _,_,pid in links if type(pid) is int}
         linked_ids.update(pid for rows in alts.values() for _,pid in rows if type(pid) is int)
-        await self.refresh_clan_chat_spelling(guild, memberships, linked_ids)
+        if not trials_only:
+            await self.refresh_clan_chat_spelling(guild, memberships, linked_ids)
         counts = {}
         for did, rsn, pid in links:
             member = guild.get_member(did)
             if member is None:
+                continue
+            if trials_only and (has_novus_member_role(member) or not any(
+                    getattr(role,"name","").strip().casefold()=="trial member" for role in member.roles)):
                 continue
             # Resolve all spelling preferences before Discord I/O; no DB write
             # transaction is held across member.edit().
