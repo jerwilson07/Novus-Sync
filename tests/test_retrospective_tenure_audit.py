@@ -1,0 +1,78 @@
+import datetime
+import sqlite3
+import unittest
+
+from tenure_history import initialize_tenure_tables, NOVUS_GUILD_ID, UTC
+from tenure_reconciliation import audit_tenure, apply_verified_rejoins, live_audit_report
+
+
+class RetrospectiveTenureAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.cursor = self.db.cursor()
+        initialize_tenure_tables(self.cursor)
+        self.group = 25802
+        self.join = "2026-12-18T00:00:00+00:00"
+        self.roster = [{"player": {"id": i}, "clientSyncJoinedAt": self.join} for i in (1, 2, 3, 4, 5)]
+        for i in (1, 2, 3, 4):
+            self.cursor.execute("INSERT INTO tenure_manual_credit VALUES (?, ?, ?, ?, ?)",
+                                (NOVUS_GUILD_ID, self.group, i, 90, self.join))
+
+    def audit(self, **kw):
+        return audit_tenure(self.cursor, NOVUS_GUILD_ID, self.group, self.roster,
+                            founder_id=1, now=datetime.datetime(2026, 12, 25, tzinfo=UTC), **kw)
+
+    def test_verified_rejoin_and_exemptions(self):
+        before = list(self.db.iterdump())
+        rows = {r["player_id"]: r for r in self.audit(confirmed_rejoins={1: self.join, 2: self.join},
+                                                     confirmed_renames={3: self.join})}
+        self.assertEqual(rows[1]["status"], "founder_exempt")
+        self.assertEqual(rows[2]["status"], "verified_rejoin")
+        self.assertEqual(rows[2]["proposed_join"], self.join)
+        self.assertEqual(rows[3]["status"], "confirmed_rename_preserve")
+        self.assertEqual(rows[4]["status"], "review_departure_or_rename")
+        self.assertEqual(rows[5]["status"], "already_correct")
+        self.assertEqual(list(self.db.iterdump()), before)
+
+    def test_apply_only_verified_rejoin_and_idempotent(self):
+        kwargs = dict(founder_id=1, confirmed_rejoins={1: self.join, 2: self.join},
+                      confirmed_renames={3: self.join},
+                      now=datetime.datetime(2026, 12, 25, tzinfo=UTC))
+        applied = apply_verified_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, self.roster, **kwargs)
+        self.assertEqual([r["player_id"] for r in applied], [2])
+        self.assertEqual(self.audit()[1]["status"], "already_correct")
+        self.assertEqual(apply_verified_rejoins(self.cursor, NOVUS_GUILD_ID, self.group, self.roster, **kwargs), [])
+        self.assertEqual(self.cursor.execute("SELECT COUNT(*) FROM tenure_rejoin_episodes").fetchone()[0], 0)
+        self.assertEqual(self.cursor.execute("SELECT COUNT(*) FROM tenure_manual_credit").fetchone()[0], 4)
+
+    def test_live_report_resolves_unique_founder_link(self):
+        self.cursor.execute("CREATE TABLE links (guild_id, discord_id, rsn, wom_id)")
+        self.cursor.execute("CREATE TABLE alt_links (guild_id, discord_id, rsn, wom_id)")
+        self.cursor.execute("INSERT INTO links VALUES (?, ?, ?, ?)",
+                            (NOVUS_GUILD_ID, 100, "Vecs", 1))
+        before = list(self.db.iterdump())
+        rows = live_audit_report(self.cursor, NOVUS_GUILD_ID, self.group, self.roster)
+        self.assertEqual(rows[0]["status"], "founder_exempt")
+        self.assertEqual(rows[1]["status"], "review_departure_or_rename")
+        self.assertEqual(list(self.db.iterdump()), before)
+        self.cursor.execute("INSERT INTO alt_links VALUES (?, ?, ?, ?)",
+                            (NOVUS_GUILD_ID, 101, "Other", 1))
+        with self.assertRaises(ValueError):
+            live_audit_report(self.cursor, NOVUS_GUILD_ID, self.group, self.roster)
+
+    def test_stale_confirmation_does_not_apply(self):
+        rows = self.audit(confirmed_rejoins={2: "2026-12-17T00:00:00+00:00"})
+        self.assertEqual(rows[1]["status"], "review_departure_or_rename")
+
+    def test_missing_founder_fails_closed(self):
+        self.roster = self.roster[1:]
+        with self.assertRaises(ValueError):
+            self.audit()
+
+    def test_duplicate_identity_fails_closed(self):
+        self.roster.append(self.roster[0])
+        with self.assertRaises(ValueError):
+            self.audit()
+
+if __name__ == "__main__":
+    unittest.main()
