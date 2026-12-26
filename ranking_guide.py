@@ -8,7 +8,7 @@ from novus_brand_palette import CHAMPAGNE
 from novus_emojis import EMOJIS,EMOJI_DATA
 DROP_CHANNEL_ID=1532827868155871342
 TRIAL_CP_TEXT="Complete your pathway, earn **300 eligible trial CP**, and obtain staff approval. Cosmetics and retroactive achievements do not count toward the trial requirement. Approved CP and tenure carry forward."
-PREVIEW_BANNER="**Launch: January 1, 2027**\nCP earnings, retroactive credit, achievement submissions and new rank placement are not active yet. The values below are the planned launch rules. Existing ranks remain in effect until activation.\n\n"
+PREVIEW_BANNER="**Effective January 1, 2027**\n\n"
 SOURCE_LABELS={"cox":"Chambers of Xeric","tob":"Theatre of Blood","toa":"Tombs of Amascut","tfa":"The Fractured Archive",
     "nightmare":"Nightmare / Phosani","yama":"Yama","dt2":"Desert Treasure II","colosseum":"Fortis Colosseum","nex":"Nex","doom":"Doom of Mokhaiotl"}
 RAIDS=("cox","tob","toa","tfa")
@@ -30,7 +30,7 @@ def render(policy,*,preview=False,icons=None):
         f"**Trials:** Complete your assigned pathway, earn {trial['trial_points_required']:,} eligible CP during the current trial, and obtain staff approval. Cosmetics and retroactive achievements do not count toward the trial requirement. Approved CP and tenure carry forward; graduation does not spend CP.\n\n"
         "**Tenure:** A confirmed departure resets tenure. Rejoining within 48 hours restores the previous eligible tenure, excluding time outside Novus. After 48 hours, tenure starts from the latest rejoin. Confirmed name changes are not departures.\n\n"
         "Rank placement requires both verified tenure and CP. Staff and separately earned skill ranks are independent of membership progression.")
-    if preview:intro=PREVIEW_BANNER+intro.replace("Use **/rank** to see your current rank, tenure, CP and next requirements.","From launch, use **/rank** to see your current rank, tenure, CP and next requirements.").replace("or submit proof privately","or from launch submit proof privately")
+    if preview:intro=PREVIEW_BANNER+intro
     ranks=[]
     raid_labels={"cox_cm":"CoX CM","tob_hm":"ToB HM","toa_expert":"ToA Expert","tfa":"TFA"}
     for row in policy["rank_gates"]:
@@ -123,4 +123,4 @@ def embed_batches(embeds):
 def welcome_rank_line(guild):
     channel=guide_channel(guild)
     if channel is None:return ""
-    return f"**Ranking System:** From the January 1 launch, use `/rank` for CP, tenure, rank progression and achievement submissions. Select **Ranking System** in Explore Novus or check the pinned reference in <#{channel.id}>."
+    return f"**Ranking System:** Use `/rank` for CP, tenure, rank progression and achievement submissions. Select **Ranking System** in Explore Novus or check the pinned reference in <#{channel.id}>."
