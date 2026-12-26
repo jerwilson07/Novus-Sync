@@ -731,7 +731,12 @@ def welcome_text(guild,*,trial=False):
         exact = [emoji for emoji in matches if emoji.name.casefold() == key]
         chosen = exact[0] if len(exact) == 1 else (matches[0] if len(matches) == 1 else None)
         tokens[key] = f"{chosen} " if chosen else ""
-    return tidy_welcome_resources(WELCOME_TEXT.format(**tokens))
+    from ranking_guide import welcome_rank_line
+    text=tidy_welcome_resources(WELCOME_TEXT.format(**tokens))
+    rank_line=welcome_rank_line(guild)
+    if rank_line:
+        text=text.replace("\n\nSee you on 346!", "\n\n"+rank_line+"\n\nSee you on 346!")
+    return text
 
 
 def is_staff(member):

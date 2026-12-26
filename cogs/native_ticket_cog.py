@@ -424,12 +424,12 @@ STANDARD_OPTIONS = (
     ("rules", "Rules"),
     ("requirements", "Membership Requirements"),
     ("trials", "Trial Pathways"),
-    ("ranks", "Clan Ranks"),
+    ("ranks", "Ranking System"),
     ("diary", "PvM Diary"),
 )
 
 
-COMMUNITY_RULES_DESCRIPTION = "Novus is a PvM-first, social-second clan built on high-quality gameplay, continuous improvement and mutual respect. We value skill, accountability and teamwork without ego or unnecessary drama.\n\n**Our Culture**\nLeave your ego at the door. Confidence and friendly banter are welcome; elitism, gatekeeping, belittling others and unnecessary drama are not. Accept constructive feedback, own your mistakes and respect your teammates' time.\n\n**Game Integrity**\nFollow Jagex's rules. Botting, RWT, cheating and promoting prohibited activities are not tolerated. Scamming, luring or intentionally deceiving members will result in **immediate removal**.\n\n**PvM & Splits**\nAll PvM is split by default. FFA requires unanimous agreement before the activity begins, including Ironmen. The requesting player must retain proof of agreement.\nArrive prepared, bring appropriate gear and play to the best of your ability. No intentional griefing, flaming, raging or excessive blaming.\n\n**Respect & Communication**\nNo harassment, discrimination, personal attacks, stalking or intimidation. Racism, slurs and hate speech may result in immediate removal or a permanent ban. Keep personal disputes and divisive political discussions out of Novus.\n\n**Discord & Voice Channels**\nUse designated channels for conversations, LFG and media. No spam, excessive pings or unapproved advertising. Respect others in voice chat; minimize background noise, talking over others and disruptions during PvM.\n\n**Item Loans**\nLoans are at the lender's own risk. Full-value collateral and supporting evidence are strongly encouraged.\n\n**Membership & Tenure**\nDepartures and returns are subject to our established membership and tenure policies. Reinstatement is at staff discretion.\n\n**Disciplinary Process**\nWarnings, temporary restrictions or removal may be issued based on the severity and recurrence of misconduct. Staff reserve the right to address behavior that negatively impacts the community, even if not explicitly listed above.\n\n**Earn your achievements. Respect your teammates. Enjoy the game.**"
+COMMUNITY_RULES_DESCRIPTION = "Novus is a PvM-first, social-second clan built on high-quality gameplay, continuous improvement and mutual respect. We value skill, accountability and teamwork without ego or unnecessary drama.\n\n**Our Culture**\nLeave your ego at the door. Confidence and friendly banter are welcome; elitism, gatekeeping, belittling others and unnecessary drama are not. Accept constructive feedback, own your mistakes and respect your teammates' time.\n\n**Game Integrity**\nFollow Jagex's rules. Botting, RWT, cheating and promoting prohibited activities are not tolerated. Scamming, luring or intentionally deceiving members will result in **immediate removal**.\n\n**PvM & Splits**\nAll PvM is split by default. FFA requires unanimous agreement before the activity begins, including Ironmen. The requesting player must retain proof of agreement.\nArrive prepared, bring appropriate gear and play to the best of your ability. No intentional griefing, flaming, raging or excessive blaming.\n\n**Respect & Communication**\nNo harassment, discrimination, personal attacks, stalking or intimidation. Racism, slurs and hate speech may result in immediate removal or a permanent ban. Keep personal disputes and divisive political discussions out of Novus.\n\n**Discord & Voice Channels**\nUse designated channels for conversations, LFG and media. No spam, excessive pings or unapproved advertising. Respect others in voice chat; minimize background noise, talking over others and disruptions during PvM.\n\n**Item Loans**\nLoans are at the lender's own risk. Full-value collateral and supporting evidence are strongly encouraged.\n\n**Membership & Tenure**\nConfirmed departures reset tenure. Rejoining within 48 hours restores prior eligible tenure, excluding time outside Novus; later returns start from the latest rejoin. Confirmed name changes preserve tenure. Reinstatement is at staff discretion.\n\n**Disciplinary Process**\nWarnings, temporary restrictions or removal may be issued based on the severity and recurrence of misconduct. Staff reserve the right to address behavior that negatively impacts the community, even if not explicitly listed above.\n\n**Earn your achievements. Respect your teammates. Enjoy the game.**"
 
 def community_rules_embed():
     return discord.Embed(title="✦ NOVUS | Code of Conduct",
@@ -475,7 +475,7 @@ class StandardInfoView(discord.ui.View):
         menu=discord.ui.Select(custom_id=STANDARD_SELECT_ID,placeholder="Explore Novus",
             min_values=1,max_values=1,
             options=[discord.SelectOption(label=label,value=key,default=False,
-                emoji="<:paragon:1537938580008206357>" if key=="diary" else None)
+                emoji="<:paragon:1537938580008206357>" if key=="diary" else "<:Duellist:1533593935136686100>" if key=="ranks" else None)
                 for key,label in STANDARD_OPTIONS])
         async def callback(interaction):
             values=(interaction.data or {}).get("values",[])
@@ -492,6 +492,17 @@ class StandardInfoView(discord.ui.View):
                 or interaction.message.author.id!=self.cog.bot.user.id):
             return await interaction.response.send_message("This panel is unavailable.",ephemeral=True)
         guild=interaction.guild
+        from ranking_guide import guide_channel,read_guide,embed_batches,TRIAL_CP_TEXT
+        if kind=="ranks" and guide_channel(guild) is not None:
+            await interaction.response.edit_message(view=StandardInfoView(self.cog),allowed_mentions=NO_MENTIONS)
+            try:
+                channel,embeds=await read_guide(guild)
+                for batch in embed_batches(embeds):
+                    await interaction.followup.send(embeds=batch,ephemeral=True,allowed_mentions=NO_MENTIONS)
+            except Exception:
+                logger.warning("Ranking guide readback unavailable")
+                await interaction.followup.send("The ranking guide is being updated. Please try again shortly.",ephemeral=True,allowed_mentions=NO_MENTIONS)
+            return
         def icon(name):
             matches=[e for e in guild.emojis if e.name.casefold()==name.casefold()]
             return (str(matches[0])+" ") if len(matches)==1 else ""
@@ -549,7 +560,7 @@ class StandardInfoView(discord.ui.View):
                 label=rank.name if rank else name.title()
                 duration="Upon full membership" if months==0 else f"{months} month"+("s" if months!=1 else "")
                 lines.append(f"{icon(name)}**{label}:** {duration}")
-            embed=discord.Embed(title="NOVUS | Clan Ranks",color=CHAMPAGNE,
+            embed=discord.Embed(title="NOVUS | Ranking System Preview",color=CHAMPAGNE,
                 description="Clan tenure ranks are currently based on your in-game clan join date.\n\n"+"\n".join(lines)+
                 "\n\n**✦ Coming Soon**\nA new era of Novus progression. Earn **Clan Points (CP)** through PvM achievements and contributions, and work toward three new ranks:\n\n**Templar · Sovereign · Ascendant**\n\n*Preview only. Current rank requirements remain in effect.*")
         else:
@@ -559,6 +570,8 @@ class StandardInfoView(discord.ui.View):
                 description="\n".join(icon(n)+f"**{n.title()}**" for n in ("challenger","vanguard","paragon"))+
                 f"\n\nUse `/diary` to view your qualifying times and eligibility.\n\n[Open a PvM Diary Application]({target}) once eligible for a tier.")
             filename="pvm-diary.png"
+        if kind in ("requirements","trials") and guide_channel(guild) is not None:
+            embed.description+="\n\n"+TRIAL_CP_TEXT+" See **Ranking System** in this menu."
         # Acknowledge the component by replacing its view with an unselected
         # menu. Keep the information private in a followup, not on the panel.
         await interaction.response.edit_message(view=StandardInfoView(self.cog),

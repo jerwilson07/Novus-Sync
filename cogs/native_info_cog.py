@@ -59,7 +59,9 @@ Find teammates and select your activity notifications in <#{CREATE_LFG_CHANNEL}>
 See you on 346!"""
 COMMANDS = frozenset({"reqs", "trial", "ranks", "welcome", "icon", "banner"})
 
-def build_embed(name):
+def build_embed(name, guild=None):
+    from ranking_guide import guide_channel,welcome_rank_line,TRIAL_CP_TEXT
+    guide=guide_channel(guild)
     if name == "reqs":
         e = discord.Embed(color=COLOR,
             description=f"## NOVUS | Membership Requirements\nMeet **one** of the following:\n\n**1. 200+ raid KC** {RAIDS}\n\n**2.** {EMOJIS['infernal']} or {EMOJIS['quiver']} + **100+ raid KC** {RAIDS}")
@@ -67,6 +69,7 @@ def build_embed(name):
             f"- **{title}:** {duration}. {action}"
             for title, duration, action in PATHWAYS)
         e.description += "\n\n-# Use `!trial` for additional information."
+        if guide:e.description+="\n\n"+TRIAL_CP_TEXT
         return e
     if name == "trial":
         sections = []
@@ -76,8 +79,10 @@ def build_embed(name):
         return discord.Embed(color=COLOR, description=
             "## NOVUS | Trial Membership Pathways\n"
             "Applicants may satisfy entry requirements by completing **one** of the following pathways:\n\n"
-            + "\n\n".join(sections))
+            + "\n\n".join(sections)+(("\n\n"+TRIAL_CP_TEXT) if guide else ""))
     if name == "ranks":
+        if guide:
+            return discord.Embed(color=COLOR,description=f"## NOVUS | Ranking System\n\nUse **/rank** for personal progression and achievement submissions. Read the full guide in <#{guide.id}> or select **Ranking System** in The Standard menu.")
         sections = []
         for title, entries in RANK_SECTIONS:
             sections.append("### " + title + "\n" + "\n\n".join(
@@ -86,7 +91,7 @@ def build_embed(name):
             "## NOVUS | Clan Ranks\n\n" + "\n\n".join(sections)
             + "\n\n-# PvM Achievement and Specialty ranks require a minimum of 3 months in Novus.")
     if name == "welcome":
-        return discord.Embed(description="## NOVUS | Welcome\n\n" + WELCOME, color=COLOR)
+        return discord.Embed(description="## NOVUS | Welcome\n\n" + WELCOME + (("\n\n"+welcome_rank_line(guild)) if guide else ""), color=COLOR)
     return discord.Embed(color=COLOR)
 
 class NativeInfo(commands.Cog):
@@ -112,7 +117,7 @@ class NativeInfo(commands.Cog):
         if name in ASSET_KEYS and path is None and name not in ARTWORK_URLS:
             LOG.warning("Native info artwork not configured for %s; response withheld", name)
             return
-        embed = build_embed(name)
+        embed = build_embed(name, message.guild)
         kwargs = {"embed": embed, "allowed_mentions": discord.AllowedMentions.none()}
         if path:
             file = discord.File(path, filename=path.name)
