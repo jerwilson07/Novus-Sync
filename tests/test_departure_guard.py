@@ -82,6 +82,15 @@ class DepartureGuardTests(unittest.TestCase):
         self.assertTrue(has_departure_roles({ROLE_IDS["grandmaster"]}))
         self.assertFalse(has_departure_roles({ROLE_IDS["verified"], ROLE_IDS["clan friend"]}))
 
+    def test_all_nine_cp_tenure_roles_are_departure_candidates(self):
+        from novus_roles import CP_TENURE_IDS, TENURE_IDS
+        self.assertEqual(len(TENURE_IDS),6)  # legacy promotion ladder unchanged
+        self.assertEqual(len(CP_TENURE_IDS),9)
+        for name in ('templar','sovereign','ascendant'):
+            self.assertNotIn(ROLE_IDS[name],TENURE_IDS)
+            self.assertIn(ROLE_IDS[name],CLAN_ROLE_IDS)
+            self.assertTrue(has_departure_roles({ROLE_IDS[name]}))
+
     def test_only_clan_roles_removed(self):
         for name in ("verified","clan friend","founder","council","moderator","trial moderator","event coordinator"):
             self.assertNotIn(ROLE_IDS[name],CLAN_ROLE_IDS)
