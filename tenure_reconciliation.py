@@ -83,3 +83,23 @@ def apply_verified_rejoins(cursor, guild_id, group_id, memberships, *, founder_i
         if cursor.rowcount:
             applied.append(row)
     return applied
+
+
+def live_audit_report(cursor, guild_id, group_id, memberships):
+    """Resolve the founder from a unique verified primary, then dry-run all players."""
+    founder_links = cursor.execute(
+        "SELECT wom_id FROM links WHERE guild_id=? AND lower(trim(rsn))='vecs'",
+        (guild_id,),
+    ).fetchall()
+    if len(founder_links) != 1 or type(founder_links[0][0]) is not int:
+        raise ValueError("Founder stable primary link not verified")
+    founder_id = founder_links[0][0]
+    owners = cursor.execute(
+        "SELECT discord_id FROM links WHERE guild_id=? AND wom_id=? UNION ALL "
+        "SELECT discord_id FROM alt_links WHERE guild_id=? AND wom_id=?",
+        (guild_id, founder_id, guild_id, founder_id),
+    ).fetchall()
+    if len(owners) != 1:
+        raise ValueError("Founder identity has ambiguous ownership")
+    rows = audit_tenure(cursor, guild_id, group_id, memberships, founder_id=founder_id)
+    return sorted(rows, key=lambda row: row["player_id"])
