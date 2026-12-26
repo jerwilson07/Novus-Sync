@@ -36,15 +36,15 @@ def read_only_overwrites(join,bot_member):
 
 def channel_owned(channel,join):
     return (isinstance(channel,discord.TextChannel) and channel.guild.id==GUILD_ID
-            and channel.category_id==join.category_id and channel.topic==guide.GUIDE_TOPIC
-            and channel_key(channel.name)=="clan-points")
+            and channel.category_id==join.category_id and channel.topic==guide.GUIDE_TOPIC)
 
 async def publish(bot,guild):
     if not guild or guild.id!=GUILD_ID or not guild.me:raise ValueError("Expected Novus guild")
     join=guild.get_channel(JOIN_CHANNEL)
     if not isinstance(join,discord.TextChannel) or not join.category:raise ValueError("Join channel unavailable")
     # Refuse to overwrite a hand-created channel or an ambiguous match.
-    matches=[c for c in guild.text_channels if channel_key(c.name)=="clan-points"]
+    matches=[c for c in guild.text_channels if c.topic==guide.GUIDE_TOPIC]
+    if not matches and any(channel_key(c.name)=="clan-points" for c in guild.text_channels):raise ValueError("Existing unowned clan points channel")
     if len(matches)>1 or matches and not channel_owned(matches[0],join):raise ValueError("Unrecognized clan points channel")
     expected=read_only_overwrites(join,guild.me)
     if matches:
