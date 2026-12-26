@@ -10,7 +10,7 @@
 - After a confirmed genuine departure, tenure is inactive. A verified return within 48 hours inclusive restores only earned prior tenure; any longer absence starts from the latest genuine in-game join. Ambiguous timing holds rank placement for review. Preserve existing historical receipts until independently reconciled. Preserve continuity for confirmed RSN changes and the verified founder account ownership exemption.
 - Stable WOM player IDs, complete roster validation, documented departure events, and name-change checks are authoritative. Never treat a transient API error, roster omission, ambiguous rename, or matching name alone as proof of departure or reassignment.
 - A confirmed member-wide departure may remove only clan-owned roles. Preserve unrelated roles, Clan Friend access and existing staff protection/review boundaries.
-- Clan Points have a separate policy and ledger. Do not modify CP or create CP events to implement tenure-only changes.
+- Novus Points (NP) is the member-facing name; preserve existing CP_* configuration, database keys and receipt identities for compatibility. Do not modify points or create point events to implement tenure-only changes.
 
 ## Verification and rollout
 - Add regression tests for the exact bug, including stale/partial WOM responses, name-change continuity, idempotence, and linked alt ownership where relevant.

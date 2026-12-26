@@ -754,11 +754,11 @@ class VerifyCog(commands.Cog):
                 provider = projection_provider()
                 tc = self.bot.get_cog("TrialKCEligibilityCog")
                 if graduation_episode is None or provider is None or tc is None:
-                    raise ValueError("Trial CP verification unavailable.")
+                    raise ValueError("Trial NP verification unavailable.")
                 if trial_evidence.get("episode_id") != graduation_episode:
                     raise ValueError("Trial episode changed. Refresh the application review.")
                 projection = await provider(member.id, graduation_episode)
-                # The deadline can change while the CP transport is in flight.
+                # The deadline can change while the NP transport is in flight.
                 # Never use a cached application card or previous episode.
                 current = await guild.fetch_member(member.id)
                 if {r.id for r in current.roles} != {r.id for r in member.roles}:
@@ -791,7 +791,7 @@ class VerifyCog(commands.Cog):
                 if authorize_transition is None:
                     raise ValueError("Verified application ticket approval required.")
                 # One Discord role edit avoids an intermediate mixed Member/Trial
-                # state that would invalidate the CP projection or close the episode.
+                # state that would invalidate the NP projection or close the episode.
                 target={r.id:r for r in member.roles if r.id!=guild.id and r not in remove}
                 target.update({r.id:r for r in add})
                 required={full.id,verified.id} | (set(target)&TENURE_IDS)

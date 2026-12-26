@@ -295,7 +295,7 @@ class TrialLifecycleCog(commands.Cog):
             current=episode(member.id)
             state=await add_trial_cp_notice(card,self.bot,guild,member,current["episode_id"] if current else None)
             if state in PENDING_STATES:
-                advice="Complete the remaining verified Clan Points requirement before graduation; contact staff if you need more time."
+                advice="Complete the remaining verified Novus Points requirement before graduation; contact staff if you need more time."
         card.add_field(name="Recommendation",value=advice,inline=False)
         card.add_field(name="Need more time or a different pathway?",value="Use the button below to request an extension or discuss switching pathways with staff.",inline=False)
         return card

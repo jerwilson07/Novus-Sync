@@ -67,18 +67,18 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
         now=dt.datetime(2026,12,17,20,tzinfo=dt.timezone.utc)
         async def projection(embed,*args,**kwargs):
             self.assertIs(kwargs["include_lifetime"],False)
-            embed.add_field(name="Clan Points",value="🟩⬛ **50/300 CP**\nPrivate lifetime balance")
+            embed.add_field(name="Novus Points",value="🟩⬛ **50/300 NP**\nPrivate lifetime balance")
             return "remaining"
         with patch("cogs.trial_progress_cog.episode",return_value={"episode_id":7}), \
              patch("trial_cp_notice.notice_enabled",return_value=True), \
              patch("trial_cp_notice.add_trial_cp_notice",side_effect=projection) as lookup:
             with patch.dict("os.environ",{"CP_MEMBERSHIP_APPROVAL_ENABLED":"false"}):
                 _,line,_,_=await cog.entry(tc,Obj(),member,now)
-                self.assertNotIn("CP",line)
+                self.assertNotIn("NP",line)
                 lookup.assert_not_awaited()
             with patch.dict("os.environ",{"CP_MEMBERSHIP_APPROVAL_ENABLED":"true"}):
                 _,line,_,_=await cog.entry(tc,Obj(),member,now)
-                self.assertIn("50/300 CP",line)
+                self.assertIn("50/300 NP",line)
                 self.assertNotIn("Private lifetime balance",line)
                 lookup.assert_awaited_once()
 
@@ -115,7 +115,7 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
         other.edit.assert_not_awaited()
         self.assertEqual(hub.fetch_message.await_count,2)
         self.assertIn("updated daily",TRIAL_RESOURCE_PANEL)
-        self.assertNotIn("300 CP",TRIAL_RESOURCE_PANEL)
+        self.assertNotIn("300 NP",TRIAL_RESOURCE_PANEL)
 
     async def test_launch_resource_panel_updates_existing_copy_only(self):
         from unittest.mock import patch
@@ -127,7 +127,7 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
         with patch("cogs.trial_progress_cog.guide_channel",return_value=Obj(id=123)):
             self.assertEqual(await refresh_trial_resource_panel(hub,55),"updated")
         self.assertEqual(original.edit.await_args.kwargs["content"],LAUNCH_TRIAL_RESOURCE_PANEL)
-        self.assertIn("300 eligible trial CP",LAUNCH_TRIAL_RESOURCE_PANEL)
+        self.assertIn("300 eligible trial NP",LAUNCH_TRIAL_RESOURCE_PANEL)
         self.assertIn("`/rank`",LAUNCH_TRIAL_RESOURCE_PANEL)
         self.assertLess(len(LAUNCH_TRIAL_RESOURCE_PANEL),2000)
         self.assertEqual(await refresh_trial_resource_panel(self.hub(confirmed),55),"current")
@@ -172,7 +172,7 @@ class TrialReportClarityTests(unittest.IsolatedAsyncioTestCase):
         for call in hub.fetch_message.await_args_list:
             self.assertEqual(call.args,(VOUCH_GUIDE_MESSAGE_ID,))
         self.assertIn("full Novus members or staff",VOUCH_GUIDE)
-        self.assertNotIn("300 CP",VOUCH_GUIDE)
+        self.assertNotIn("300 NP",VOUCH_GUIDE)
 
     async def test_raid_trial_guide_preserves_unowned_unpinned_or_changed_message(self):
         for author,pinned,content,result in (

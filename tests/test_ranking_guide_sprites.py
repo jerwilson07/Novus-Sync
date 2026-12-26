@@ -16,7 +16,7 @@ class RankingSpritesTests(TestCase):
         policy,_=guide_policy({})
         cards=dict(render(policy,preview=True,icons={"dragon claws":"<:claws:123>","fang ornament kit":"<:fang:456>"}))
         self.assertIn("<:claws:123> Dragon Claws · `100M`",cards["Chambers of Xeric"])
-        self.assertIn("<:fang:456> Fang Ornament Kit · `100 CP`",cards["Achievements & Cosmetics"])
+        self.assertIn("<:fang:456> Fang Ornament Kit · `100 NP`",cards["Achievements & Cosmetics"])
         self.assertIn("Twisted Buckler · `50M`",cards["Chambers of Xeric"])
         self.assertEqual(label("dinh's bulwark"),"Dinh's Bulwark")
         self.assertEqual(label("master ca"),"Master CA")
@@ -53,12 +53,12 @@ class RankingSpritesTests(TestCase):
         retro,new=rewards.split("**New completions only**")
         for key,value in policy["fixed_points"].items():
             body=retro if key in policy["transition"]["retroactive_achievement_keys"] else new
-            self.assertIn(f"{label(key)} · `{value:,} CP`",body)
+            self.assertIn(f"{label(key)} · `{value:,} NP`",body)
         ranks=cards["Rank Progression"]
         for gate in policy["rank_gates"]:
-            self.assertIn(f"`{gate['months']} mo` · `{gate['points']:,} CP`",ranks)
+            self.assertIn(f"`{gate['months']} mo` · `{gate['points']:,} NP`",ranks)
         for gate in policy["skill_gates"]:
-            self.assertIn(f"{label(gate['rank'])}** · `{gate['points']:,} CP`",ranks)
+            self.assertIn(f"{label(gate['rank'])}** · `{gate['points']:,} NP`",ranks)
         self.assertIn("`3 mo` minimum",ranks)
         self.assertIn("**Membership ranks**",ranks)
         self.assertIn("**Prestige ranks**",ranks)
@@ -98,7 +98,7 @@ class RankingSpritesTests(TestCase):
     def test_community_retains_rewards_with_shorter_layout(self):
         policy,_=guide_policy({})
         body=dict(render(policy))["Community & Personal Bests"]
-        self.assertIn("Participation `25 CP` · Winner `50 CP`",body)
+        self.assertIn("Participation `25 NP` · Winner `50 NP`",body)
         self.assertIn("`10` boss KC / `5` raid KC",body)
         self.assertIn("#1 `50` · #2 `35` · #3 `25`",body)
         self.assertIn("#4/#5 `10`",body)

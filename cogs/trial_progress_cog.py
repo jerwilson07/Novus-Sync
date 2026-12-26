@@ -42,7 +42,7 @@ from ranking_guide import guide_channel,TRIAL_CP_TEXT
 LAUNCH_TRIAL_RESOURCE_PANEL=TRIAL_RESOURCE_PANEL.replace(
     "Keep Wise Old Man updated and enable RuneProfile. Open Combat Achievements and Collection Log in-game to sync your progress.",
     "Keep Wise Old Man updated. RuneProfile can automatically detect achievements; otherwise use `/rank` to submit proof."
-).replace("**Ready for Full Membership?**","**Clan Points**\n"+TRIAL_CP_TEXT+"\nUse `/rank` to see CP and progression. Select Ranking System in The Standard for the full guide.\n\n**Ready for Full Membership?**")
+).replace("**Ready for Full Membership?**","**Novus Points**\n"+TRIAL_CP_TEXT+"\nUse `/rank` to see NP and progression. Select Ranking System in The Standard for the full guide.\n\n**Ready for Full Membership?**")
 LAUNCH_VOUCH_GUIDE=VOUCH_GUIDE.replace("-# Vouches do not guarantee full membership approval.",
     "**Full membership:** "+TRIAL_CP_TEXT+" Use `/rank` for progress.")
 

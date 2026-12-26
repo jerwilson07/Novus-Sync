@@ -961,7 +961,7 @@ class TrialKCEligibilityCog(commands.Cog):
                         cp_status=await add_trial_cp_notice(embed,self.bot,guild,live,eid,include_lifetime=False)
                         set_notice_status(embed,cp_status,prefix="Novus RPP")
                         if cp_status in PENDING_STATES:
-                            embed.description=embed.description.replace("All automated benchmarks met. Staff review is required.","All automated benchmarks met. Complete the remaining CP requirement.")
+                            embed.description=embed.description.replace("All automated benchmarks met. Staff review is required.","All automated benchmarks met. Complete the remaining NP requirement.")
                     embed.set_footer(text=prefix+",".join(k for k,_ in new))
                     msg=await hub.send(content=live.mention,embed=embed,allowed_mentions=discord.AllowedMentions(users=[live],roles=False,everyone=False,replied_user=False))
                     with closing(db()) as conn,conn:
@@ -1124,7 +1124,7 @@ class TrialKCEligibilityCog(commands.Cog):
         embed=old.copy()
         state=await add_trial_cp_notice(embed,self.bot,guild,member,eid,include_lifetime=False)
         set_notice_status(embed,state,prefix="Novus RPP")
-        pending="All automated benchmarks met. Complete the remaining CP requirement."
+        pending="All automated benchmarks met. Complete the remaining NP requirement."
         ready="All automated benchmarks met. Staff review is required."
         embed.description=embed.description.replace(ready,pending) if state in PENDING_STATES else embed.description.replace(pending,ready)
         if notice_content_key(embed)!=notice_content_key(old):
