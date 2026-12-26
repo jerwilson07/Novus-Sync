@@ -1919,6 +1919,14 @@ class NativeTicketCog(commands.Cog):
             await self.order_native_application(guild,standard_id)
         except Exception:
             logger.exception("Native Standard publication withheld")
+        if self.production and self.public_enabled and not getattr(self,"_ranking_guide_task",None):
+            async def publish_clan_points():
+                try:
+                    from ranking_guide_publication import publish
+                    await publish(self.bot,self.bot.get_guild(GUILD_ID))
+                except Exception:
+                    logger.exception("Clan points channel publication withheld")
+            self._ranking_guide_task=asyncio.create_task(publish_clan_points())
         await self.cosmetic_public_repost(self.bot.get_guild(GUILD_ID))
         if self.production and self.viewer_origin:
             async with self.panel_lock:
