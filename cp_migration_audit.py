@@ -337,6 +337,10 @@ def attach_website_readback(app,root,env):
             or token in (env.get("CP_COHORT_PILOT_TOKEN"),env.get("CP_CONNECTIVITY_PILOT_TOKEN"),
                   env.get("DINK_REGISTRY_KEY"),env.get("CP_REJOIN_EXPORT_TOKEN"))):
         raise ValueError("Independent migration website credential required")
+    executor_token=env.get("CP_MIGRATION_EXECUTOR_READ_TOKEN","")
+    if executor_token and (not re.fullmatch(r"[0-9a-f]{64}",executor_token)
+            or any(executor_token==v for k,v in env.items() if k!="CP_MIGRATION_EXECUTOR_READ_TOKEN")):
+        raise ValueError("Independent migration execution read credential required")
     import hmac
     import time
     from aiohttp import web
@@ -347,8 +351,11 @@ def attach_website_readback(app,root,env):
         nonlocal cached,last_summary
         headers={"Cache-Control":"no-store"}
         nonce=request.headers.get("X-Novus-Probe-Nonce","")
-        if (request.query or not re.fullmatch(r"[0-9a-f]{32}",nonce)
-                or not hmac.compare_digest(request.headers.get("Authorization","").encode(),("Bearer "+token).encode())):
+        auth=request.headers.get("Authorization","").encode()
+        website_ok=hmac.compare_digest(auth,("Bearer "+token).encode())
+        executor_ok=bool(executor_token) and hmac.compare_digest(auth,("Bearer "+executor_token).encode())
+        if (request.query or not re.fullmatch(r"[0-9a-f]{32}",nonce) or not (website_ok or executor_ok)
+                or (executor_ok and request.headers.get("X-Novus-Current-Roster")=="1")):
             return web.Response(status=404,headers=headers)
         if lock.locked():
             return web.Response(status=503,headers=headers)

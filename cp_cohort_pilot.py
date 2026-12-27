@@ -10,7 +10,7 @@ from collections import Counter
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from aiohttp import web
-from novus_roles import GUILD_ID,ROLE_IDS,TENURE_NAMES
+from novus_roles import GUILD_ID,ROLE_IDS,TENURE_NAMES,CP_TENURE_NAMES
 from dink_pilot_sync import evidence_loader,read_links
 from dink_feed_registry import GROUP_ID,build_feed_snapshot
 from cogs.tasks_cog import add_calendar_months,has_verifiable_wom_roster
@@ -29,7 +29,7 @@ def eligibility(guild):
         trial=ROLE_IDS["trial member"] in roles
         if full==trial or ROLE_IDS["verified"] not in roles or ROLE_IDS["clan friend"] in roles:
             continue
-        held=[name for name in TENURE_NAMES if ROLE_IDS[name] in roles]
+        held=[name for name in CP_TENURE_NAMES if ROLE_IDS[name] in roles]
         result[m.id]=("member" if full else "trial",held[0] if len(held)==1 and full else None)
     return result
 
@@ -424,6 +424,5 @@ def attach_cohort(bot,app,env):
     attach_website_readback(app,root,env)
     from cp_migration_reminder import start as start_migration_reminder
     start_migration_reminder(bot,root,path,load,env)
-
 
 

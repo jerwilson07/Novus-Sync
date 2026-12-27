@@ -12,6 +12,32 @@ from novus_roles import ROLE_IDS
 import sqlite3
 
 class CohortPilotTests(unittest.IsolatedAsyncioTestCase):
+    def test_clan_friend_access_only_is_excluded_even_with_member_role(self):
+        # Member is also an access role. Clan Friend must override it, whether
+        # the account has no tenure rank or a stale one, without masking genuine
+        # clan members whose primary or tenure evidence is incomplete.
+        def member(did,*names):
+            return Obj(id=did,bot=False,roles=[Obj(id=ROLE_IDS[n]) for n in names])
+        members=[member(10,"verified","member","clan friend"),
+                 member(20,"verified","member","clan friend","squire"),
+                 member(30,"verified","member"),
+                 member(40,"verified","trial member","clan friend")]
+        guild=Obj(id=GUILD_ID,chunked=True,members=members)
+        group={"id":GROUP_ID,"memberships":[]}
+        primary=[(10,"Former member",None),(20,"Former rank",99),(40,"Former trial",None)]
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"wom_multi.db"
+            with sqlite3.connect(path) as db:
+                db.executescript("CREATE TABLE guild_configs(guild_id,group_id); CREATE TABLE links(guild_id,discord_id,rsn,wom_id); CREATE TABLE alt_links(guild_id,discord_id,rsn,wom_id);")
+                db.execute("INSERT INTO guild_configs VALUES (?,?)",(GUILD_ID,GROUP_ID))
+                db.executemany("INSERT INTO links VALUES (?,?,?,?)",[(GUILD_ID,*row) for row in primary])
+            before=path.read_bytes()
+            with patch("cp_cohort_pilot.has_verifiable_wom_roster",return_value=True):
+                issues=diagnose_evidence(guild,group,primary,[],int(time.time()),Obj(),path)
+            self.assertEqual({(r["discord_id"],r["issue"]) for r in issues},
+                {(30,"rank_missing_or_ambiguous"),(30,"primary_missing")})
+            self.assertEqual(path.read_bytes(),before)
+
     async def test_private_scope_and_response(self):
         with TemporaryDirectory() as tmp:
             (Path(tmp)/"wom_multi.db").touch()
