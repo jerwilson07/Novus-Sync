@@ -35,6 +35,8 @@
       "retain_denied_evidence_private": true,
       "denial_award_points": 0
     },
+    "party_split_scope": "total_party_size",
+    "minimum_clan_members_in_team": 2,
     "cap_scope": "per_eligible_person_after_split",
     "rounding": "half_up_per_person_after_split",
     "minimum_effective_gp": 1000000,
